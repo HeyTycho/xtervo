@@ -4452,8 +4452,45 @@ export component MainWindow inherits Window {
                         width: pic.w;
                         height: pic.h;
                         mouse-cursor: pointer;
-                        clicked => {
-                            root.image-open(p.id, pic.id);
+                        // 应用在收鼠标（dsh-tui 这类 TUI）时，普通左键必须交还应用：
+                        // 它自己的缩略图点击会打开大图预览，xtervo 不能抢。
+                        // Slint 的 TouchArea 在按下时无条件抓取事件，`reject` 不会落到
+                        // 下面的 pane-hit，所以这里直接按 pane-hit 同款路径调用
+                        // pane-mouse-down/up 生成 SGR 上报；坐标换回 pane 局部。
+                        // Ctrl/Shift 是终端本地动作的修饰键，仍打开 xtervo 灯箱。
+                        property <bool> local-press: false;
+                        pointer-event(event) => {
+                            let mods = (event.modifiers.shift ? 1 : 0)
+                                + (event.modifiers.alt ? 2 : 0)
+                                + (event.modifiers.control ? 4 : 0);
+                            let px = pic.x + self.mouse-x;
+                            let py = pic.y + self.mouse-y;
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.left) {
+                                if (p.mouse-reporting
+                                    && !event.modifiers.control
+                                    && !event.modifiers.shift) {
+                                    self.local-press = false;
+                                    root.ime-composing = false;
+                                    ime.focus();
+                                    root.pane-clicked(p.id);
+                                    root.pane-mouse-down(p.id, px, py, 0, mods);
+                                    return EventResult.accept;
+                                }
+                                self.local-press = true;
+                                return EventResult.accept;
+                            }
+                            if (event.kind == PointerEventKind.up
+                                && event.button == PointerEventButton.left) {
+                                if (self.local-press) {
+                                    self.local-press = false;
+                                    root.image-open(p.id, pic.id);
+                                } else {
+                                    root.pane-mouse-up(p.id, px, py, 0, mods);
+                                }
+                                return EventResult.accept;
+                            }
+                            EventResult.reject
                         }
                     }
 

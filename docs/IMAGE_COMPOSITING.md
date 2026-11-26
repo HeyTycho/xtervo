@@ -117,6 +117,15 @@ Renderer {
 - `ImageHit { image_id, x, y, w, h }` 由 app 计算，Slint 只放透明 TouchArea。
 - 点击时 app 用 `image_cache` 生成 `slint::Image`，打开现有灯箱。
 - 没有独立 `ListView` 视觉 Image overlay，避免双重绘制。
+- **点击归属**（与 kitty/iTerm2 的“图只是像素”一致）：聚焦 pane 的终端若开了
+  鼠标上报（`PaneView.mouse-reporting` = `wants_mouse()`），普通左键必须交还应用，
+  由 app 自己处理缩略图点击（dsh-tui 用它打开自己的大图预览）。Slint 的 TouchArea
+  按下必抓取、`reject` 不会落到下层 `pane-hit`，所以图片命中层直接按 pane-hit 同款
+  路径调用 `pane-mouse-down/up` 生成 SGR 上报，坐标换回 pane 局部。
+- `Ctrl+左键` / `Shift+左键` 仍是终端本地动作，强制打开 xtervo 灯箱；没开鼠标上报
+  的应用（`catimg`/`chafa` 等）普通点击照旧开灯箱。
+- 回归：`scripts/e2e_image_click_route.sh`（上报应用收到 `ESC[<0;x;yM` 且无灯箱；
+  Ctrl+点击开灯箱；非上报应用普通点击开灯箱）。
 
 ## 4. 合成规则
 

@@ -65,9 +65,13 @@ bash scripts/e2e_dsh_image_preview.sh
 
 ## 4. 已发现的真实交互问题
 
-### 4.1 xtervo 灯箱吞掉 transcript 图片点击（确定性入口的 blocker）
+### 4.1 xtervo 灯箱吞掉 transcript 图片点击（已修复 2026-11-26）
 
-- 现象：鼠标点击 Sixel 缩略图时，xtervo 自己的 `[image] preview open id=N`
+- 状态：**已修复**。聚焦 pane 的应用开了鼠标上报时，普通左键现在按 SGR 上报
+  交还应用（dsh-tui 自己打开大图预览）；`Ctrl+左键`/`Shift+左键` 才打开 xtervo
+  灯箱。回归见 `scripts/e2e_image_click_route.sh`；本 harness 的注入路径仍可用，
+  但不再是唯一入口。
+- 原现象：鼠标点击 Sixel 缩略图时，xtervo 自己的 `[image] preview open id=N`
   先打开（底部 “Image preview / Fit / 100% / Close”），dsh-tui 收不到这次
   点击，其大图预览不会出现。
 - 证据（未提交，`.logs/proto2/`）：`q_xtervo_lightbox.png`（xtervo 灯箱）、
