@@ -24,6 +24,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- 终端右键菜单的中文标签加 1px 字距：四字项（向右拆分/重置并清空/保存内容）
+  不再逐字贴紧，与设置页分组标题的 0.4px 同一量级；菜单宽度、行高与 Rust 侧
+  `menu-content-h` 计算不变。
 - 品牌标记扁平化：保留 T + 琥珀光标，去掉渐变/发光；新增
   `assets/icon-light.png`、`assets/wordmark-{dark,light}.png` 与
   `assets/lockup-{dark,light}.png`，由 `scripts/gen_icon.py` /

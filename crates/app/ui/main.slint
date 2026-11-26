@@ -338,6 +338,9 @@ component ContextMenuRow inherits Rectangle {
         text: root.label;
         color: root.danger && hit.has-hover ? Palette.colors.danger : Palette.colors.text;
         font-size: 14px;
+        // 中文菜单项在 14px 下逐字贴得偏紧；轻微字距让四字项（拆分/保存/广播输入）透气，
+        // 与设置页分组标题的 0.4px 保持同一量级。
+        letter-spacing: 1.0px;
         vertical-alignment: center;
         overflow: elide;
     }
