@@ -15,8 +15,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 - 点击终端内联图片的归属：聚焦 pane 的应用开了鼠标上报（dsh-tui 等 TUI）时，
   普通左键现在按 SGR 上报交还应用，由应用打开自己的大图预览；`Ctrl+左键` /
   `Shift+左键` 才打开 xtervo 灯箱，没开鼠标上报的应用（catimg/chafa 等）行为不变。
-  新增 `scripts/e2e_image_click_route.sh` 回归（上报应用收到 `ESC[<0;x;yM`
-  且无 `[image] preview open`、Ctrl+点击开灯箱、非上报应用普通点击开灯箱）。
+  图片命中层同时补齐中键/右键/滚轮：中键本地粘贴、右键按 `right_click` 策略
+  弹菜单或转发、滚轮上报时交给应用。新增 `scripts/e2e_image_click_route.sh`
+  回归（上报应用收到 `ESC[<0;x;yM`、Ctrl+点击开灯箱、右键弹菜单、滚轮
+  `ESC[<64;`、非上报应用普通点击开灯箱）。
 - IME 候选框定位改为聚焦 pane 的 **Frame 视口光标**（grid row + `display_offset`，
   clamp 到可见行），不再使用绝对 grid 行；滚动历史时光标点跟着视口走。
 - 删除鼠标点击锚点：mouse-reporting TUI 里点击后候选框不会再黏在点击处。

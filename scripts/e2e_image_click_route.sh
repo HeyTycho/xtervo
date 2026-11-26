@@ -233,8 +233,29 @@ after=$(grep -c '\[image\] preview open' "$OUT/app.log" || true)
 [ "$after" -gt "$before" ] || fail "Ctrl+点击没有打开 xtervo 灯箱"
 shot 02-lightbox
 ok "Ctrl+点击打开 xtervo 灯箱"
+# 关灯箱：Esc 由 root.key-input 处理；关掉后图片才重新可点。
+"$XKEY" --key escape >/dev/null 2>&1 || true
+sleep 0.5
+grep -q 'key' "$OUT/app.log" || true
 
-echo "== 3) 非鼠标上报应用：普通点图仍开灯箱 =="
+echo "== 3) 右键点图：mouse-reporting + right_click=menu 应弹 xtervo 菜单 =="
+before_menu=$(grep -c 'pane menu open' "$OUT/app.log" || true)
+"$XCLICK" $((ABS_X + IX)) $((ABS_Y + IY)) 3 >/dev/null 2>&1
+sleep 0.6
+after_menu=$(grep -c 'pane menu open' "$OUT/app.log" || true)
+[ "$after_menu" -gt "$before_menu" ] || fail "右键点图没有弹出 xtervo 菜单"
+"$XKEY" --key escape >/dev/null 2>&1 || true
+sleep 0.4
+ok "右键点图弹出 xtervo 菜单（右键没被图片层吞掉）"
+
+echo "== 4) 滚轮在图上：应转发给应用（SGR 64） =="
+: > "$OUT/input.bin"
+"$XCLICK" $((ABS_X + IX)) $((ABS_Y + IY)) 4 >/dev/null 2>&1
+sleep 0.5
+grep -a -q $'\033\[<64;' "$OUT/input.bin" || fail "滚轮没有转发给应用：$(xxd -p "$OUT/input.bin" | head -c 160)"
+ok "滚轮在图上转发给应用"
+
+echo "== 5) 非鼠标上报应用：普通点图仍开灯箱 =="
 cat > "$OUT/plain_app.sh" <<PLAIN
 #!/bin/sh
 printf '\033[2J\033[1;1H'

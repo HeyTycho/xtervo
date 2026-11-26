@@ -4458,6 +4458,8 @@ export component MainWindow inherits Window {
                         // 下面的 pane-hit，所以这里直接按 pane-hit 同款路径调用
                         // pane-mouse-down/up 生成 SGR 上报；坐标换回 pane 局部。
                         // Ctrl/Shift 是终端本地动作的修饰键，仍打开 xtervo 灯箱。
+                        // 右键/中键/滚轮同样按 pane-hit 的归属规则补上：图片命中层是
+                        // 独立 TouchArea，不补的话右键菜单、中键粘贴、滚轮在图上全失效。
                         property <bool> local-press: false;
                         pointer-event(event) => {
                             let mods = (event.modifiers.shift ? 1 : 0)
@@ -4480,6 +4482,33 @@ export component MainWindow inherits Window {
                                 self.local-press = true;
                                 return EventResult.accept;
                             }
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.middle) {
+                                root.ime-composing = false;
+                                ime.focus();
+                                root.pane-clicked(p.id);
+                                root.pane-middle-click(p.id);
+                                return EventResult.accept;
+                            }
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.right) {
+                                // 上报 TUI 只在 right_click="off" 时接管右键，规则与 pane-hit 一致。
+                                if (p.mouse-reporting
+                                    && !event.modifiers.shift
+                                    && root.cfg-right-click == "off") {
+                                    root.input-trace("pane-right-forward", p.id, px, py);
+                                    root.ime-composing = false;
+                                    ime.focus();
+                                    root.pane-clicked(p.id);
+                                    root.pane-mouse-down(p.id, px, py, 2, mods);
+                                    return EventResult.accept;
+                                }
+                                root.ime-composing = false;
+                                ime.focus();
+                                root.pane-clicked(p.id);
+                                root.pane-right-clicked(p.id, p.x + px, p.y + py);
+                                return EventResult.accept;
+                            }
                             if (event.kind == PointerEventKind.up
                                 && event.button == PointerEventButton.left) {
                                 if (self.local-press) {
@@ -4490,7 +4519,28 @@ export component MainWindow inherits Window {
                                 }
                                 return EventResult.accept;
                             }
+                            if (event.kind == PointerEventKind.up
+                                && event.button == PointerEventButton.middle) {
+                                return EventResult.accept;
+                            }
+                            if (event.kind == PointerEventKind.up
+                                && event.button == PointerEventButton.right) {
+                                root.input-trace("pane-up-right", p.id, px, py);
+                                if (p.mouse-reporting && !event.modifiers.shift) {
+                                    root.pane-mouse-up(p.id, px, py, 2, mods);
+                                    return EventResult.accept;
+                                }
+                                root.pane-right-up(p.id, p.x + px, p.y + py);
+                                return EventResult.accept;
+                            }
                             EventResult.reject
+                        }
+                        scroll-event(event) => {
+                            // 滚轮同样交给 pane-hit 的规则：鼠标上报时给应用，否则本地回滚。
+                            root.pane-scrolled(p.id, event.delta-y,
+                                pic.x + self.mouse-x, pic.y + self.mouse-y,
+                                (event.modifiers.shift ? 1 : 0) + (event.modifiers.alt ? 2 : 0) + (event.modifiers.control ? 4 : 0));
+                            EventResult.accept
                         }
                     }
 

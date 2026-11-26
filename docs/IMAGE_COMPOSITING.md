@@ -124,8 +124,11 @@ Renderer {
   路径调用 `pane-mouse-down/up` 生成 SGR 上报，坐标换回 pane 局部。
 - `Ctrl+左键` / `Shift+左键` 仍是终端本地动作，强制打开 xtervo 灯箱；没开鼠标上报
   的应用（`catimg`/`chafa` 等）普通点击照旧开灯箱。
+- 中键/右键/滚轮在图片上按 pane-hit 同一套归属规则补齐：中键照旧本地粘贴；右键在
+  `right_click="off"` 且应用上报时转发，否则弹 xtervo 菜单；滚轮上报时给应用，
+  否则本地回滚。图片命中层是独立 TouchArea，不补齐这些会在图上“失灵”。
 - 回归：`scripts/e2e_image_click_route.sh`（上报应用收到 `ESC[<0;x;yM` 且无灯箱；
-  Ctrl+点击开灯箱；非上报应用普通点击开灯箱）。
+  Ctrl+点击开灯箱；右键弹菜单；滚轮转发 `ESC[<64;`；非上报应用普通点击开灯箱）。
 
 ## 4. 合成规则
 
