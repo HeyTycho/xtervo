@@ -12,6 +12,12 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 设置 → 配置页不再被「工作区」卡片压住：Workspaces 卡片此前被写成 Profiles 页
+  Flickable 的第二个子元素，和「配置」卡片同一坐标叠放，把配置列表、默认配置提示
+  以及「新建配置 / 管理配置… / 导出/导入配置…」整块盖住（用户看到的就是“没有新建
+  配置选项”）。现已移进 Profiles 页的 VerticalLayout。新增
+  `scripts/e2e_profiles_page.sh`：源码结构断言（Workspaces 必须在 profiles-layout
+  内）+ 真实点击「新建配置」并确认表单打开。
 - 点击终端内联图片的归属：聚焦 pane 的应用开了鼠标上报（dsh-tui 等 TUI）时，
   普通左键现在按 SGR 上报交还应用，由应用打开自己的大图预览；`Ctrl+左键` /
   `Shift+左键` 才打开 xtervo 灯箱，没开鼠标上报的应用（catimg/chafa 等）行为不变。

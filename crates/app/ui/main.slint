@@ -6696,126 +6696,124 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                    }
+                        SettingsCard {
+                            title: Lang.t("Workspaces", "工作区");
+                            description: Lang.t("Named split layouts. Open restores a new tab; rename/delete only touch the saved record, never running tabs.", "已保存的命名分屏布局。打开会恢复成新标签；重命名/删除只改保存记录，不动正在运行的标签。");
+                            highlighted: root.settings-focus == "workspaces";
 
-                    // ---------------- Workspaces（UI-PANE-010 / SESS-003） ----------------
-                    SettingsCard {
-                        title: Lang.t("Workspaces", "工作区");
-                        description: Lang.t("Named split layouts. Open restores a new tab; rename/delete only touch the saved record, never running tabs.", "已保存的命名分屏布局。打开会恢复成新标签；重命名/删除只改保存记录，不动正在运行的标签。");
-                        highlighted: root.settings-focus == "workspaces";
-
-                        if root.workspace-items.length == 0 : Text {
-                            height: 28px;
-                            text: Lang.t("No saved workspaces yet — save the current tab layout below.", "还没有保存的工作区 — 在下方保存当前标签布局。");
-                            color: Palette.colors.muted;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-
-                        for ws[i] in root.workspace-items : Rectangle {
-                            height: 46px;
-                            border-radius: 6px;
-                            background: ws-row-hit.has-hover ? Palette.colors.hover : transparent;
-
-                            ws-row-hit := TouchArea {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width - 264px;
-                                height: parent.height;
-                                clicked => { root.workspace-open-row(i); }
-                            }
-
-                            Text {
-                                x: 8px;
-                                y: 4px;
-                                width: parent.width - 272px;
-                                height: 19px;
-                                text: ws.name;
-                                color: Palette.colors.text;
-                                font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            Text {
-                                x: 8px;
-                                y: 23px;
-                                width: parent.width - 272px;
-                                height: 17px;
-                                text: ws.panes == 1
-                                    ? Lang.t("1 pane · created \{ws.created}", "1 个 pane · 创建于 \{ws.created}")
-                                    : Lang.t("\{ws.panes} panes · created \{ws.created}", "\{ws.panes} 个 pane · 创建于 \{ws.created}");
+                            if root.workspace-items.length == 0 : Text {
+                                height: 28px;
+                                text: Lang.t("No saved workspaces yet — save the current tab layout below.", "还没有保存的工作区 — 在下方保存当前标签布局。");
                                 color: Palette.colors.muted;
-                                font-size: 10px;
+                                font-size: 11px;
                                 vertical-alignment: center;
-                                overflow: elide;
                             }
 
-                            ChoiceBtn {
-                                x: parent.width - 252px;
-                                y: 12px;
-                                width: 54px;
-                                height: 22px;
-                                font-size: 9px;
-                                label: Lang.t("Open", "打开");
-                                clicked => { root.workspace-open-row(i); }
-                            }
-                            ChoiceBtn {
-                                x: parent.width - 194px;
-                                y: 12px;
-                                width: 58px;
-                                height: 22px;
-                                font-size: 9px;
-                                label: Lang.t("Rename", "重命名");
-                                clicked => { root.workspace-rename-row(i); }
-                            }
-                            ChoiceBtn {
-                                x: parent.width - 132px;
-                                y: 12px;
-                                width: 58px;
-                                height: 22px;
-                                font-size: 9px;
-                                label: Lang.t("Export", "导出");
-                                clicked => { root.workspace-export-row(i); }
-                            }
-                            Rectangle {
-                                x: parent.width - 66px;
-                                y: 12px;
-                                width: 58px;
-                                height: 22px;
-                                border-radius: 5px;
-                                background: ws-del.has-hover ? Palette.colors.danger : Palette.colors.raise;
-                                border-width: 1px;
-                                border-color: Palette.colors.border;
+                            for ws[i] in root.workspace-items : Rectangle {
+                                height: 46px;
+                                border-radius: 6px;
+                                background: ws-row-hit.has-hover ? Palette.colors.hover : transparent;
+
+                                ws-row-hit := TouchArea {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width - 264px;
+                                    height: parent.height;
+                                    clicked => { root.workspace-open-row(i); }
+                                }
+
                                 Text {
-                                    text: Lang.t("Delete", "删除");
-                                    color: ws-del.has-hover ? Palette.colors.accent-text : Palette.colors.muted;
-                                    font-size: 9px;
-                                    horizontal-alignment: center;
+                                    x: 8px;
+                                    y: 4px;
+                                    width: parent.width - 272px;
+                                    height: 19px;
+                                    text: ws.name;
+                                    color: Palette.colors.text;
+                                    font-size: 12px;
+                                    font-weight: 600;
                                     vertical-alignment: center;
-                                    width: 100%;
-                                    height: 100%;
+                                    overflow: elide;
                                 }
-                                ws-del := TouchArea {
-                                    clicked => { root.workspace-delete-row(i); }
+                                Text {
+                                    x: 8px;
+                                    y: 23px;
+                                    width: parent.width - 272px;
+                                    height: 17px;
+                                    text: ws.panes == 1
+                                        ? Lang.t("1 pane · created \{ws.created}", "1 个 pane · 创建于 \{ws.created}")
+                                        : Lang.t("\{ws.panes} panes · created \{ws.created}", "\{ws.panes} 个 pane · 创建于 \{ws.created}");
+                                    color: Palette.colors.muted;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
-                            }
-                        }
 
-                        HorizontalLayout {
-                            spacing: 6px;
-                            ActionBtn {
-                                horizontal-stretch: 1;
-                                label: Lang.t("Save current layout as workspace…", "保存当前布局为工作区…");
-                                font-size: 10px;
-                                clicked => { root.workspace-save-current(); }
+                                ChoiceBtn {
+                                    x: parent.width - 252px;
+                                    y: 12px;
+                                    width: 54px;
+                                    height: 22px;
+                                    font-size: 9px;
+                                    label: Lang.t("Open", "打开");
+                                    clicked => { root.workspace-open-row(i); }
+                                }
+                                ChoiceBtn {
+                                    x: parent.width - 194px;
+                                    y: 12px;
+                                    width: 58px;
+                                    height: 22px;
+                                    font-size: 9px;
+                                    label: Lang.t("Rename", "重命名");
+                                    clicked => { root.workspace-rename-row(i); }
+                                }
+                                ChoiceBtn {
+                                    x: parent.width - 132px;
+                                    y: 12px;
+                                    width: 58px;
+                                    height: 22px;
+                                    font-size: 9px;
+                                    label: Lang.t("Export", "导出");
+                                    clicked => { root.workspace-export-row(i); }
+                                }
+                                Rectangle {
+                                    x: parent.width - 66px;
+                                    y: 12px;
+                                    width: 58px;
+                                    height: 22px;
+                                    border-radius: 5px;
+                                    background: ws-del.has-hover ? Palette.colors.danger : Palette.colors.raise;
+                                    border-width: 1px;
+                                    border-color: Palette.colors.border;
+                                    Text {
+                                        text: Lang.t("Delete", "删除");
+                                        color: ws-del.has-hover ? Palette.colors.accent-text : Palette.colors.muted;
+                                        font-size: 9px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                    }
+                                    ws-del := TouchArea {
+                                        clicked => { root.workspace-delete-row(i); }
+                                    }
+                                }
                             }
-                        }
-                        if root.workspace-status != "" : Text {
-                            text: root.workspace-status;
-                            color: Palette.colors.subtext;
-                            font-size: 10px;
-                            wrap: word-wrap;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ActionBtn {
+                                    horizontal-stretch: 1;
+                                    label: Lang.t("Save current layout as workspace…", "保存当前布局为工作区…");
+                                    font-size: 10px;
+                                    clicked => { root.workspace-save-current(); }
+                                }
+                            }
+                            if root.workspace-status != "" : Text {
+                                text: root.workspace-status;
+                                color: Palette.colors.subtext;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }
