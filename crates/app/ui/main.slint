@@ -4826,7 +4826,8 @@ export component MainWindow inherits Window {
                 ? root.height - root.tabbar-height - self.height
                 : root.tabbar-height);
         width: 240px;
-        height: Math.min(Math.max(28px, root.profilemenu-items.length * 28px + 29px) + 8px,
+        height: Math.min(Math.max(28px, root.profilemenu-items.length * 28px + 57px
+                + (root.profilemenu-items.length == 0 ? 28px : 0px)) + 8px,
             root.height - root.chrome-top - root.chrome-bottom - 8px);
         background: Palette.colors.raise;
         border-radius: 8px;
@@ -4846,10 +4847,12 @@ export component MainWindow inherits Window {
             // Profile 多时列表内部滚动；键盘高亮行始终自动滚进视口。
             Flickable {
                 height: Math.max(28px,
-                    Math.min(root.profilemenu-items.length * 28px + 29px,
+                    Math.min(root.profilemenu-items.length * 28px + 57px
+                        + (root.profilemenu-items.length == 0 ? 28px : 0px),
                         root.height - root.chrome-top - root.chrome-bottom - 45px));
                 content-width: self.width;
-                content-height: Math.max(28px, root.profilemenu-items.length * 28px + 29px);
+                content-height: Math.max(28px, root.profilemenu-items.length * 28px + 57px
+                    + (root.profilemenu-items.length == 0 ? 28px : 0px));
                 interactive: true;
                 // 键盘 ↑↓ 移动高亮时把该行滚进视口。用双向绑定保证
                 // root.profilemenu-selected（Rust 侧 set）变化时这里立刻收到，
@@ -4881,7 +4884,7 @@ export component MainWindow inherits Window {
 
                     // 没有 Profile 时的空态（不占额外行高、不能点）。
                     if root.profilemenu-items.length == 0 : Rectangle {
-                        height: 40px;
+                        height: 28px;
                         Text {
                             x: 10px;
                             text: Lang.t("No profiles yet", "还没有配置");
@@ -4897,7 +4900,14 @@ export component MainWindow inherits Window {
                     }
 
                     MenuRow {
+                        label: Lang.t("+ New Profile…", "＋ 新建配置…");
+                        selected: root.profilemenu-selected == root.profilemenu-items.length;
+                        picked => { root.profilemenu-open = false; root.profile-new(); }
+                    }
+
+                    MenuRow {
                         label: Lang.t("Manage Profiles…", "管理配置…");
+                        selected: root.profilemenu-selected == root.profilemenu-items.length + 1;
                         picked => { root.profilemenu-open = false; root.profilemenu-manage(); }
                     }
                 }

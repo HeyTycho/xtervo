@@ -151,6 +151,20 @@ click 212 16 0.8
 MENU_COUNT=$(grep -c '\[ui\] profile menu profiles=2' "$OUT/app.log" || true)
 [ "$MENU_COUNT" -ge 2 ] || fail "重新打开 Profile 菜单失败"
 
+echo "== 2c. 菜单底部「＋ 新建配置…」：Enter 直接打开新建表单 =="
+key --key down
+key --key down
+key --key enter
+sleep 0.8
+grep -Fq '[profile] 打开新建表单' "$OUT/app.log" || fail ">_ 菜单末尾的「新建配置…」没有打开新建表单"
+shot 03b-new-profile-form
+W=$(xwininfo -id "$WIN" | awk '/Width:/{print $2}')
+H=$(xwininfo -id "$WIN" | awk '/Height:/{print $2}')
+FY=$(( (H - 490) / 2 < 8 ? 8 : (H - 490) / 2 ))
+click $(( (W - 440) / 2 + 292 )) $(( FY + 454 )) 0.6
+# 重新打开菜单，交回步骤 3（默认高亮第一行 alpha）。
+click 212 16 0.8
+
 echo "== 3. 键盘 ↓ + Enter 打开 beta =="
 key --key down
 sleep 0.3

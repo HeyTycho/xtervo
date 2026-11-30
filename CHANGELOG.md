@@ -6,6 +6,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Added
 
+- `>_` Profile 菜单底部新增「＋ 新建配置…」：与「管理配置…」一起固定在分隔线
+  下方，键盘 ↑↓ 能选中、Enter/点击直接打开新建表单（省去先绕到设置页）。
+  侧栏仍只列 Profile；菜单行数/滚动公式已把两行动作算进去，0 配置时显示
+  「还没有配置 + 新建/管理」。
 - MkDocs Material 文档站（GitHub Pages）与英文子站 `/en/`：中英两套独立导航/主题语言，
   用户文档逐页语言切换；英文子站覆盖安装、快捷键、终端行为、主题、SSH/SFTP、Vault、
   MCP、诊断、日志、插件与 Plugin API v3。

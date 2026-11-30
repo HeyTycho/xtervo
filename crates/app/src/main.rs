@@ -5884,9 +5884,15 @@ fn rebuild_profile_choices(st: &mut AppState) {
     st.profile_menu_model.set_vec(items);
 }
 
+/// `>_` 菜单的行数：Profile 行 + 末尾固定两行动作（「新建配置…」「管理配置…」）。
+/// 侧栏只用 profile_menu_model，不含这两种动作行。
+fn profile_menu_rows(st: &AppState) -> usize {
+    st.profile_menu_indices.len() + 2
+}
+
 /// 选中项上下移动：循环滚动；未选择时第一次按 ↓ 选第一行、↑ 选最后一行。
 fn profile_menu_move(st: &mut AppState, delta: i32) {
-    let len = st.profile_menu_indices.len() as i32;
+    let len = profile_menu_rows(st) as i32;
     if len == 0 {
         st.ui.set_profilemenu_selected(-1);
         return;
@@ -5907,6 +5913,18 @@ fn profile_menu_move(st: &mut AppState, delta: i32) {
 /// 执行选中的 Profile 行（`>_` 菜单 / 侧栏共用）。
 fn profile_menu_pick(st: &mut AppState, index: usize) {
     st.ui.set_profilemenu_open(false);
+    let rows = profile_menu_rows(st);
+    let profiles = st.profile_menu_indices.len();
+    if index >= profiles {
+        if index + 1 == rows {
+            // 倒数第一行：「管理配置…」。
+            open_profiles_panel(st);
+        } else if index + 2 == rows {
+            // 倒数第二行：「新建配置…」。
+            open_profile_form(st);
+        }
+        return;
+    }
     let Some(profile_index) = st.profile_menu_indices.get(index).copied() else {
         return;
     };
@@ -5931,12 +5949,8 @@ fn close_profile_menu(st: &mut AppState) {
 fn open_profile_menu(st: &mut AppState) {
     // 每次打开都重建并清掉高亮：列表顺序/Profile 可能在菜单关闭期间变化。
     rebuild_profile_choices(st);
-    let selected = if st.profile_menu_indices.is_empty() {
-        -1
-    } else {
-        0
-    };
-    st.ui.set_profilemenu_selected(selected);
+    // 末尾固定有「新建配置…」，所以模型永远非空：默认高亮第一行。
+    st.ui.set_profilemenu_selected(0);
     st.ui.set_profilemenu_open(true);
     eprintln!(
         "[ui] profile menu profiles={}",
