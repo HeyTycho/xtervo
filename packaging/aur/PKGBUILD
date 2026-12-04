@@ -1,0 +1,79 @@
+# Maintainer: HeyTycho <HeyTycho@users.noreply.github.com>
+# xtervo-bin — installs the official x86_64 release tarball from GitHub.
+#
+# Bump for a new release:
+#   1. set pkgver=<new version> and pkgrel=1
+#   2. copy the sha256 of xtervo-${pkgver}-linux-x86_64.tar.gz from the
+#      release's SHA256SUMS:
+#        curl -fsSL https://github.com/HeyTycho/xtervo/releases/download/v${pkgver}/SHA256SUMS
+#      (never guess it; if the release has no SHA256SUMS, stop and fix the release)
+#   3. regenerate the AUR metadata:  makepkg --printsrcinfo > .SRCINFO
+#   4. test:  makepkg -si  /  namcap PKGBUILD
+#   5. push PKGBUILD + .SRCINFO to aur:xtervo-bin (git push)
+#
+# The tarball is already stripped by scripts/package.sh.  Skip makepkg's strip
+# and debug passes so the packaged ELF stays byte-identical to the release
+# artifact (its sha256 is the one published in SHA256SUMS).
+#
+# shellcheck disable=SC2034,SC2154
+# (makepkg consumes these variables; srcdir/pkgdir are provided by makepkg)
+
+pkgname=xtervo-bin
+pkgver=0.6.1
+pkgrel=1
+pkgdesc='Native terminal emulator written in Rust + Slint (binary release)'
+arch=('x86_64')
+url='https://github.com/HeyTycho/xtervo'
+license=('GPL-3.0-only')
+
+# NEEDED + dlopen() runtime libraries of the release binary.  Mapping from the
+# .deb Depends (scripts/package.sh): libc6→glibc, libgcc-s1/libstdc++6→gcc-libs,
+# libfontconfig1→fontconfig, libfreetype6→freetype2, libudev1→systemd-libs,
+# libx11-6/libx11-xcb1→libx11+libxcb, libxkbcommon0→libxkbcommon,
+# libxkbcommon-x11-0→libxkbcommon-x11, libxcursor1/libxrandr2/libxi6→
+# libxcursor/libxrandr/libxi.  libglvnd/mesa cover the dlopen'd libGL used by
+# the GPU renderer; without them xtervo falls back to software rendering.
+depends=(
+    'fontconfig'
+    'freetype2'
+    'gcc-libs'
+    'glibc'
+    'libglvnd'
+    'libx11'
+    'libxcb'
+    'libxcursor'
+    'libxi'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'libxrandr'
+    'mesa'
+    'systemd-libs'
+)
+optdepends=('ttf-dejavu: default fallback font')
+provides=('xtervo')
+conflicts=('xtervo')
+options=('!strip' '!debug')
+
+source=("https://github.com/HeyTycho/xtervo/releases/download/v${pkgver}/xtervo-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('ebd589ea705c14a13bb32ed7a8f14223042eeb47eb35b4797b612a01db895707')
+
+package() {
+    local src="$srcdir/xtervo-${pkgver}-linux-x86_64"
+
+    install -Dm755 "$src/xtervo" "$pkgdir/usr/bin/xtervo"
+
+    # Desktop entry and hicolor icons are the assets shipped in the tarball.
+    install -Dm644 "$src/share/applications/xtervo.desktop" \
+        "$pkgdir/usr/share/applications/xtervo.desktop"
+    install -Dm644 "$src/share/icons/hicolor/512x512/apps/xtervo.png" \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/xtervo.png"
+    install -Dm644 "$src/share/icons/hicolor/64x64/apps/xtervo.png" \
+        "$pkgdir/usr/share/icons/hicolor/64x64/apps/xtervo.png"
+
+    # Docs/BI stay next to the tarball layout under /usr/share/xtervo.
+    local doc
+    for doc in README.md THIRD_PARTY_NOTICES.md LICENSING.md BUILD-INFO; do
+        install -Dm644 "$src/$doc" "$pkgdir/usr/share/xtervo/$doc"
+    done
+    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

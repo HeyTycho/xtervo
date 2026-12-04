@@ -182,7 +182,9 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 - **崩溃报告/上传**：不收集、不上传崩溃转储，也没有“发送报告”按钮。panic
   仍只写本地 stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
   日志轮转见 `docs/LOGGING.md`。
-- **AppImage / Flatpak / Snap**：本轮未产出，也没有脚本入口。
+- **Flatpak / Snap**：未产出，也没有脚本入口。AppImage 已有构建脚本（见下）。
+- **AUR / Homebrew**：仓库内已带 `PKGBUILD`/formula，但**尚未发布**到 AUR 或
+  Homebrew tap（需要维护者账号；发布前不要对外宣称可安装）。
 - **发布签名 / 仓库元数据**：`.deb` 未用 GPG 签名，未生成 `Release`/`Packages`
   仓库；SHA-256 只能校验完整性，不能证明来源。
 - **自包含运行时**：发布二进制仍动态链接系统库（fontconfig/freetype/X11/XKB），
@@ -204,3 +206,49 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 - 运行中的二进制可安全覆盖；但如果正在运行的是**更老、不支持 `--version`** 的
   版本，安装器不会去执行它探测版本（避免拉起 UI），该版在 `versions/` 里以
   `unknown` 标记。
+
+## 其它分发渠道
+
+`scripts/package.sh` 之外，仓库还带四条安装通道。前两条已端到端实测，后两条只交付
+“可发布文件”，实际发布由维护者完成。
+
+### 一键安装（curl | sh）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
+# 指定版本/前缀
+curl -fsSL .../install-release.sh | sh -s -- --version 0.6.1 --prefix ~/.local
+# 卸载（不联网）
+curl -fsSL .../install-release.sh | sh -s -- --uninstall
+```
+
+脚本只下载 release tarball + `SHA256SUMS`，**校验 sha256 后**才执行包内 `install.sh`；
+不执行 API 响应或其它网络内容。GitHub API 限流时回退到 `releases/latest` 的 302 跳转。
+（2026-12-04 实测：`ebd589ea…` 校验通过、安装到临时 prefix、`--version` 正常、
+`--uninstall` 只删程序文件。）
+
+### AppImage
+
+```bash
+./packaging/appimage/build-appimage.sh          # → dist/xtervo-<ver>-x86_64.AppImage
+APPIMAGETOOL=/path/to/appimagetool ./packaging/appimage/build-appimage.sh
+```
+
+从发布 tarball 组装 AppDir（`usr/bin/xtervo`、图标、desktop、`usr/share/xtervo`），
+`appimagetool` 首次运行下载到 `target/appimage-cache/`，无 FUSE 时用
+`APPIMAGE_EXTRACT_AND_RUN=1`。构建完自动跑 `--version` 冒烟。
+**release 尚未上传 AppImage**；`appimagetool` 未 pin 版本/哈希，CI 复现前需补。
+
+### AUR（`xtervo-bin`，未发布）
+
+`packaging/aur/{PKGBUILD,.SRCINFO}` 安装官方 release tarball（`options=('!strip' '!debug')`
+保证 ELF 与发布包逐字节一致）。发布前：
+
+1. 把 Maintainer 换成真实 AUR 身份；
+2. 在 Arch 上 `makepkg -si` / `namcap PKGBUILD`；
+3. `git push` 到 `aur:xtervo-bin`（当前名称未被占用）。
+
+### Homebrew（未发布 tap）
+
+`packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF）。需要先建
+`HeyTycho/homebrew-xtervo` tap，再 `brew audit --strict --online xtervo` / `brew test`。
