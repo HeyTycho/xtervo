@@ -29,7 +29,7 @@ check_doc_links:   checked: broken=0
 ```bash
 cargo build --release -p xtervo-app
 cargo test -p xtervo-core                 # 含 VT 兼容套件与 fuzz（约 1s 默认轮次）
-cargo test -p xtervo-app --bin xtervo      # 期望 800 passed / 2 ignored（以实际输出为准）
+cargo test -p xtervo-app --bin xtervo      # 期望 798 passed / 2 ignored（共 800，以实际输出为准）
 ./scripts/selfcheck.sh                   # 构建 + 单测 + 启动预算
 RUN_IME=1 ./scripts/selfcheck.sh         # 加中文冒烟
 ```

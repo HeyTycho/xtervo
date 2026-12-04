@@ -25,6 +25,20 @@ light — low input latency, scriptable control.
 Interaction and product decisions are informed by Tabby and other modern terminals;
 xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-compatible.
 
+**Four things that are different**
+
+- **Images are part of the scene**: Sixel / Kitty / iTerm2 all go into the **GPU Scene**
+  and are composited with text; click to open the lightbox, wheel-zoom and pan without
+  tearing the scrollback.
+- **Connections are built in**: SSH (russh, ProxyJump / port forwarding), SFTP
+  (overwrite confirmation / recursive delete / mode·size·mtime columns), Serial
+  (DTR/RTS/CTS) and Telnet are profiles, not external GUI tools.
+- **CJK/IME first**: CJK fallback fonts, color emoji, fcitx5/ibus; the candidate window
+  is anchored to the **Frame viewport cursor** (X11 XIM spot / Wayland text-input-v3
+  rectangle), not a corner of the window.
+- **Scriptable and verifiable**: stable command IDs + Plugin API v3 + MCP live tools;
+  800 tests, a four-distro CI matrix, e2e and 2m/15m soak logs, and post-mortems in-tree.
+
 > **Built end-to-end by AI**: **DeepSeek + DeepSeek Harness** wrote the code, tests and
 > docs. **Tested on**: only **Ubuntu 22.04 / 24.04** so far; other distributions and
 > desktop environments are unverified. **Try it**: if something feels off, you find a
@@ -84,9 +98,39 @@ xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-com
 
 ## Demo
 
+### Drag tabs, split panes, resize, swap
+
 ![Dynamic operations: drag tabs to reorder, split panes, drag dividers, double-click to maximize, drag to swap panes](docs/images/demo-dynamic.gif)
 
 Drag tabs to reorder · split right/down · drag dividers to resize · double-click a pane handle to maximize/restore · drag a handle onto another pane to swap.
+
+### Find: highlight everything, jump match by match
+
+![Find: Ctrl+Shift+F, case/regex toggles, all matches highlighted, Enter jumps](docs/images/demo-search.gif)
+
+`Ctrl+Shift+F` highlights every match as you type, with case/regex toggles, a
+`match n / total` counter, and Enter / Shift+Enter to jump.
+
+### Inline images: Sixel / Kitty / iTerm2
+
+![Inline images: a Kitty-protocol image displayed inside the terminal, composited on the GPU](docs/images/demo-image.gif)
+
+The image above is written straight into the PTY with the **Kitty protocol**
+(`kitty_img.py`); the same pipeline accepts Sixel and iTerm2. Images join the GPU Scene
+and are composited with text, not overlaid as a separate window. Click an image to open
+the lightbox (Ctrl+click, or a plain click when the app does not report mouse), with
+zoom and pan.
+
+## How this differs from common terminal practice
+
+| Capability | Common practice | xtervo |
+|---|---|---|
+| Inline images | Sixel only, or none; images are separate windows/overlays | Sixel / Kitty / iTerm2 all enter the **GPU Scene** and composite with text; click lightbox, wheel zoom |
+| Connections | SSH/SFTP/serial assembled from external tools or plugins | SSH (russh, ProxyJump/forwards), SFTP (overwrite confirmation/recursive delete/metadata columns), Serial (DTR/RTS/CTS), Telnet are **built-in profiles** |
+| IME | Candidate window near a window corner or at a fixed position | Anchored to the **Frame viewport cursor**: X11 XIM spot at the cell bottom, Wayland text-input-v3 rectangle; follows the viewport while scrolling |
+| Automation | Send keys / take screenshots | Stable command IDs + **Plugin API v3** (process host + narrow WASM) + **MCP live tools** (`mcp.sock`) |
+| Verifiability | Mostly unit tests | **800 tests**, a four-distro CI matrix, e2e scripts, 2m/15m soak reports and post-mortems in-tree |
+| Runtime | Electron/WebView, or heavy C/C++ deps | Rust + Slint, single process; automatic software fallback without a GPU; 56–81 ms startup (measured with software rendering) |
 
 ## Performance (measured 2026-12-04)
 
@@ -242,8 +286,10 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   persistent frames: `Image` is only a refcount clone, no per-frame full
   `SharedPixelBuffer` copy; Skia still uploads the frame as a texture before compositing.
   With `/dev/dri` it uses Skia/GL by default; without DRM or if no GPU API is confirmed
-  within 1s it falls back to `winit-software`. Real NVIDIA GPU frame-rate/latency data
-  is still waiting for user re-testing.
+  within 1s it falls back to `winit-software`. A full glyph atlas (CJK/italic/several
+  sizes) is now cleared and the frame retried instead of permanently disabling the GPU
+  path; a single frame with more glyphs than one atlas can hold still falls back. Real
+  NVIDIA GPU frame-rate/latency data is still waiting for user re-testing.
 - Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. Dragging a tab out of the window or

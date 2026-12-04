@@ -76,7 +76,7 @@ CARGO_HOME=$PWD/.cargo CARGO_TARGET_DIR=/home/user/AIworkspace/xtervo/target \
 ./scripts/e2e_ssh_sftp_vault.sh   # Xvfb :139
 ```
 
-- app：800 passed（2026-12-04 全量；以 `cargo test -p xtervo-app --bin xtervo` 输出为准）；core 套件单独跑。
+- app：798 passed / 2 ignored（共 800，2026-12-04 全量；以 `cargo test -p xtervo-app --bin xtervo` 输出为准）；core 套件单独跑。
 - e2e：19 张截图（`.logs/ssh-sftp/e2e/shots`）覆盖 SSH 表单、known_hosts Unknown/Changed、
   退出横幅/Reconnect、Vault busy/完成、SFTP 列表/队列/Cancel/元数据 Cancel/chmod/失败/Retry。
 - 本机无 sshd，未跑真实 sshd 登录；e2e 用假 ssh/sftp/keyscan 驱动 UI，known_hosts 逻辑

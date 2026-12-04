@@ -23,6 +23,17 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 目标是把日常终端做得顺滑、快、轻——低输入延迟、可脚本化控制。
 交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
 
+**四个不一样的地方**
+
+- **图片不是贴片**：Sixel / Kitty / iTerm2 三种协议都进 **GPU Scene**，和文字一起合成；
+  点击打开灯箱，滚轮缩放、拖动，滚动历史不撕裂。
+- **连接内置**：SSH（russh，ProxyJump / 端口转发）、SFTP（覆盖确认 / 递归删除 /
+  权限·大小·mtime 列）、Serial（DTR/RTS/CTS）、Telnet 都是 Profile，不靠外部 GUI。
+- **CJK/IME 优先**：中文回退字体、彩色 emoji、fcitx5/ibus；候选窗锚定 **Frame 视口光标**
+  （X11 XIM spot / Wayland text-input-v3 矩形），不是贴在窗口角落。
+- **可被自动化、也可验证**：稳定命令 ID + Plugin API v3 + MCP live tools；800 个测试、
+  四发行版 CI、e2e 与 2m/15m soak 日志、事故复盘全部在仓库里。
+
 > **AI 端到端**：本项目由 **DeepSeek + DeepSeek Harness** 完成（代码、测试、文档）。
 > **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 上做过实机测试，其他发行版/桌面环境尚未验证。
 > **欢迎试用**：用着不顺手、发现 bug，或有想要的功能（许愿），都欢迎到
@@ -66,9 +77,37 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 
 ## 演示
 
+### 拖拽标签、分屏、调比例、换 pane
+
 ![动态操作：拖拽标签重排、分屏、拖拽分隔条、双击最大化、拖拽换 pane](docs/images/demo-dynamic.gif)
 
 拖拽标签重排 · 左右/上下分屏 · 拖拽分隔条调比例 · 双击 pane 手柄最大化/还原 · 拖拽手柄交换 pane。
+
+### 查找：全部高亮 + 逐条跳转
+
+![查找：Ctrl+Shift+F 打开，大小写/正则开关，命中高亮，Enter 逐条跳转](docs/images/demo-search.gif)
+
+`Ctrl+Shift+F`：即时高亮全部命中，大小写 / 正则开关，Enter / Shift+Enter 逐条跳转，
+计数显示 `第 n / 总数`。
+
+### 内联图片：Sixel / Kitty / iTerm2
+
+![内联图片：Kitty 协议图片在终端内显示，GPU 与文字一起合成](docs/images/demo-image.gif)
+
+上面这张图是 **Kitty 协议**直接写进 PTY 的（`kitty_img.py`），同一套管线也接受
+Sixel 与 iTerm2；图片进入 GPU Scene，和文字一起合成，不是叠加窗口。点击图片打开
+灯箱（Ctrl+点击，或非鼠标上报程序直接点击），支持缩放与拖动。
+
+## 与常见终端做法的差异
+
+| 能力 | 常见做法 | xtervo |
+|---|---|---|
+| 内联图片 | 只支持 Sixel，或完全不支持；图片常是独立窗口/叠加层 | Sixel / Kitty / iTerm2 三种协议都进 **GPU Scene**，与文字一起合成；点击灯箱、滚轮缩放 |
+| 连接 | SSH/SFTP/串口靠外部工具或插件拼装 | SSH（russh，ProxyJump/转发）、SFTP（覆盖确认/递归删除/元数据列）、Serial（DTR/RTS/CTS）、Telnet **内置为 Profile** |
+| 输入法 | 候选窗靠近窗口角落或固定位置 | 锚定 **Frame 视口光标**：X11 XIM spot 在格底边，Wayland 用 text-input-v3 矩形；滚历史时跟着视口 |
+| 自动化 | 只能发按键/截屏 | 稳定命令 ID + **Plugin API v3**（进程宿主 + 窄 WASM）+ **MCP live tools**（`mcp.sock`） |
+| 可验证性 | 以单元测试为主 | **800 个测试**、四发行版 CI 矩阵、e2e 脚本、2m/15m soak 报告与事故复盘都在仓库里 |
+| 运行时 | Electron/WebView，或 C/C++ 大块依赖 | Rust + Slint，单进程；无 GPU 自动回退软件光栅化，启动 56–81 ms（软件渲染实测） |
 
 ## 性能（2026-12-04 实测）
 
@@ -214,7 +253,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 终端字符光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；Skia 仍会把帧上传为纹理再合成。
   默认有 `/dev/dri` 走 Skia/GL，无 DRM 或 1s 内确认不到 GPU API 会自动回退
-  `winit-software`；真机 NVIDIA 的 GPU 帧率/延迟数据仍待用户复测。
+  `winit-software`；图集满（CJK/italic/多字号）时会清空重建并重试当前帧，不再
+  整进程永久回退 CPU；单帧字形多到一张图集放不下仍会回退。真机 NVIDIA 的
+  GPU 帧率/延迟数据仍待用户复测。
 - 标签页支持**拖拽排序**（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。拖出窗口/跨窗口移动仍未实现。
 - 文件拖放的原生桥接目前只覆盖 X11/winit：Slint 1.18.1 的 winit 后端不会把
