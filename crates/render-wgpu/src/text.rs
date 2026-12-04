@@ -211,6 +211,9 @@ pub struct FrameStats {
     pub atlas_uploaded_bytes: u64,
     /// Instance bytes uploaded this frame (proportional to cells, not pixels).
     pub vertex_uploaded_bytes: u64,
+    /// Atlas clears caused by a full shelf allocator this frame (the renderer
+    /// resets and retries once; the frame then succeeds with visible glyphs).
+    pub atlas_resets: u64,
     /// Atlas texture memory.
     pub atlas_gpu_bytes: u64,
     /// Offscreen target texture memory (not uploaded from CPU).
@@ -1108,7 +1111,18 @@ impl GpuTextRenderer {
         let atlas_before = self.atlas.stats();
         let reallocations_before = self.buffer_reallocations;
 
-        let frame = build_frame(&mut self.atlas, sections)?;
+        // The atlas is fixed-size with no eviction. A long-lived process can
+        // fill it with (glyph, px, style) entries (CJK + italic + several px
+        // sizes + fallback faces); reset and retry the frame once instead of
+        // surfacing `Full` and letting the app disable the GPU path forever.
+        // A frame that cannot fit even an empty atlas still errors out.
+        let frame = match build_frame(&mut self.atlas, sections) {
+            Err(TextRenderError::Atlas(AtlasError::Full { .. })) => {
+                self.atlas.reset();
+                build_frame(&mut self.atlas, sections)?
+            }
+            other => other?,
+        };
         let atlas_after = self.atlas.stats();
 
         let width = target.size().width;
@@ -1396,6 +1410,7 @@ impl GpuTextRenderer {
                 prepared.atlas_after.uploaded_bytes,
             ),
             vertex_uploaded_bytes: prepared.vertex_uploaded_bytes,
+            atlas_resets: delta(prepared.atlas_before.resets, prepared.atlas_after.resets),
             atlas_gpu_bytes: self.atlas.gpu_bytes(),
             target_gpu_bytes: u64::from(prepared.width) * u64::from(prepared.height) * 4,
             atlas_cached_glyphs: self.atlas.cached_glyph_count(),

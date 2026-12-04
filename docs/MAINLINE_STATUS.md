@@ -144,7 +144,9 @@ retained, but dirty worktrees may contain uncommitted evidence:
 - WASM hot-path runtime is implemented only as a no-import
   `terminal.output_filter` (Wasmtime, `runtime = "wasm"`); no plugin commands,
   UI, WASI, market, signing, or arbitrary WASM APIs.
-- Wayland native, color emoji/shaping, atlas eviction, 24h soak remain open.
+- Wayland native, color emoji/shaping and 24h soak remain open. The GPU glyph
+  atlas now resets and retries on overflow (2026-12-04) instead of permanently
+  falling back to CPU.
 - **Split repaint: not reproducible on 0.5.0 in headless Xvfb** (single and dual window;
   `target/repro_split.py` / `repro_split_bg.py` show the new pane painting). The earlier
   evidence came from a 0.4.0-rc.2 build. Re-check under a real compositor before calling

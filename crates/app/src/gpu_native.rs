@@ -843,11 +843,20 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     pane.last_selection = input.frame.selection;
     pane.last_search = input.frame.search;
 
+    // 图集满 → reset + retry 是恢复性事件，不是降级；单独记一条，现场能看出
+    // “GPU 曾经满过但已经自愈”，不用等进程回退 CPU 才知道。
+    if text.atlas_resets > 0 {
+        eprintln!(
+            "[gpu-native] glyph atlas reset（full → cleared, frame retried）pane={} resets={}",
+            input.pane, text.atlas_resets
+        );
+    }
+
     if first || debug() {
         eprintln!(
             "[gpu-native] pane={} frame={} rev={} grid={}x{} target={}x{} \
              draw_calls={} passes={} cells={} solids={} glyphs={} \
-             atlas_uploads={} atlas_bytes={} vertex_bytes={} \
+             atlas_uploads={} atlas_resets={} atlas_bytes={} vertex_bytes={} \
              fallback_glyphs={} missing_glyphs={} style_fallbacks={} \
              wide={} spacer={} hidden={} dim={} selected={} searched={} \
              image_quads={} image_draw_calls={} image_uploads_total={} image_sources={} \
@@ -866,6 +875,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             text.solid_quads,
             text.glyph_quads,
             text.atlas_uploads,
+            text.atlas_resets,
             text.atlas_uploaded_bytes,
             text.vertex_uploaded_bytes
                 + stats.below.vertex_uploaded_bytes

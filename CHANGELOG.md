@@ -14,13 +14,16 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   “性能（2026-12-04 实测）”表：启动 56–81 ms、空闲 RSS 56 MB、滚屏 40 万行后
   66 MB、线程/FD 14/22、PTY 回显 p50 198 µs（软件渲染 Xvfb，GPU 路径未复测）。
   测量方法与复现命令补进 `docs/PERFORMANCE.md`。
+- README 增加“四个不一样的地方”亮点块、查找（高亮/逐条跳转）与内联图片
+  （Sixel/Kitty/iTerm2 → GPU Scene）两支演示 GIF，以及“与常见终端做法的差异”
+  对照表（图片/连接/输入法/自动化/可验证性/运行时）。
 - 安装渠道：`scripts/install-release.sh`（`curl | sh`，下载最新 release → 校验
   sha256 → 复用包内 install.sh，支持 `--prefix`/`--version`/`--uninstall`）；
   `packaging/appimage/build-appimage.sh`（AppDir → 单文件 AppImage，本地实测
   23 MB 且 `--version` 通过）；`packaging/aur/{PKGBUILD,.SRCINFO}`（`xtervo-bin`，
   用真实 `makepkg --printsrcinfo` 校验）；`packaging/homebrew/xtervo.rb`。
   AUR/Homebrew 尚未发布，README 只把已验证的一行安装器放进安装段。
-- CI：新增 `linux-matrix` job，在 Ubuntu 22.04/24.04、Fedora 41、Arch 容器里
+- CI：新增 `linux-matrix` job，在 Ubuntu 22.04/24.04、Fedora（latest）、Arch 容器里
   `cargo build -p xtervo-app --locked` + `cargo test -p xtervo-core --locked`；
   新增 `docs/PLATFORM_SUPPORT.md` 兼容性矩阵（明确区分“CI 构建/核心测试”与
   “GUI 实机验收”）。
@@ -37,6 +40,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- GPU 字形图集满（`glyph atlas full`）不再让整个进程永久回退 CPU：`GpuTextRenderer`
+  在 `AtlasError::Full` 时清空图集并重试当前帧（只重新栅格化可见字形），
+  `AtlasStats` 增加 `resets`，`[gpu-native]` 日志增加 `atlas_resets=` 和一条
+  “glyph atlas reset” 事件。新增集成测试
+  `full_atlas_resets_and_retries_instead_of_failing_the_frame`：64×64 图集 +
+  94 个唯一字符，断言 reset 后帧不失败且画面上有字形像素。
+  现场：2026-11-30 18:47 运行中的实例被 CJK/italic/多字号把 1024² 图集填满，
+  整进程回退 CPU 并持续 4 天（10.6 MB 日志，0 panic）；重启才能恢复。
 - 设置 → 配置页不再被「工作区」卡片压住：Workspaces 卡片此前被写成 Profiles 页
   Flickable 的第二个子元素，和「配置」卡片同一坐标叠放，把配置列表、默认配置提示
   以及「新建配置 / 管理配置… / 导出/导入配置…」整块盖住（用户看到的就是“没有新建

@@ -1506,3 +1506,64 @@ fn overhanging_combining_mark_is_clipped_to_base_cell_damage() {
     // this regression must keep from surviving a single-cell damage pass.
     assert_overhanging_glyph_damage_matches_full("M\u{0301}", None, 2, "combining mark");
 }
+
+/// A long-lived process can exhaust the fixed 1024² atlas (CJK + italic +
+/// several px sizes + fallback faces): the shelf allocator has no eviction.
+/// A full atlas must reset and retry the frame once instead of failing it
+/// forever — the app used to disable the whole GPU Scene path for the rest of
+/// the process on the first `AtlasError::Full` (seen after ~4 days uptime).
+#[test]
+fn full_atlas_resets_and_retries_instead_of_failing_the_frame() {
+    // Deliberately tiny atlas: ~20 glyphs of DejaVuSansMono at 15px fit.
+    let mut fixture = fixture_with_atlas(64, 64, AtlasConfig::new(64, 64));
+    let mut overflowed = false;
+
+    for byte in 0x21u8..=0x7e {
+        let ch = char::from(byte);
+        let mut batch = TextBatch::new(1);
+        push_line(
+            &mut batch,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        );
+        let section = TextSection::new(&batch, layout(&fixture.renderer, 15, 0.0, 0.0));
+        fixture
+            .renderer
+            .render(&fixture.target, CLEAR, &[section])
+            .unwrap_or_else(|error| {
+                panic!("frame with {ch:?} failed after the atlas filled: {error}")
+            });
+        if fixture.renderer.atlas_stats().full_errors > 0 {
+            overflowed = true;
+        }
+    }
+
+    assert!(
+        overflowed,
+        "the 64x64 atlas never filled; the test is not exercising the overflow path"
+    );
+
+    // The reset must leave a usable atlas: the last frame ('~') has to paint
+    // ink, not a blank target or stale UVs.
+    let pixels = read_target_rgba8(
+        &fixture.gpu.device,
+        &fixture.gpu.queue,
+        &fixture.target,
+    )
+    .expect("read back the target after an atlas reset");
+    let clear = [CLEAR[0] as i32, CLEAR[1] as i32, CLEAR[2] as i32, CLEAR[3] as i32];
+    let inked = pixels
+        .chunks_exact(4)
+        .filter(|p| {
+            let p = [p[0] as i32, p[1] as i32, p[2] as i32, p[3] as i32];
+            p != clear
+        })
+        .count();
+    assert!(
+        inked > 0,
+        "the frame after an atlas reset painted no glyph pixels (atlas reset left a blank atlas)"
+    );
+}

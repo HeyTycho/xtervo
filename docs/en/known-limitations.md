@@ -10,7 +10,9 @@ Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffe
 persistent frames: `Image` is only a refcount clone, with no per-frame full
 `SharedPixelBuffer` copy; Skia still uploads the frame as a texture before compositing.
 With `/dev/dri`, xtervo uses Skia/GL by default. Without DRM, or if no GPU API is
-confirmed within 1s, it falls back to `winit-software`. Real NVIDIA GPU
+confirmed within 1s, it falls back to `winit-software`. A full glyph atlas is now
+cleared and the frame retried instead of permanently disabling the GPU path; a single
+frame with more glyphs than one atlas can hold still falls back. Real NVIDIA GPU
 frame-rate and latency data is still waiting for user re-testing.
 
 ## Tabs and splits

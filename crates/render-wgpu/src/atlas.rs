@@ -5,11 +5,14 @@
 //! foreground color travels per instance. At 1024x1024 that is 1 MiB, while an
 //! RGBA atlas would be 4 MiB with three unused channels.
 //!
-//! Packing is a simple shelf allocator. There is no eviction in this prototype:
-//! when the shelf runs out of vertical space [`GlyphAtlas::ensure`] returns
-//! [`AtlasError::Full`] and the frame is rejected before a render pass starts.
-//! That failure mode is covered by tests; silently dropping glyphs is not
-//! allowed.
+//! Packing is a simple shelf allocator with no per-glyph eviction: when the
+//! shelf runs out of vertical space [`GlyphAtlas::ensure`] returns
+//! [`AtlasError::Full`]. The text renderer then calls [`GlyphAtlas::reset`]
+//! and retries the frame once, so a long-lived process (CJK + italic + several
+//! px sizes + fallback faces) re-rasterizes only the visible glyphs instead of
+//! disabling the GPU path for the rest of its lifetime. Silently dropping
+//! glyphs is still not allowed; a frame that cannot fit even an empty atlas
+//! surfaces the error.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -182,7 +185,10 @@ pub struct AtlasStats {
     /// `?` marker and counts them; this is never a silent drop.
     pub missing_glyphs: u64,
     /// Frames/glyphs rejected because the shelf allocator could not fit them.
+    /// Includes the overflow that triggered a successful reset+retry.
     pub full_errors: u64,
+    /// Times the atlas was cleared because the shelf allocator filled up.
+    pub resets: u64,
 }
 
 /// Failures while loading a font, creating the atlas, or packing a glyph.
@@ -558,9 +564,10 @@ fn is_cjk(ch: char) -> bool {
 }
 
 fn is_emoji_like(ch: char) -> bool {
+    // 0x1F1E6..=0x1F1FF (regional indicators) is already inside 0x1F000..=0x1FAFF;
+    // 0xFE0F is VS16, which is only meaningful as part of an emoji sequence.
     matches!(ch as u32,
-        0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF
-        | 0x1F1E6..=0x1F1FF | 0xFE0F)
+        0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE0F)
 }
 
 fn is_private_use(ch: char) -> bool {
@@ -1083,6 +1090,40 @@ impl GlyphAtlas {
             ascent,
             descent,
         }
+    }
+
+    /// Drops every cached glyph and clears the coverage texture.
+    ///
+    /// The atlas has no eviction; a long-lived process accumulates
+    /// `(glyph, px, style)` entries until the shelf is full (CJK, italic,
+    /// several sizes, fallback faces). Re-rasterizing only the glyphs visible
+    /// in the next frame is much cheaper than failing the frame forever, which
+    /// is what the app did before: one `AtlasError::Full` disabled the whole GPU
+    /// Scene path for the rest of the process.
+    pub fn reset(&mut self) {
+        self.allocator = ShelfAllocator::new(self.width, self.height, self.padding);
+        self.glyphs.clear();
+        self.cpu_pixels.fill(0);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.cpu_pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.width),
+                rows_per_image: Some(self.height),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.stats.resets += 1;
     }
 
     /// Returns an atlas slot for `ch` at `px`, rasterizing and uploading on a
