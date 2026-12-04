@@ -29,6 +29,21 @@ sha256sum -c --ignore-missing SHA256SUMS
 After installation, with `$PREFIX/bin` on your `PATH`, `xtervo --version` prints the
 version, commit and build time.
 
+## Quick install (curl | sh)
+
+Downloads the latest GitHub release, verifies its SHA-256 against the release
+`SHA256SUMS`, then runs the tarball's own `install.sh`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
+
+# pin a version / prefix
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh -s -- --version 0.6.1 --prefix ~/.local
+
+# uninstall (no network)
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh -s -- --uninstall
+```
+
 ## Install from a release
 
 ### tar.gz (default prefix `~/.local`)

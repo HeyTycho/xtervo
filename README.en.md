@@ -5,22 +5,30 @@
   </picture>
 </p>
 
-[简体中文](README.md) | **English**
+<p align="center">
+  <a href="https://github.com/HeyTycho/xtervo/actions/workflows/ci.yml"><img src="https://github.com/HeyTycho/xtervo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/HeyTycho/xtervo/releases"><img src="https://img.shields.io/github/v/release/HeyTycho/xtervo?display_name=tag" alt="Release"></a>
+  <img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License">
+  <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform">
+</p>
 
-> **Documentation**: [English](https://heytycho.github.io/xtervo/en/) · [简体中文](https://heytycho.github.io/xtervo/)
-> (searchable, light/dark, per-page language switch)
+<p align="center"><b>A terminal built from zero — code, tests and docs, all by an AI agent.</b><br>
+20 days · 780+ commits · 800+ tests (e2e, memory soak, IME/render post-mortems in-tree)</p>
+
+<p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo demo: colored output, htop, split panes, command palette, context menu"></p>
+
+[简体中文](README.md) | **English** · Docs: [English](https://heytycho.github.io/xtervo/en/) · [简体中文](https://heytycho.github.io/xtervo/)
 
 A native terminal emulator written in Rust + Slint: GPU rendering (Skia / wgpu with
 automatic software fallback), built to make everyday terminal work smooth, fast and
-light — low memory, low input latency, scriptable control.
+light — low input latency, scriptable control.
 Interaction and product decisions are informed by Tabby and other modern terminals;
 xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-compatible.
 
-> **How it is built**: this project is developed entirely by **DeepSeek + DeepSeek
-> Harness** (code, tests and documentation).
-> **Tested on**: only **Ubuntu 22.04 / 24.04** so far; other distributions and desktop
-> environments are unverified.
-> **Try it**: if something feels off, you find a bug, or you want a feature, please
+> **Built end-to-end by AI**: **DeepSeek + DeepSeek Harness** wrote the code, tests and
+> docs. **Tested on**: only **Ubuntu 22.04 / 24.04** so far; other distributions and
+> desktop environments are unverified. **Try it**: if something feels off, you find a
+> bug, or you want a feature, please
 > [open an issue](https://github.com/HeyTycho/xtervo/issues).
 
 > **Independent project**: xtervo is not affiliated with, sponsored by, or endorsed by
@@ -87,6 +95,9 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/HeyTych
 | `SHA256SUMS` | SHA-256 checksums for the downloaded artifacts |
 
 ```bash
+# fastest: fetch the latest release, verify sha256, install into ~/.local
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
+
 # verify what you downloaded (only files present in the directory)
 sha256sum -c --ignore-missing SHA256SUMS
 

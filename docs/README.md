@@ -4,9 +4,11 @@
 
 **A fast, light native terminal for Linux — Rust + Slint, GPU with software fallback.**
 
+**一个从零写起的终端：20 天、780+ 次提交，代码/测试/文档全部由 AI agent 完成。**
+
 [安装](#install) · [快速开始](#quickstart) · [架构](ARCHITECTURE.md) · [GitHub](https://github.com/HeyTycho/xtervo)
 
-![xtervo：标签栏、终端与右键菜单](images/screenshot-dark.png)
+![xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单](images/demo.gif)
 
 > **开发方式**：本项目完全由 **DeepSeek + DeepSeek Harness** 完成（代码、测试与文档）。
 > **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 实机测试，其他发行版/桌面环境尚未验证。
@@ -18,6 +20,9 @@
 预编译产物发布在 [GitHub Releases](https://github.com/HeyTycho/xtervo/releases)：
 
 ```bash
+# 最快：下载最新 release → 校验 sha256 → 安装到 ~/.local
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
+
 # tar.gz（默认安装到 ~/.local）
 tar xzf xtervo-<version>-linux-x86_64.tar.gz
 ./xtervo-<version>-linux-x86_64/install.sh

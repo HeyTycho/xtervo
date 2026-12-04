@@ -6,6 +6,22 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Added
 
+- 发布素材：12 秒演示 GIF（`docs/images/demo.gif`，彩色输出/htop/分屏/命令面板/
+  右键菜单）、社交预览图 `docs/images/demo-poster.png`；文档站补 `og:image` /
+  `twitter:card` 元信息（中英两站共用主站绝对 URL，不复制 4.4 MB GIF）。
+- 安装渠道：`scripts/install-release.sh`（`curl | sh`，下载最新 release → 校验
+  sha256 → 复用包内 install.sh，支持 `--prefix`/`--version`/`--uninstall`）；
+  `packaging/appimage/build-appimage.sh`（AppDir → 单文件 AppImage，本地实测
+  23 MB 且 `--version` 通过）；`packaging/aur/{PKGBUILD,.SRCINFO}`（`xtervo-bin`，
+  用真实 `makepkg --printsrcinfo` 校验）；`packaging/homebrew/xtervo.rb`。
+  AUR/Homebrew 尚未发布，README 只把已验证的一行安装器放进安装段。
+- CI：新增 `linux-matrix` job，在 Ubuntu 22.04/24.04、Fedora 41、Arch 容器里
+  `cargo build -p xtervo-app --locked` + `cargo test -p xtervo-core --locked`；
+  新增 `docs/PLATFORM_SUPPORT.md` 兼容性矩阵（明确区分“CI 构建/核心测试”与
+  “GUI 实机验收”）。
+- README（中/英）与文档站首页改为“20 天 / 780+ 提交 / 800+ 测试”的 AI 端到端叙事，
+  首屏放演示 GIF，并加 CI / Release / License / Platform 徽章。
+
 - `>_` Profile 菜单底部新增「＋ 新建配置…」：与「管理配置…」一起固定在分隔线
   下方，键盘 ↑↓ 能选中、Enter/点击直接打开新建表单（省去先绕到设置页）。
   侧栏仍只列 Profile；菜单行数/滚动公式已把两行动作算进去，0 配置时显示

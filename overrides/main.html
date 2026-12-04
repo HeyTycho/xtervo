@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{#
+  Social/link preview metadata. Material for MkDocs without the social plugin
+  only emits <title>/<meta name="description">, so shared links (HN, Reddit, X,
+  Slack) got no card image. Keep this minimal and derive everything from the
+  page/config instead of hardcoding per-page titles.
+#}
+{% block extrahead %}
+  {{ super() }}
+  {% set page_title = (config.site_name ~ " — " ~ config.site_description) if page and page.is_homepage else (page.meta.title if page and page.meta and page.meta.title else (page.title if page and page.title else config.site_name)) %}
+  {% set page_desc = page.meta.description if page and page.meta and page.meta.description else config.site_description %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ page_title }}">
+  <meta property="og:description" content="{{ page_desc }}">
+  {% if page and page.canonical_url %}<meta property="og:url" content="{{ page.canonical_url }}">{% endif %}
+  <meta property="og:image" content="{{ config.extra.og_image | default(config.site_url ~ "images/demo-poster.png") }}">
+  <meta property="og:image:width" content="1062">
+  <meta property="og:image:height" content="780">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ page_title }}">
+  <meta name="twitter:description" content="{{ page_desc }}">
+  <meta name="twitter:image" content="{{ config.extra.og_image | default(config.site_url ~ "images/demo-poster.png") }}">
+{% endblock %}

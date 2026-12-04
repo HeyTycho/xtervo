@@ -5,16 +5,25 @@
   </picture>
 </p>
 
-[English](README.en.md) | **简体中文**
+<p align="center">
+  <a href="https://github.com/HeyTycho/xtervo/actions/workflows/ci.yml"><img src="https://github.com/HeyTycho/xtervo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/HeyTycho/xtervo/releases"><img src="https://img.shields.io/github/v/release/HeyTycho/xtervo?display_name=tag" alt="Release"></a>
+  <img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License">
+  <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform">
+</p>
 
-> **文档站**：[中文](https://heytycho.github.io/xtervo/) · [English](https://heytycho.github.io/xtervo/en/)
-> （可搜索、深/浅色、逐页切换语言）
+<p align="center"><b>一个从零写起的终端：代码、测试、文档全部由 AI agent 完成。</b><br>
+20 天 · 780+ 次提交 · 800+ 项测试（e2e / 内存 soak / IME 与渲染事故复盘都在仓库里）</p>
 
-用 Rust + Slint 写的原生终端模拟器：GPU 渲染（Skia / wgpu，无 GPU 自动回退软件光栅化），
-目标是把日常终端做得顺滑、快、轻——低内存、低输入延迟、可脚本化控制。
+<p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单"></p>
+
+[English](README.en.md) | **简体中文** · 文档站：[中文](https://heytycho.github.io/xtervo/) · [English](https://heytycho.github.io/xtervo/en/)
+
+Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回退软件光栅化），
+目标是把日常终端做得顺滑、快、轻——低输入延迟、可脚本化控制。
 交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
 
-> **开发方式**：本项目完全由 **DeepSeek + DeepSeek Harness** 完成（代码、测试与文档）。
+> **AI 端到端**：本项目由 **DeepSeek + DeepSeek Harness** 完成（代码、测试、文档）。
 > **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 上做过实机测试，其他发行版/桌面环境尚未验证。
 > **欢迎试用**：用着不顺手、发现 bug，或有想要的功能（许愿），都欢迎到
 > [Issues](https://github.com/HeyTycho/xtervo/issues) 反馈。
@@ -68,6 +77,9 @@
 | `SHA256SUMS` | 下载产物的 SHA-256 校验和 |
 
 ```bash
+# 最快：一键下载最新 release、校验 sha256 并安装到 ~/.local
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
+
 # 在下载目录里先校验（只校验已下载的产物）
 sha256sum -c --ignore-missing SHA256SUMS
 

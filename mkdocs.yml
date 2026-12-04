@@ -1,5 +1,5 @@
 site_name: xtervo
-site_description: A fast, light native terminal for Linux, written in Rust + Slint.
+site_description: A terminal built from zero by an AI agent — Rust + Slint, GPU-rendered, e2e and soak logs in-tree.
 site_url: https://heytycho.github.io/xtervo/
 repo_url: https://github.com/HeyTycho/xtervo
 repo_name: HeyTycho/xtervo
@@ -72,6 +72,7 @@ nav:
       - 终端菜单与查找: terminal-menu-find.md
       - 终端 UI 基础: terminal-ui-basics.md
       - 主题: themes.md
+      - 平台支持: PLATFORM_SUPPORT.md
       - 验收手册: VERIFICATION.md
   - 连接与安全:
       - SSH / SFTP / Vault: SSH_SFTP.md
@@ -101,6 +102,7 @@ nav:
       - 发布流程: RELEASING.md
 
 extra:
+  og_image: https://heytycho.github.io/xtervo/images/demo-poster.png
   alternate:
     - name: 简体中文
       link: https://heytycho.github.io/xtervo/

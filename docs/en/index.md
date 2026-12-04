@@ -2,9 +2,11 @@
 
 **A fast, light native terminal for Linux — Rust + Slint, GPU with software fallback.**
 
+**A terminal built from zero: 20 days, 780+ commits — code, tests and docs all by an AI agent.**
+
 [Install](installation.md) · [Shortcuts](shortcuts.md) · [Plugins](plugins.md) · [简体中文](https://heytycho.github.io/xtervo/) · [GitHub](https://github.com/HeyTycho/xtervo)
 
-![xtervo: tab bar, terminal and context menu](images/screenshot-dark.png)
+![xtervo demo: colored output, htop, split panes, command palette, context menu](https://heytycho.github.io/xtervo/images/demo.gif)
 
 > **How it is built**: this project is developed entirely by **DeepSeek + DeepSeek Harness**
 > (code, tests and documentation). **Tested on** Ubuntu 22.04 / 24.04 only; other
