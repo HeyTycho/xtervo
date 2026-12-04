@@ -244,8 +244,10 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   With `/dev/dri` it uses Skia/GL by default; without DRM or if no GPU API is confirmed
   within 1s it falls back to `winit-software`. Real NVIDIA GPU frame-rate/latency data
   is still waiting for user re-testing.
-- Tabs cannot be reordered by dragging. Splits already support divider dragging and
-  window-edge resizing.
+- Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
+  support divider dragging, double-clicking a pane handle to maximize/restore, and
+  dragging a handle onto another pane to swap. Dragging a tab out of the window or
+  between windows is not implemented. (Ctrl+Shift+PageUp/PageDown also moves tabs.)
 - Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
   winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
   winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
@@ -293,10 +295,14 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 - Profile appearance overrides are per-pane “pins”: after a profile sets them, global
   font-size/theme/cursor changes do not refresh that pane; clearing the profile field
   and opening a new tab returns to inheritance.
-- Packaging/release: auto-update, crash reporting/upload, AppImage/Flatpak/Snap, release
-  signing and an APT repository are not implemented and have no buttons. Upgrades go
-  through the new tar's `install.sh` or a new `.deb`; rollback uses
-  `install.sh --rollback`. See [`packaging/README.md`](packaging/README.md).
+- Packaging/release: the repo ships tar.gz/.deb, `scripts/install-release.sh`
+  (curl | sh with SHA-256 verification), an AppImage build script, and AUR/Homebrew
+  packaging files. AUR and Homebrew are **not published yet**, and the AppImage is
+  **not uploaded to a release**. Auto-update, crash reporting/upload, Flatpak/Snap,
+  release signing and an APT repository are still not implemented. Upgrades go through
+  the new tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
+  Platform matrix: [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md). See
+  [`packaging/README.md`](packaging/README.md).
 
 ## Feedback and feature requests
 

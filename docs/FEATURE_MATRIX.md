@@ -166,7 +166,7 @@
 | UI-PROF-009 | Profile 可绑定快捷键 | U-AUDIT / 需求 B5 | 无实现 | implemented | 表单 Hotkey 行（打开/编辑/保存全通）+ `ProfileStore::add` 校验拒绝 shift+x；列表显示 (ctrl+alt+p) | 未实现 | 快捷键表只覆盖命令，无 per-Profile 绑定 |
 | UI-PROF-010 | Profile 创建/编辑按连接类型动态显示字段 | U-AUDIT / 需求 B5 | main.slint 表单按 `form-kind` 显示 Local（Shell/Args/Cwd）、SSH（Host/Port/User/Auth/Key/Password/Extra/Forwards）、Serial、Telnet 字段；所有类型共用固定位置 Appearance 区（Font/History/Cursor/Blink/Theme），SSH password 展开时表单加高到 620px | implemented | GUI：Xvfb :136 local 表单截图（`02-profile-form.png`）；SSH 字段/密码区域静态走查与动态高度表达式 | 按类型动态显示字段可用；外观区不随类型位移 | SSH 字段未按 General/Ports/Advanced 分组（见 011）；小窗口下 SSH 表单可能超出底部 |
 | UI-PROF-011 | SSH Profile 字段分组 General/Ports/Advanced/Ciphers/Login Scripts（以源码为准） | U-AUDIT（字段分组待核） | 无实现 | needs_verification | 待上游源码核实字段 | 未核实/未实现 | 当前 SSH 字段为平铺表单；Ciphers/Login Scripts 未做 |
-| UI-PROF-012 | Serial Profile：端口/波特率/数据位/校验/停止/流控/模式/换行 | U-AUDIT / 需求 B5 | Profile kind=serial：serial_port/baud/data_bits/parity/stop_bits/flow_control/dtr/rts；默认 `serialport` 进程内后端，设置页有字段、端口枚举/Refresh、1.5s 热插拔刷新；`transport=socat` 或 native 打开失败回退 socat | partial | 单测：PTY 上 `SerialTransport` 收发、idle TimedOut 重试；Profile 校验/roundtrip；枚举/UI 静态 | 端口/波特率/5-8 数据位/校验/停止/流控/DTR/RTS 可用；端口列表热刷新 | 无 CTS/DSR/DCD 状态回读；模式/换行仍无 UI；socat 回退只支持 8N1 |
+| UI-PROF-012 | Serial Profile：端口/波特率/数据位/校验/停止/流控/模式/换行 | U-AUDIT / 需求 B5 | Profile kind=serial：serial_port/baud/data_bits/parity/stop_bits/flow_control/dtr/rts、输入/输出模式、换行、时间戳；默认 serialport 进程内后端；设置页字段 + 端口枚举/1.5s 热刷新；原生失败回退 socat（仅 8N1/无流控） | partial | 单测：PTY 上 SerialTransport 收发、idle TimedOut 重试、Profile 校验/roundtrip、input/output/newline/时间戳单测；枚举/UI 静态 | 端口/波特率/5-8 数据位/校验/停止/流控/DTR/RTS、Text/Hex、换行、时间戳可配；运行时串口控制面板可读 CTS/DSR/DCD、发 Break | Readline/Byte 等同 raw Text；自动重连无 UI 开关且计数/退避有缺陷；无真实硬件验收；socat 回退只支持 8N1 |
 | UI-PROF-013 | Local Shell Profile：命令、参数、起始目录、环境变量 | U-AUDIT / 需求 B5 | profile.rs Profile 支持 shell/args/cwd/env + 可选 font_size/theme/cursor_shape/cursor_blink/scrollback；`create_pane` 以 Profile 优先（显式 cwd 覆盖 Profile cwd）；表单暴露 Shell/Args/Cwd 与共用外观区 | partial | 单测 roundtrip（shell/args/cwd/env/外观持久化、继承/迁移/校验）；Xvfb :136 e2e：打开 pretty Profile 后 `pwd=/home/user`，字号 20/cell 12x28、Latte 主题、underline/off 光标（`03-profile-applied.png`） | 命令/参数/起始目录/外观可用；env 可从 profiles.toml 手写 | 表单无 env/自定义标题字段；无逐字段实时校验；无独立 UI 级 env e2e |
 
 ### B6. Terminal View 交互（19 条）
@@ -372,13 +372,13 @@
 | SERIAL-001 | 串口枚举、端口打开/关闭 | U-AUDIT / 需求 C6 | 默认 `serialport` 进程内打开/关闭/读写；PTY 回环测试；打不开时回退 socat | partial | `SerialTransport` PTY 收发测试、缺失设备错误测试 | 端口打开/关闭/读写可用 | 端口枚举/热插拔未做（需 udev/串口枚举） |
 | SERIAL-002 | 保存多个 Serial Profiles | U-AUDIT / 需求 C6 | Profile kind=serial + 多 Profile 存储/表单 | implemented | Profile serialization/roundtrip | 可保存多个 Serial Profile | 无端口枚举选择器 |
 | SERIAL-003 | Baud Rate（含平台非标准）、Data Bits、Parity、Stop Bits、Flow Control | U-AUDIT / 需求 C6 | `serialport` 配置 baud/data_bits/parity/stop_bits/flow_control；设置页字段 | implemented | PTY 回环 + Profile 校验/roundtrip | 5-8 数据位、none/even/odd、1/2 停止位、none/software/hardware 流控 | 非标准波特率交给 serialport/驱动；未逐项真机验证 |
-| SERIAL-004 | 输入：文本、Readline、逐字节/Hex（按上游定义核验） | U-AUDIT（上游定义待核） | 无实现 | needs_verification | 待上游核实输入模式 | 未核实/未实现 | 无 Serial 输入处理 |
-| SERIAL-005 | 输出：文本、Hexdump（按上游定义核验） | U-AUDIT（上游定义待核） | 无实现 | needs_verification | 待上游核实输出模式 | 未核实/未实现 | 无 Serial 输出处理 |
-| SERIAL-006 | CR/LF/CRLF 等 Newline Conversion | U-AUDIT（上游策略待核） | 无实现 | needs_verification | 待上游核实换行策略 | 未核实/未实现 | 无换行转换 |
-| SERIAL-007 | 自动重连、设备拔插识别、重连失败提示 | U-AUDIT / 需求 C6 | 无实现 | not_started | 无 | 未实现 | 无串口热插拔/重连 |
-| SERIAL-008 | 串口读写缓冲与高频数据处理 | U-AUDIT / 需求 C6 | 无实现 | not_started | 无 | 未实现 | 无串口后端/缓冲 |
+| SERIAL-004 | 输入：文本、Readline、逐字节/Hex（按上游定义核验） | U-AUDIT（上游定义待核） | `serial_input`：text/readline/byte/hex；readline/byte 走 raw Text，hex 有逐字节语义 | partial | `input_modes_are_raw_except_hex` 等 | Text/Hex 可选 | Readline/Byte 无本地行编辑/逐字节语义；上游定义未核 |
+| SERIAL-005 | 输出：文本、Hexdump（按上游定义核验） | U-AUDIT（上游定义待核） | `serial_output`：text/hexdump | implemented | `newline_and_hexdump_helpers`（短输入） | 文本/Hexdump 可选 | socat 回退不经过 formatter |
+| SERIAL-006 | CR/LF/CRLF 等 Newline Conversion | U-AUDIT（上游策略待核） | `serial_newline`：none/lf/cr/crlf（仅出站） | implemented | 单测覆盖出站转换 | 换行转换可选 | 仅出站；无 e2e；socat 回退不生效 |
+| SERIAL-007 | 自动重连、设备拔插识别、重连失败提示 | U-AUDIT / 需求 C6 | 表单 1.5s 刷新端口列表（拔插可见）；`auto_reconnect` 已接重连调度 | partial | `auto_reconnect_eligible` 纯函数测试 | 拔插后端口列表刷新；连接失败可自动重试 | 无 auto_reconnect UI 开关；重连计数/退避被清空；无拔插 e2e/硬件 |
+| SERIAL-008 | 串口读写缓冲与高频数据处理 | U-AUDIT / 需求 C6 | `serial_native` 读线程 + 写线程 + 有界缓冲 | partial | PTY roundtrip；无高频 workload | 串口收发有缓冲 | 无高频/长跑 Serial soak；无丢字节指标 |
 | SERIAL-009 | Zmodem 支持（若原版 Serial 支持，纳入兼容测试） | U-AUDIT（上游支持待核） | 无实现 | needs_verification | 待上游核实 Serial Zmodem | 未核实/未实现 | 无 Serial/Zmodem |
-| SERIAL-010 | 可选时间戳输出（原生或 serial-timestamp 插件兼容） | U-AUDIT（插件现状待核） | 无实现 | needs_verification | 待核实插件来源/可用性 | 未核实/未实现 | 无时间戳/插件桥 |
+| SERIAL-010 | 可选时间戳输出（原生或 serial-timestamp 插件兼容） | U-AUDIT（插件现状待核） | `serial_timestamp` + 每行时间戳单测 | implemented | `serial_native.rs` 时间戳单测 | 串口输出可带时间戳 | 无 transport 级测试；socat 回退无时间戳 |
 
 ### C7. Telnet（4 条）
 

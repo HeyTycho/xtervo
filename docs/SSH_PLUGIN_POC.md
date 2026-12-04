@@ -2,7 +2,7 @@
 
 状态：**POC 可用**（2026-11-17）。目标是在已有 transport seam 上跑通
 “SSH pane 的字节后端是 `Backend::Plugin`”，而不是继续在本地 PTY 里跑系统
-`ssh`。本 POC 不新增依赖（`Cargo.lock` 无 `russh`，因此用系统 ssh 客户端）。
+`ssh`。本 POC 仍用系统 ssh 客户端；注意 **native SSH 默认路径已用进程内 `russh` 0.63.3**（`Cargo.lock` 中有），POC 只是 `transport=plugin` 的演进样例。
 
 ## 1. 结构
 
@@ -72,7 +72,7 @@ DISPLAY=:150 XTERVO_PLUGIN_SSH_CONNECT=remote-plugin \
   `[plugin-ssh] 连接失败 …（ssh 退出码 255）` + ssh stderr：
   `docs/evidence/ssh-plugin-poc/pane-error.png` /
   `probe-refused.log`（probe 退出码 1）。
-- 单测：`cargo test -p xtervo-app --bin xtervo ssh_plugin` 10 例（args/password
+- 单测：`cargo test -p xtervo-app --bin xtervo ssh_plugin` 23 例（args/password
   拒绝/banner/失败可见/超时/close 幂等/resize/帧重组/超限帧/kind 归一化）。
 
 ## 5. POC 边界（下一步）

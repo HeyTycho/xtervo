@@ -16,8 +16,8 @@ python3 scripts/gen_status_page.py     # 生成 .logs/status.html（路标/矩�
 期望：
 
 ```text
-matrix_stats:  weighted 61.4% / implemented 110 / 证据过短 0
-scope_tiers:   P0 终端本体 97.5%（100 条）/ 连接插件 32.7%（可选）
+matrix_stats:  weighted 65.7% / implemented 119 / 证据过短 0
+scope_tiers:   P0 终端本体 98.0%（100 条）/ 连接插件 45.5%（可选）
 check_docs_counts: PASS
 check_doc_links:   checked: broken=0
 ```
@@ -29,7 +29,7 @@ check_doc_links:   checked: broken=0
 ```bash
 cargo build --release -p xtervo-app
 cargo test -p xtervo-core                 # 含 VT 兼容套件与 fuzz（约 1s 默认轮次）
-cargo test -p xtervo-app --bin xtervo      # 期望 666 passed / 2 ignored
+cargo test -p xtervo-app --bin xtervo      # 期望 800 passed / 2 ignored（以实际输出为准）
 ./scripts/selfcheck.sh                   # 构建 + 单测 + 启动预算
 RUN_IME=1 ./scripts/selfcheck.sh         # 加中文冒烟
 ```
@@ -59,7 +59,7 @@ PASS 基线（参考）：RSS 355→392 MiB/2m（+45 MiB/min 预热段），thre
 >64 会进 `issues`（FAIL）。默认仍只记 `warnings`；这是为了不改既有
 2m/15m PASS 阈值（AGENTS.md 的“不得改 soak 阈值”）。
 
-## 4. 三个“环境卡点”怎么验（当前 97.5% 剩下的 3 条）
+## 4. 三个“环境卡点”怎么验（P0 当前 98.0%）
 
 这三条**代码已就绪，但需要特定桌面/硬件环境**；下面给出拿到环境后的完整验证步骤。
 

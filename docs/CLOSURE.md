@@ -31,13 +31,13 @@
 | 指标 | 数值 |
 |---|---|
 | 主条目 | **244** |
-| implemented | **116（47.5%）** |
-| partial | **75（30.7%）** |
-| needs_verification | **13（5.3%）** |
-| not_started | **33（13.5%）** |
+| implemented | **119（48.8%）** |
+| partial | **78（32.0%）** |
+| needs_verification | **9（3.7%）** |
+| not_started | **31（12.7%）** |
 | unsupported | **7（2.9%）** |
-| 加权分 | **64.2%**（2026-11-05 第 30 轮为 28.6%） |
-| 证据检查 | implemented 116 条全部带测试/真机证据，脚本检查“证据过短”= 0 |
+| 加权分 | **65.7%**（2026-11-05 第 30 轮为 28.6%） |
+| 证据检查 | implemented 119 条全部带测试/真机证据，脚本检查“证据过短”= 0 |
 
 自 2026-11-05 那版快照后，v0.5.0 把这几组能力并进了矩阵计数：单进程多窗口 +
 session v2、崩溃恢复（autosave/fsync/`.bak`/`session.running` marker）、Plugin API v3

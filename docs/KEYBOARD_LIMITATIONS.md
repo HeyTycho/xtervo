@@ -33,16 +33,19 @@
 - Slint `TextInput` 隐藏宿主（2×2px、transparent）承接 XIM/fcitx/ibus 输入，
   `edited` 提交整段文本进 PTY；preedit 非空时键盘事件 `reject` 给输入法，
   避免候选拼音漏进终端。
-- 隐藏宿主与 `set_ime_cursor_area` 都锚到聚焦 pane 的终端光标格（`update_ime_spot`）；
-  鼠标点击只做选择/鼠标上报，不再改变候选定位。
+- 隐藏宿主与 `set_ime_cursor_area` 都锚到聚焦 pane 的 **Frame 视口光标**
+  （grid row + `display_offset`，clamp 到可见行），滚动历史时跟着视口走；
+  只有前台窗口能更新 anchor；X11/XIM 把 spot 放在光标格底边（X11 不支持 cursor
+  area），Wayland 保持左上角完整矩形。鼠标点击只做选择/鼠标上报，不改变候选定位。
 
 未做/不可验（不伪造成已支持）：
 
 - **Wayland text-input-v3**：winit 统一转发 Enable/Preedit/Commit，候选矩形走
   `set_cursor_rectangle`；候选窗位置/提交时序仍必须用真实 Wayland + fcitx5 验收，
   Xvfb/XWayland 不能替代（见矩阵 UI-TERM-001/UI-WIN-001）。
-- **候选窗像素位置**：只能通过隐藏宿主位置近似，无法读取输入法窗口几何；
-  多屏/缩放下的偏移不做保证。
+- **候选窗像素位置**：spot 是应用按 pane 几何算出来再交给 winit 的（XIM spot /
+  text-input-v3 `set_cursor_rectangle`），不是输入法窗口的真实几何；多屏/缩放/
+  不同输入法下的像素偏移仍必须在真实桌面验收（X11 与 Wayland 都要看）。
 - **preedit 内容**：不渲染到终端画面（交给输入法候选窗），因此终端里没有
   下划线/组合态预览。
 - **多字符 commit 与快捷键**：IME 提交（中文、emoji 等）恒按普通文本进 PTY，

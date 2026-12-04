@@ -16,9 +16,11 @@ port forwarding, and agent forwarding. It uses a pure-Rust parser for
 `~/.ssh/config` and `known_hosts` (including hashed hosts, wildcards, `!`
 negation and `@revoked`); it no longer invokes `ssh -G` or `ssh-keygen -F`.
 
-It still falls back to `system` for `extra_args`, `ProxyCommand`, `Match`
-blocks, `IdentityFile` in ssh_config, a password not saved in Vault, or a
-known_hosts entry that is missing/revoked. Encrypted private keys use the
+The parser is used for resolution/validation; the in-app **Known hosts** view
+(list + delete) still shells out to `ssh-keygen -F` / `ssh-keygen -R` when the
+tool is installed. It still falls back to `system` for `extra_args`,
+`ProxyCommand`, `Match` blocks, `IdentityFile` in ssh_config, a password not
+saved in Vault, or a known_hosts entry that is missing/revoked. Encrypted private keys use the
 Vault-stored passphrase from the Profile form. Native requests a PTY, starts
 the shell, forwards window-size changes, and keeps jump sessions alive for the
 PTY's lifetime.
@@ -37,7 +39,11 @@ and are applied when the port opens.
 
 If native serial open fails (permissions/unsupported device), xtervo logs the
 error and falls back to the socat command only for 8N1/no-flow profiles.
-Control-line *status readback* (CTS/DSR/DCD) is not exposed yet.
+
+Runtime serial controls (right-click on a serial pane → **Serial Controls…**)
+expose DTR/RTS toggles, CTS/DSR/DCD readback and Send Break. The control-line
+state is read from the serialport HAL and has **no hardware validation yet**;
+socat fallback panes have no control panel.
 
 ## Packaging
 

@@ -215,7 +215,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；Skia 仍会把帧上传为纹理再合成。
   默认有 `/dev/dri` 走 Skia/GL，无 DRM 或 1s 内确认不到 GPU API 会自动回退
   `winit-software`；真机 NVIDIA 的 GPU 帧率/延迟数据仍待用户复测。
-- tab 不能拖拽排序；分屏已有分隔条拖拽与窗口拖边缩放。
+- 标签页支持**拖拽排序**（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
+  最大化/还原、拖拽手柄交换 pane。拖出窗口/跨窗口移动仍未实现。
 - 文件拖放的原生桥接目前只覆盖 X11/winit：Slint 1.18.1 的 winit 后端不会把
   `HoveredFile`/`DroppedFile` 转成 `DataTransfer`，winit 0.30.13 的 Wayland 后端
   也没有 DnD 实现；原生 Wayland 下明确不支持，不做假 hover。视觉铃尚未跟随系统
@@ -247,9 +248,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   unpinned 组；拖出窗口/跨窗口移动未实现。
 - Profile 外观覆盖是 per-pane 的“pin”：Profile 显式设置后，全局字号/主题/光标改动不会
   刷新该 pane；清空 Profile 对应字段后新开 Tab 即回到继承。
-- 打包/发布：自动更新、崩溃报告/上传、AppImage/Flatpak/Snap、发布签名与 APT 仓库
-  本轮均未实现，也没有对应按钮；升级靠新 tar 的 `install.sh` 或新 `.deb`，回滚用
-  `install.sh --rollback`。详见 [`packaging/README.md`](packaging/README.md)。
+- 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`（`curl | sh`，校验
+  sha256）、AppImage 构建脚本，以及 AUR（`xtervo-bin`）/Homebrew 打包文件；
+  但 **AUR/Homebrew 尚未发布，AppImage 尚未上传 release**。自动更新、崩溃报告/
+  上传、Flatpak/Snap、发布签名与 APT 仓库仍未实现，也没有对应按钮；升级靠新 tar
+  的 `install.sh` 或新 `.deb`，回滚用 `install.sh --rollback`。平台支持矩阵见
+  [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)，打包细节见
+  [`packaging/README.md`](packaging/README.md)。
 
 ## 反馈与许愿
 

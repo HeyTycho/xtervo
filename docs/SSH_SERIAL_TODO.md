@@ -178,14 +178,23 @@
 
 ---
 
-## 6. 文档与代码不一致（需后续修）
+## 6. 文档与代码不一致（2026-12-04 已清理）
 
-- `docs/SSH_SFTP.md §6/§7` 仍写 app 351 passed、SFTP 无覆盖确认/递归/特殊字符/权限列；均已过期。
-- `docs/CONNECTION_BACKENDS.md`：写 CTS/DSR/DCD 未暴露、`IdentityFile` 回退、ssh-keygen 只在单测用；与代码不符（生产删除仍调 `ssh-keygen -R`）。
-- `docs/FEATURE_MATRIX.md`：SERIAL-004..010、UI-PROF-012 仍写无实现，已过期。
-- `docs/tabby-reference.md`、`docs/archive/TABBY_COMPAT_MATRIX_2026-11-05.md`：仍写 Serial 未实现/Cargo 无 serialport。
-- `docs/SSH_PLUGIN_POC.md`：仍写 Cargo.lock 无 russh、10 例测试（实际 russh 0.63.3、23 例）。
-- `docs/VERIFICATION.md`：期望 666 passed，与 773 基线不一致。
+已修：
+
+- `docs/SSH_SFTP.md`：app 测试数更新为 800；§7 改为当前事实（Known hosts 管理、
+  自动重连的已知缺陷、SFTP 覆盖确认/递归删除/转义/元数据列、无断点续传）。
+- `docs/CONNECTION_BACKENDS.md`：CTS/DSR/DCD 已暴露（串口控制面板）；
+  `ssh-keygen -F/-R` 仍用于应用内 Known hosts 列表/删除。
+- `docs/FEATURE_MATRIX.md`：SERIAL-004..010、UI-PROF-012 按 `serial_native.rs` /
+  Profile 字段现状重写状态与证据。
+- `docs/SSH_PLUGIN_POC.md`：russh 0.63.3、23 例测试。
+- `docs/VERIFICATION.md`：800 passed；矩阵 65.7% / implemented 119；P0 98.0%。
+
+仍是历史/带免责声明、不再逐条追平：
+
+- `docs/tabby-reference.md`：顶部已标“2026-11-09 快照，SSH/Serial/插件后来已落地”。
+- `docs/archive/TABBY_COMPAT_MATRIX_2026-11-05.md`：归档，正文明确是历史评估。
 - 本文旧版“Final evidence”的 hash/soak/e2e 不可复核，已删除；需要重跑并保留日志后再写。
 
 ---

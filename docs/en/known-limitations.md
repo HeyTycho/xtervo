@@ -15,8 +15,11 @@ frame-rate and latency data is still waiting for user re-testing.
 
 ## Tabs and splits
 
-Tabs cannot be reordered by dragging. Splits already support divider dragging and
-window-edge resizing. To move a tab, use `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`.
+Tabs can be reordered by dragging (a drop indicator shows the target gap).
+Splits support divider dragging, double-clicking a pane handle to maximize/restore,
+and dragging a handle onto another pane to swap. Dragging a tab out of the window or
+between windows is not implemented; `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` also
+move tabs.
 
 ## Drag and drop
 
@@ -103,8 +106,12 @@ field and opening a new tab returns to inheritance.
 
 ## Packaging and updates
 
-Auto-update, crash reporting/upload, AppImage/Flatpak/Snap, release signing, and an APT
-repository are not implemented and have no buttons. Upgrades go through the new
-tarball's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`. See
-[Installation](installation.md) and
-[`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).
+The repository ships tar.gz/.deb, `scripts/install-release.sh` (curl | sh with
+SHA-256 verification), an AppImage build script, and AUR/Homebrew packaging files.
+AUR and Homebrew are **not published yet**, and the AppImage is **not uploaded to a
+release**. Auto-update, crash reporting/upload, Flatpak/Snap, release signing, and an
+APT repository are still not implemented and have no buttons. Upgrades go through the
+new tarball's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`. See
+[Installation](installation.md), the
+[platform support matrix](https://github.com/HeyTycho/xtervo/blob/main/docs/PLATFORM_SUPPORT.md)
+and [`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).
