@@ -104,3 +104,97 @@ jobs:
             echo "::error title=app tests failed::$summary"
           fi
           exit "$rc"
+
+  # 发行版兼容性矩阵：只证明“能编译 + 终端核心测试通过”，不是 GUI e2e。
+  # 全量 app 测试仍只在 test job 的 Ubuntu runner 上跑（见 docs/PLATFORM_SUPPORT.md）。
+  linux-matrix:
+    name: Linux distro matrix (build + core tests)
+    runs-on: ubuntu-24.04
+    # 冷缓存单发行版 25–40 分钟（Skia 预下载 + 全量依赖编译），45 分钟对首次运行偏紧。
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-22.04
+            image: ubuntu:22.04
+            family: debian
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
+            family: debian
+          # 用 latest 而不是已 EOL 的固定版本：EOL 镜像随时可能从 registry 消失，
+          # 那会让整个矩阵长期红灯；“旧 glibc”档位由 Ubuntu 22.04 覆盖。
+          - distro: fedora-latest
+            image: fedora:latest
+            family: fedora
+          - distro: archlinux
+            image: archlinux:latest
+            family: arch
+    container:
+      image: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install distro dependencies (Debian/Ubuntu)
+        if: matrix.family == 'debian'
+        run: |
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential clang pkg-config cmake ninja-build python3 \
+            ca-certificates curl git tar openssl libssl-dev \
+            libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libfontconfig1-dev libfreetype-dev \
+            fonts-dejavu-core fonts-noto-cjk
+
+      - name: Install distro dependencies (Fedora)
+        if: matrix.family == 'fedora'
+        run: |
+          set -euxo pipefail
+          dnf -y --setopt=install_weak_deps=False install \
+            gcc gcc-c++ clang make pkgconf-pkg-config cmake ninja-build python3 \
+            ca-certificates curl git tar openssl openssl-devel \
+            systemd-devel libxkbcommon-devel libxkbcommon-x11-devel \
+            libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
+            mesa-libGL-devel mesa-libEGL-devel \
+            fontconfig-devel freetype-devel \
+            dejavu-sans-fonts google-noto-sans-cjk-fonts
+
+      - name: Install distro dependencies (Arch)
+        if: matrix.family == 'arch'
+        run: |
+          set -euxo pipefail
+          pacman -Syu --noconfirm --needed \
+            base-devel clang cmake ninja python git curl ca-certificates openssl \
+            systemd-libs libxkbcommon libxkbcommon-x11 \
+            libx11 libxcursor libxrandr libxi \
+            mesa fontconfig freetype2 \
+            ttf-dejavu noto-fonts-cjk
+
+      # container 镜像里没有 git；checkout 之前先由上面的步骤装好。
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.92 (MSRV, rustup)
+        run: |
+          set -euxo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain 1.92.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-matrix-${{ matrix.distro }}
+
+      - name: Build xtervo binary
+        run: cargo build -p xtervo-app --bin xtervo --locked
+
+      - name: Test terminal core
+        run: cargo test -p xtervo-core --locked
