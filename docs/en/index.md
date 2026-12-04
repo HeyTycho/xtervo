@@ -8,6 +8,12 @@
 
 ![xtervo demo: colored output, htop, split panes, command palette, context menu](https://heytycho.github.io/xtervo/images/demo.gif)
 
+![Dynamic operations: drag tabs, split panes, drag dividers, maximize, swap panes](https://heytycho.github.io/xtervo/images/demo-dynamic.gif)
+
+Drag tabs to reorder · split right/down · drag dividers · double-click a pane handle to maximize · drag a handle to swap panes.
+
+Performance baseline (startup / RSS / latency, with conditions): [performance](https://heytycho.github.io/xtervo/PERFORMANCE/). Latest run: 56–81 ms startup, 56 MB idle RSS, 198 µs p50 PTY echo.
+
 > **How it is built**: this project is developed entirely by **DeepSeek + DeepSeek Harness**
 > (code, tests and documentation). **Tested on** Ubuntu 22.04 / 24.04 only; other
 > distributions and desktops are unverified. Bug reports and feature requests are welcome

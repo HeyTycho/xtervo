@@ -270,3 +270,39 @@ PREFIX=/tmp/prefix ./scripts/install.sh        # bin + .desktop + 图标
    ready / first_damage / RSS，明显回退要给出原因或修复。
 3. 发布前跑 `scripts/package.sh`，体积超 40 MB 直接失败；`scripts/install.sh`
    在临时前缀演练一次。
+
+## 7. 2026-12-04 复测（Xvfb 软件渲染）
+
+用于发布页展示的一组可复现数字。条件：**Ubuntu 22.04.5、Intel i7-14700、
+Xvfb 1600x1000、`SLINT_BACKEND=winit-software`、release 构建**；这是软件渲染
+基线，不代表 GPU（wgpu30）路径。
+
+| 指标 | 数值 | 采集方式 |
+|---|---|---|
+| 启动到首帧（ready） | **55.7 / 58.3 / 68.2 / 80.5 ms**（4 次） | 应用日志 `READY TIMING total_us=` |
+| 空闲 RSS（1 pane） | **56.3 MB**（VmHWM 58.0 MB） | `/proc/<pid>/status` |
+| 滚屏 40 万行后 RSS | **65.8 MB**（VmHWM 66.9 MB） | 同上，`seq 1 400000` |
+| 线程 / FD | **14 / 22** | `/proc/<pid>/status`、`/proc/<pid>/fd` |
+| PTY 回显管道 | **p50 197.6 µs / p99 2034 µs**（n=600） | `target/release/xtervo -l 300` 的 `pipe_*` |
+| 按键→上屏探针 | **p50 20.07 ms / p99 20.17 ms**（n=280，timeout 0） | 同上；含约 20 ms 帧节拍，不是端到端光学延迟 |
+| release（带调试符号）/ strip | 423 MB / **64 MB** | `target/release/xtervo`、`dist/xtervo-stripped` |
+
+复现：
+
+```bash
+# 启动 + RSS（任意可写 XDG 目录；容器/沙箱里必须显式给 instance dir）
+XTERVO_INSTANCE_DIR=/tmp/x-inst XTERVO_SINGLE_INSTANCE=0 \
+  ./target/release/xtervo --cols 120 --rows 34 --shell /bin/bash &
+grep -a 'READY TIMING' "$(ls -t ~/.local/state/xtervo/logs/*.log | head -1)"
+grep -E 'VmRSS|VmHWM|Threads' /proc/<pid>/status
+
+# 延迟/管道探针（需要 X11 + XDamage）
+SLINT_BACKEND=winit-software ./target/release/xtervo -l 300 > latency.json
+
+# 一键门禁（需要可写 XDG_RUNTIME_DIR；沙箱内失败是环境问题，不是回归）
+./scripts/selfcheck.sh
+```
+
+注意：`--fps` 探针在空闲画面上只统计到光标/时钟的 damage（本次 5–6 fps），
+不能当渲染帧率；渲染性能请用 `scripts/bench_render.sh` 的 damage 基准或
+`[gpu-native]` 的 `cpu_us` 日志。本次 GPU 路径未在真机复测。

@@ -82,6 +82,28 @@ xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-com
 - Memory gates: 2m/15m soak baselines with RSS/PSS, thread and FD tracking; release
   packages come with checksums
 
+## Demo
+
+![Dynamic operations: drag tabs to reorder, split panes, drag dividers, double-click to maximize, drag to swap panes](docs/images/demo-dynamic.gif)
+
+Drag tabs to reorder · split right/down · drag dividers to resize · double-click a pane handle to maximize/restore · drag a handle onto another pane to swap.
+
+## Performance (measured 2026-12-04)
+
+Ubuntu 22.04 · Intel i7-14700 · **software rendering (Xvfb / winit-software)** · release build:
+
+| Metric | Value | Notes |
+|---|---|---|
+| Startup to first frame (ready) | **56–81 ms** | 4 cold starts, `READY TIMING total_us` |
+| Idle RSS (1 pane) | **56 MB** | VmRSS; VmHWM 58 MB |
+| RSS after 400k scrollback lines | **66 MB** | `seq 1 400000`; VmHWM 67 MB |
+| Threads / FDs | **14 / 22** | `/proc/<pid>/status`, `/proc/<pid>/fd` |
+| PTY echo pipeline | **p50 198 µs / p99 2.0 ms** | 600 samples |
+| Key-to-screen probe | **p50 20.1 ms / p99 20.2 ms** | software rendering, includes the ~20 ms frame cadence; not an end-to-end optical latency claim |
+
+Measurement conditions and reproduction commands: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+GPU-path frame stats live in the `[gpu-native] cpu_us=` log lines and are not part of this table.
+
 ## Installation
 
 ### From a release

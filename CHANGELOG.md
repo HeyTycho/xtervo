@@ -9,6 +9,11 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 - 发布素材：12 秒演示 GIF（`docs/images/demo.gif`，彩色输出/htop/分屏/命令面板/
   右键菜单）、社交预览图 `docs/images/demo-poster.png`；文档站补 `og:image` /
   `twitter:card` 元信息（中英两站共用主站绝对 URL，不复制 4.4 MB GIF）。
+- 发布素材补充：动态操作 GIF（拖拽标签重排 / 左右上下分屏 / 拖分隔条调比例 /
+  双击 pane 手柄最大化 / 拖拽手柄换 pane）放入中英 README 与文档站；README 增加
+  “性能（2026-12-04 实测）”表：启动 56–81 ms、空闲 RSS 56 MB、滚屏 40 万行后
+  66 MB、线程/FD 14/22、PTY 回显 p50 198 µs（软件渲染 Xvfb，GPU 路径未复测）。
+  测量方法与复现命令补进 `docs/PERFORMANCE.md`。
 - 安装渠道：`scripts/install-release.sh`（`curl | sh`，下载最新 release → 校验
   sha256 → 复用包内 install.sh，支持 `--prefix`/`--version`/`--uninstall`）；
   `packaging/appimage/build-appimage.sh`（AppDir → 单文件 AppImage，本地实测

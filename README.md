@@ -64,6 +64,28 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 - 会话快照（原子写 + `.bak` 回退）、异常退出检测、连续崩溃计数、safe mode（≥3 次异常退出时本次不加载插件）
 - 内存门禁：2m/15m soak 基线，RSS/PSS、线程/FD 全程记录；release 打包带校验和
 
+## 演示
+
+![动态操作：拖拽标签重排、分屏、拖拽分隔条、双击最大化、拖拽换 pane](docs/images/demo-dynamic.gif)
+
+拖拽标签重排 · 左右/上下分屏 · 拖拽分隔条调比例 · 双击 pane 手柄最大化/还原 · 拖拽手柄交换 pane。
+
+## 性能（2026-12-04 实测）
+
+Ubuntu 22.04 · Intel i7-14700 · **软件渲染（Xvfb / winit-software）** · release 构建：
+
+| 指标 | 数值 | 说明 |
+|---|---|---|
+| 启动到首帧（ready） | **56–81 ms** | 4 次冷启动，`READY TIMING total_us` |
+| 空闲 RSS（1 pane） | **56 MB** | VmRSS；VmHWM 58 MB |
+| 滚屏 40 万行后 RSS | **66 MB** | `seq 1 400000`；VmHWM 67 MB |
+| 线程 / FD | **14 / 22** | `/proc/<pid>/status`、`/proc/<pid>/fd` |
+| PTY 回显管道 | **p50 198 µs / p99 2.0 ms** | 600 samples |
+| 按键→上屏探针 | **p50 20.1 ms / p99 20.2 ms** | 软件渲染，含约 20 ms 帧节拍；不宣称端到端光学延迟 |
+
+测量条件与复现命令见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)；
+GPU 路径（wgpu30）的帧统计用 `[gpu-native] cpu_us=` 日志采集，本表不含 GPU 数值。
+
 ## 安装
 
 ### 从 Release 安装

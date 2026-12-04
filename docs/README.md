@@ -10,6 +10,12 @@
 
 ![xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单](images/demo.gif)
 
+![动态操作：拖拽标签重排、分屏、拖拽分隔条、双击最大化、拖拽换 pane](images/demo-dynamic.gif)
+
+拖拽标签重排 · 左右/上下分屏 · 拖拽分隔条调比例 · 双击 pane 手柄最大化/还原 · 拖拽手柄交换 pane。
+
+性能基线（启动 / RSS / 延迟，含测量条件）见 [performance](PERFORMANCE.md)；最近一次实测：启动 56–81 ms、空闲 RSS 56 MB、PTY 回显 p50 198 µs。
+
 > **开发方式**：本项目完全由 **DeepSeek + DeepSeek Harness** 完成（代码、测试与文档）。
 > **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 实机测试，其他发行版/桌面环境尚未验证。
 > **欢迎试用**：bug、许愿功能和使用建议都欢迎到
