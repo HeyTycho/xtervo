@@ -1548,13 +1548,14 @@ fn full_atlas_resets_and_retries_instead_of_failing_the_frame() {
 
     // The reset must leave a usable atlas: the last frame ('~') has to paint
     // ink, not a blank target or stale UVs.
-    let pixels = read_target_rgba8(
-        &fixture.gpu.device,
-        &fixture.gpu.queue,
-        &fixture.target,
-    )
-    .expect("read back the target after an atlas reset");
-    let clear = [CLEAR[0] as i32, CLEAR[1] as i32, CLEAR[2] as i32, CLEAR[3] as i32];
+    let pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read back the target after an atlas reset");
+    let clear = [
+        CLEAR[0] as i32,
+        CLEAR[1] as i32,
+        CLEAR[2] as i32,
+        CLEAR[3] as i32,
+    ];
     let inked = pixels
         .chunks_exact(4)
         .filter(|p| {
