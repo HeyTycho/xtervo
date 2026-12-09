@@ -972,11 +972,12 @@ component SettingsSwitch inherits Rectangle {
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> description: "";
-    spacing: 12px;
+    spacing: 20px;
+    alignment: start;
     cross-axis-alignment: center;
 
     VerticalLayout {
-        horizontal-stretch: 1;
+        width: 240px;
         spacing: 2px;
         Text {
             text: root.label;
@@ -1006,11 +1007,12 @@ component SettingField inherits HorizontalLayout {
     in property <string> description: "";
     in property <length> control-width: 260px;
     width: 100%;
-    spacing: 24px;
+    spacing: 20px;
+    alignment: start;
     cross-axis-alignment: center;
 
     VerticalLayout {
-        horizontal-stretch: 1;
+        width: 240px;
         spacing: 2px;
         Text {
             text: root.label;
@@ -2647,11 +2649,11 @@ export component MainWindow inherits Window {
                 background: Palette.colors.border;
             }
 
-            // 品牌图标（上/下模式；竖排模式有独立表头）
+            // 品牌图标（上/下模式；竖排模式有独立表头）。放在最左，搜索按钮紧随其后。
             Image {
                 visible: !root.tabbar-vertical;
-                x: 32px;
-                y: 6px;
+                x: 7px;
+                y: 7px;
                 width: 18px;
                 height: 18px;
                 source: @image-url("../../../assets/icon-small.png");
@@ -3270,10 +3272,10 @@ export component MainWindow inherits Window {
                 background: Palette.colors.muted;
             }
 
-        // 最左侧 Tab 搜索按钮（Chrome 风格）：搜索当前窗口所有 Tab
+        // Tab 搜索按钮（Chrome 风格）：搜索当前窗口所有 Tab；品牌图标的右侧。
         Rectangle {
             visible: !root.tabbar-vertical;
-            x: 4px;
+            x: 30px;
             y: 4px;
             width: 24px;
             height: 24px;

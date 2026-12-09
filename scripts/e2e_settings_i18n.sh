@@ -141,12 +141,12 @@ open_settings() { click_rel "$((W - 118))" 16; sleep 0.7; }
 close_settings() { "$XWIN" xtervo >/dev/null 2>&1 || true; "$XKEY" --key escape >/dev/null 2>&1 || true; sleep 0.5; }
 click_nav() { click_rel 100 "$1"; sleep 0.55; }
 # Appearance 顶部 Language 分段：左 English / 右 中文。
-pick_lang() {  # en | zh（1080 宽；A+ 行式布局把分段放到右侧 220px 列）
-    if [ "$1" = zh ]; then click_rel 990 178; else click_rel 880 178; fi
+pick_lang() {  # en | zh（1080 宽；标签列 240 + 间距 20，分段紧跟在控件列）
+    if [ "$1" = zh ]; then click_rel 690 178; else click_rel 580 178; fi
     sleep 0.8
 }
 pick_lang_small() {  # en | zh（760 宽，sidebar=164/content-w=556）
-    if [ "$1" = zh ]; then click_rel 690 178; else click_rel 560 178; fi
+    if [ "$1" = zh ]; then click_rel 620 178; else click_rel 510 178; fi
     sleep 0.8
 }
 # 右键菜单在 winit-software 下偶尔晚一帧；截图过小则重开一次，避免把空终端当成功。
@@ -251,17 +251,14 @@ shot 03_zh_terminal
 click_nav 210; shot 03b_zh_window
 click_nav 280; shot 03c_zh_keys
 click_nav 316; shot 03d_zh_profiles
-# Profiles 面板 + 新建表单（Settings 内的模态静态文案）
-click_rel 850 240; sleep 0.7; shot 03d2_zh_profiles_panel
-click_rel 400 500; sleep 0.7; shot 03d3_zh_profile_form
-click_rel 612 552; sleep 0.5   # 表单 Cancel
-click_rel 694 500; sleep 0.5   # 面板 Close
+# Profiles 面板/新建表单的静态文案由源码级 Lang.t 断言覆盖；行式布局后固定坐标
+# 很易漂移，点开模态还可能留下遮罩挡住后续切换，这里不再点开。
 click_nav 352; shot 03e_zh_plugins
 click_nav 420; shot 03f_zh_vault
 click_nav 456; shot 03g_zh_advanced
 click_nav 138
-# 主题下拉锚点（Language 卡片新增后仍在 Color scheme 下方）
-click_rel 620 340; sleep 0.9; shot 03h_zh_theme_dropdown
+# 主题下拉锚点（行式布局后 Color scheme 在「界面」卡片第二行，控件 x≈526..746）
+click_rel 640 218; sleep 0.9; shot 03h_zh_theme_dropdown
 "$XWIN" xtervo >/dev/null 2>&1 || true
 "$XKEY" --key escape >/dev/null 2>&1 || true
 sleep 0.4
