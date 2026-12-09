@@ -23042,7 +23042,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_defaults_to_catppuccin() {
+    fn auto_defaults_to_gruvbox() {
         let reg = ThemeRegistry::from_parts(
             Theme::ALL
                 .iter()
@@ -23053,7 +23053,7 @@ mod tests {
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, None, None).id,
-            "catppuccin-mocha"
+            "gruvbox-dark"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,

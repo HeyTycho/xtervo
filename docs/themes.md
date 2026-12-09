@@ -15,7 +15,7 @@
 | `one-dark` | One Dark | 深 |
 | `solarized-light` | Solarized | 浅 |
 
-默认配置是 `theme = "auto"`：跟随系统深浅色，深色用 **Catppuccin Mocha**，浅色用 **Catppuccin Latte**；
+默认配置是 `theme = "auto"`：跟随系统深浅色，深色用 **Gruvbox Dark**，浅色用 **Catppuccin Latte**；
 也可以把 `auto_dark` / `auto_light` 指向任意主题（内置或自定义）。
 
 ![内置主题一览](images/themes.png)
@@ -23,7 +23,7 @@
 ```toml
 # ~/.config/xtervo/config.toml
 theme = "auto"
-auto_dark = "custom:my-dark"    # 可选；省略 = Catppuccin Mocha
+auto_dark = "custom:my-dark"    # 可选；省略 = Gruvbox Dark
 auto_light = "custom:my-light"  # 可选；省略时优先用 auto_dark 的 pair，再退回 Catppuccin Latte
 ```
 

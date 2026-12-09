@@ -44,9 +44,9 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 
 ## 主题
 
-12 套内置主题，默认 **Catppuccin Mocha**（深色）/ **Catppuccin Latte**（浅色），`theme = "auto"` 跟随系统自动切换：
+12 套内置主题，默认 **Gruvbox Dark**（深色）/ **Catppuccin Latte**（浅色），`theme = "auto"` 跟随系统自动切换：
 
-![xtervo 内置主题：Catppuccin Mocha（默认）、One Dark、Dracula、Gruvbox、Tokyo Night、Nord、Catppuccin Macchiato/Frappe/Latte、Solarized Light、Yaru Light/Dark](docs/images/themes.png)
+![xtervo 内置主题：Gruvbox Dark（默认）、Catppuccin Mocha、One Dark、Dracula、Tokyo Night、Nord、Catppuccin Macchiato/Frappe/Latte、Solarized Light、Yaru Light/Dark](docs/images/themes.png)
 
 在 设置 → 外观 → 配色方案 切换，或配置文件写 `theme = "catppuccin-mocha"`；也支持自定义 TOML 主题。
 

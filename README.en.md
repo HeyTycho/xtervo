@@ -52,9 +52,9 @@ xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-com
 
 ## Themes
 
-12 built-in themes; the default is **Catppuccin Mocha** (dark) / **Catppuccin Latte** (light), with `theme = "auto"` following the system:
+12 built-in themes; the default is **Gruvbox Dark** (dark) / **Catppuccin Latte** (light), with `theme = "auto"` following the system:
 
-![xtervo built-in themes: Catppuccin Mocha (default), One Dark, Dracula, Gruvbox, Tokyo Night, Nord, Catppuccin Macchiato/Frappe/Latte, Solarized Light, Yaru Light/Dark](docs/images/themes.png)
+![xtervo built-in themes: Gruvbox Dark (default), Catppuccin Mocha, One Dark, Dracula, Tokyo Night, Nord, Catppuccin Macchiato/Frappe/Latte, Solarized Light, Yaru Light/Dark](docs/images/themes.png)
 
 Switch in Settings → Appearance → Color scheme, or set `theme = "catppuccin-mocha"` in the config; custom TOML themes are supported too.
 

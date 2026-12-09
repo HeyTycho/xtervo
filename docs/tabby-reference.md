@@ -16,7 +16,7 @@
 | 本地 shell | ✅ | `$SHELL` / 配置 `shell` |
 | VT 解析（alacritty_terminal） | ✅ | 0.26，行级 damage |
 | 真彩色 / 256 色 | ✅ | 主题调色板 |
-| 主题配色 | ✅ | 12 套内置（Yaru Dark/Light、Tokyo Night、Catppuccin 4 变体、Dracula、Nord、Gruvbox、One Dark、Solarized Light），终端 + UI chrome 同步换色；默认 Auto 跟随系统（Catppuccin Mocha/Latte 映射）；可直接加载 iTerm2/WT/Alacritty/kitty/Xresources/YAML 主题 |
+| 主题配色 | ✅ | 12 套内置（Yaru Dark/Light、Tokyo Night、Catppuccin 4 变体、Dracula、Nord、Gruvbox、One Dark、Solarized Light），终端 + UI chrome 同步换色；默认 Auto 跟随系统（Gruvbox Dark / Catppuccin Latte 映射）；可直接加载 iTerm2/WT/Alacritty/kitty/Xresources/YAML 主题 |
 | 字体大小 | ✅ | 设置面板实时生效 |
 | 字体族 / 字重 / 连字 | 🟡 | 固定 JetBrains Mono + DejaVu；中文自动回退 WenQuanYi Micro Hei / Droid / Noto CJK，暂不支持自选字体与连字 |
 | 历史回滚行数 | 🟡 | 可配置，对新 pane 生效 |

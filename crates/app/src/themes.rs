@@ -160,10 +160,10 @@ impl ThemeRegistry {
         self.customs.len()
     }
 
-    /// auto 未显式配置时的深色默认：Catppuccin Mocha（社区接受度最高的柔和暗色）。
+    /// auto 未显式配置时的深色默认：Gruvbox Dark（暖色、低蓝光，项目门面主题）。
     pub fn dark_default(&self) -> &ThemeData {
-        self.get("catppuccin-mocha")
-            .or_else(|| self.get("tokyo-night"))
+        self.get("gruvbox-dark")
+            .or_else(|| self.get("catppuccin-mocha"))
             .unwrap_or(&self.builtins[0])
     }
 
@@ -1083,7 +1083,7 @@ danger = "#f38ba8"
         assert_eq!(t.id, "custom:demo-dark");
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, None, None).id,
-            "catppuccin-mocha"
+            "gruvbox-dark"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,
@@ -1091,7 +1091,7 @@ danger = "#f38ba8"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, Some("custom:demo-light"), None).id,
-            "catppuccin-mocha"
+            "gruvbox-dark"
         );
     }
 

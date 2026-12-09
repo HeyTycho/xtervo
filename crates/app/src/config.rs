@@ -304,7 +304,7 @@ pub struct Config {
     /// 主题 id（"auto" | "yaru-dark" | "catppuccin-mocha" | "custom:<stem>" ...）。
     /// 默认 `"auto"`：深色用 Yaru Dark，浅色用 Yaru Light；也可显式指定任意主题。
     pub theme: String,
-    /// `theme = "auto"` 时深色侧使用的主题 id（省略则用内置 Catppuccin Mocha）。
+    /// `theme = "auto"` 时深色侧使用的主题 id（省略则用内置 Gruvbox Dark）。
     pub auto_dark: Option<String>,
     /// `theme = "auto"` 时浅色侧使用的主题 id（省略时优先用 Catppuccin Latte）。
     pub auto_light: Option<String>,

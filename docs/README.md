@@ -16,7 +16,7 @@
 
 ## 主题
 
-12 套内置主题，默认 **Catppuccin Mocha**（深）/ **Catppuccin Latte**（浅）：
+12 套内置主题，默认 **Gruvbox Dark**（深）/ **Catppuccin Latte**（浅）：
 
 <img src="images/themes.png" width="760" alt="内置主题一览">
 
