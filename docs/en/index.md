@@ -14,7 +14,7 @@ Drag tabs to reorder · split right/down · drag dividers · double-click a pane
 
 ## Themes
 
-12 built-in themes; the default is **Gruvbox Dark** (dark) / **Catppuccin Latte** (light):
+16 built-in themes; the default is **Gruvbox Dark** (dark) / **Gruvbox Light** (light):
 
 <img src="https://heytycho.github.io/xtervo/images/themes.png" width="760" alt="Built-in themes">
 

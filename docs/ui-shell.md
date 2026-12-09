@@ -56,7 +56,7 @@ Node = Leaf(PaneId)
 
 - 标签栏右上角 ⚙ 打开设置面板（半透明遮罩 + 居中卡片，点遮罩关闭）。
 - 三个可调项，全部即时写回 `~/.config/xtervo/config.toml`（`XTERVO_CONFIG` 可覆盖路径）：
-  - **主题**：12 套内置主题（默认 Auto）；**Auto（跟随系统）**深色映射 Yaru Dark、浅色映射 Yaru Light，
+  - **主题**：16 套内置主题（默认 Auto）；**Auto（跟随系统）**深色映射 Gruvbox Dark、浅色映射 Gruvbox Light，
     选择后后台监听 `gsettings monitor org.gnome.desktop.interface color-scheme`，系统切换深浅色时自动重绘；
     也可用配置里的 `auto_dark` / `auto_light` 指定任意主题。改为具体主题即停止跟随。
     `~/.config/xtervo/themes/` 里的 iTerm2 / Windows Terminal / Alacritty / kitty / Xresources / YAML
@@ -93,7 +93,7 @@ Node = Leaf(PaneId)
 
 - 截图：`.logs/nf.png`（无边框 + 3 pane）、`.logs/m1.png`（右键菜单）、`.logs/m2.png`（Split Down 后 4 pane）、`.logs/t4.png`（新建 tab）。
 - 分屏：`.logs/split_before.png`（仅 1px 分隔线、无外框）、`.logs/split_after.png`（拖动分隔条后比例变化）。
-- 主题：`.logs/yaru_main.png`（默认 Auto → Yaru Dark）、`.logs/yaru_settings.png`（12 套主题网格）、
+- 主题：`.logs/yaru_main.png`（默认 Auto → Yaru Dark）、`.logs/yaru_settings.png`（16 套主题网格）、
   `.logs/imported_settings4.png`（直接放入的 Dracula iTerm2/WT/kitty/Xresources 主题）。
 - 中文：`.logs/cjk2.png`（你好世界）、`.logs/bold.png`（粗体 + ANSI 色）、`scripts/check_ime.sh`（XIM 上屏冒烟）。
 - 自动化：`cargo test -p xtervo`（36 个，含 CJK 宽字符/回退、主题检测、6 种导入格式）、

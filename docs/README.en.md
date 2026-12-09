@@ -51,7 +51,7 @@ known limitations.
 | [Terminal basics: bell / scroll policy / scrollbar / Backspace · Delete (Chinese)](terminal-behavior.md) | Settings → Terminal; values are written to `~/.config/xtervo/config.toml` and applied live. |
 | [Terminal menu and find (Chinese)](terminal-menu-find.md) | Match case/regex, Read Only, Reset, Save Contents. |
 | [Terminal UI basics (Chinese)](terminal-ui-basics.md) | Scroll position, visual bell and drag-and-drop. |
-| [Themes: built-in, custom and importing existing palettes (Chinese)](themes.md) | 12 built-in themes; iTerm2/Windows Terminal/Alacritty/kitty/Xresources/YAML import. |
+| [Themes: built-in, custom and importing existing palettes (Chinese)](themes.md) | 16 built-in themes; iTerm2/Windows Terminal/Alacritty/kitty/Xresources/YAML import. |
 | [Tabby theme research and xtervo theme plan (Chinese)](tabby-themes.md) | Research notes on Tabby's theme layering; reference only, not a compatibility target. |
 | [Stable interaction baseline: window / tab bar (Chinese)](STABLE.md) | Behaviors verified on 2026-11-06; do not experiment on them directly on main. |
 | [UI interaction matrix (Chinese)](UI_INTERACTION_MATRIX.md) | Step-by-step manual matrix with screenshots and child-process counts. |

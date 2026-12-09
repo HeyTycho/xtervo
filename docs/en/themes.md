@@ -1,6 +1,6 @@
 # Themes
 
-Themes recolor the terminal's 16 ANSI colors and the surrounding interface: tab bar, menus, Settings, and the find bar. xtervo ships 12 built-in themes and can load palette files from several other terminals.
+Themes recolor the terminal's 16 ANSI colors and the surrounding interface: tab bar, menus, Settings, and the find bar. xtervo ships 16 built-in themes and can load palette files from several other terminals.
 
 ## Built-in themes
 

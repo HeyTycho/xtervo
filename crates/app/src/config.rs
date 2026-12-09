@@ -306,7 +306,7 @@ pub struct Config {
     pub theme: String,
     /// `theme = "auto"` 时深色侧使用的主题 id（省略则用内置 Gruvbox Dark）。
     pub auto_dark: Option<String>,
-    /// `theme = "auto"` 时浅色侧使用的主题 id（省略时优先用 Catppuccin Latte）。
+    /// `theme = "auto"` 时浅色侧使用的主题 id（省略时优先用 Gruvbox Light）。
     pub auto_light: Option<String>,
     pub font_size: f32,
     /// 主字体族：字体文件路径（`/path/x.ttf`）或族名（按文件名匹配，如

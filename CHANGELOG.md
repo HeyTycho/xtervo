@@ -73,7 +73,11 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
-- 默认主题改为 **Gruvbox Dark**（深色）/ **Catppuccin Latte**（浅色）：`theme = "auto"`
+- 新增 4 套内置主题（12 → 16）：**Solarized Dark**、**Gruvbox Light**、**GitHub Dark**、
+  **Kanagawa Wave**；补齐 Solarized / Gruvbox 的深浅配对，`theme = "auto"` 的浅色
+  默认改为 **Gruvbox Light**。README / 文档站 / 主题画廊同步为 16 套。
+
+- 默认主题改为 **Gruvbox Dark**（深色）/ **Gruvbox Light**（浅色）：`theme = "auto"`
   时按系统深浅选择，`ThemeRegistry::dark_default/light_default` 同步；12 套内置主题
   （含 Tokyo Night / Nord / Yaru / Catppuccin 4 变体）全部保留。配色偏好调研只作
   方向参考（VS Code 安装量/Stars 不等于终端用户偏好），最终以维护者偏好为准。

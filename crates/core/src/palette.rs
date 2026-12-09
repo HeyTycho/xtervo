@@ -20,8 +20,12 @@ pub enum Theme {
     Dracula,
     Nord,
     GruvboxDark,
+    GruvboxLight,
     OneDark,
+    GithubDark,
     SolarizedLight,
+    SolarizedDark,
+    KanagawaWave,
     /// Ubuntu/GNOME 系统深色（中性灰 + Yaru 橙）
     YaruDark,
     /// Ubuntu/GNOME 系统浅色
@@ -30,19 +34,23 @@ pub enum Theme {
 
 impl Theme {
     /// 设置面板里的展示顺序。
-    pub const ALL: [Theme; 12] = [
-        Theme::YaruDark,
-        Theme::YaruLight,
-        Theme::TokyoNight,
+    pub const ALL: [Theme; 16] = [
+        Theme::GruvboxDark,
+        Theme::GruvboxLight,
         Theme::CatppuccinMocha,
         Theme::CatppuccinMacchiato,
         Theme::CatppuccinFrappe,
         Theme::CatppuccinLatte,
+        Theme::TokyoNight,
+        Theme::OneDark,
+        Theme::GithubDark,
         Theme::Dracula,
         Theme::Nord,
-        Theme::GruvboxDark,
-        Theme::OneDark,
+        Theme::KanagawaWave,
         Theme::SolarizedLight,
+        Theme::SolarizedDark,
+        Theme::YaruDark,
+        Theme::YaruLight,
     ];
 
     /// 容错解析：支持缩写、旧配置名（mocha / latte）和 `_`/空格分隔。
@@ -59,6 +67,10 @@ impl Theme {
             "gruvbox-dark" | "gruvbox" => Theme::GruvboxDark,
             "one-dark" | "onedark" => Theme::OneDark,
             "solarized-light" | "solarized" => Theme::SolarizedLight,
+            "solarized-dark" | "solarizeddark" => Theme::SolarizedDark,
+            "gruvbox-light" | "gruvboxlight" => Theme::GruvboxLight,
+            "github-dark" | "github" | "githubdark" => Theme::GithubDark,
+            "kanagawa" | "kanagawa-wave" | "kanagawawave" => Theme::KanagawaWave,
             "yaru-dark" | "yaru" | "ubuntu-dark" | "system-dark" => Theme::YaruDark,
             "yaru-light" | "ubuntu-light" | "system-light" => Theme::YaruLight,
             _ => Theme::default(),
@@ -78,6 +90,10 @@ impl Theme {
             Theme::GruvboxDark => "gruvbox-dark",
             Theme::OneDark => "one-dark",
             Theme::SolarizedLight => "solarized-light",
+            Theme::SolarizedDark => "solarized-dark",
+            Theme::GruvboxLight => "gruvbox-light",
+            Theme::GithubDark => "github-dark",
+            Theme::KanagawaWave => "kanagawa-wave",
             Theme::YaruDark => "yaru-dark",
             Theme::YaruLight => "yaru-light",
         }
@@ -96,6 +112,10 @@ impl Theme {
             Theme::GruvboxDark => "Gruvbox",
             Theme::OneDark => "One Dark",
             Theme::SolarizedLight => "Solarized",
+            Theme::SolarizedDark => "Solarized Dark",
+            Theme::GruvboxLight => "Gruvbox Light",
+            Theme::GithubDark => "GitHub Dark",
+            Theme::KanagawaWave => "Kanagawa",
             Theme::YaruDark => "Yaru Dark",
             Theme::YaruLight => "Yaru Light",
         }
@@ -117,7 +137,10 @@ impl Theme {
     pub fn is_dark(self) -> bool {
         !matches!(
             self,
-            Theme::CatppuccinLatte | Theme::SolarizedLight | Theme::YaruLight
+            Theme::CatppuccinLatte
+                | Theme::SolarizedLight
+                | Theme::GruvboxLight
+                | Theme::YaruLight
         )
     }
 
@@ -267,6 +290,58 @@ impl Theme {
                 accent_text: 0x00ffffff,
                 danger: 0x00e01b24,
             },
+            Theme::GruvboxLight => UiColors {
+                bg: 0x00fbf1c7,
+                surface: 0x00f2e5bc,
+                raise: 0x00ebdbb2,
+                hover: 0x00d5c4a1,
+                border: 0x00bdae93,
+                text: 0x003c3836,
+                subtext: 0x00504945,
+                muted: 0x007c6f64,
+                accent: 0x00b57614,
+                accent_text: 0x00fbf1c7,
+                danger: 0x009d0006,
+            },
+            Theme::SolarizedDark => UiColors {
+                bg: 0x00002b36,
+                surface: 0x00073642,
+                raise: 0x000b3e4b,
+                hover: 0x0014505e,
+                border: 0x00586e75,
+                text: 0x0093a1a1,
+                subtext: 0x00839496,
+                muted: 0x00586e75,
+                accent: 0x00268bd2,
+                accent_text: 0x00002b36,
+                danger: 0x00dc322f,
+            },
+            Theme::GithubDark => UiColors {
+                bg: 0x000d1117,
+                surface: 0x00161b22,
+                raise: 0x0021262d,
+                hover: 0x0030363d,
+                border: 0x0030363d,
+                text: 0x00c9d1d9,
+                subtext: 0x008b949e,
+                muted: 0x006e7681,
+                accent: 0x0058a6ff,
+                accent_text: 0x000d1117,
+                danger: 0x00f85149,
+            },
+            Theme::KanagawaWave => UiColors {
+                bg: 0x001f1f28,
+                surface: 0x0016161d,
+                raise: 0x002a2a37,
+                hover: 0x00363646,
+                border: 0x0054546d,
+                text: 0x00dcd7ba,
+                subtext: 0x00c8c093,
+                muted: 0x00727169,
+                accent: 0x007e9cd8,
+                accent_text: 0x001f1f28,
+                danger: 0x00e82424,
+            },
             Theme::YaruLight => UiColors {
                 bg: 0x00fafafa,
                 surface: 0x00f2f2f2,
@@ -415,6 +490,54 @@ impl Theme {
                     0x002e3436, 0x00cc0000, 0x004e9a06, 0x00c4a000, 0x003465a4, 0x0075507b,
                     0x0006989a, 0x00d3d7cf, 0x00555753, 0x00ef2929, 0x008ae234, 0x00fce94f,
                     0x00729fcf, 0x00ad7fa8, 0x0034e2e2, 0x00eeeeec,
+                ],
+            },
+            Theme::GruvboxLight => PaletteSpec {
+                fg: 0x003c3836,
+                bg: 0x00fbf1c7,
+                cursor: 0x003c3836,
+                bright_fg: 0x003c3836,
+                dim_fg: 0x007c6f64,
+                ansi16: [
+                    0x00fbf1c7, 0x00cc241d, 0x0098971a, 0x00d79921, 0x00458588, 0x00b16286,
+                    0x00689d6a, 0x007c6f64, 0x00928374, 0x009d0006, 0x0079740e, 0x00b57614,
+                    0x00076678, 0x008f3f71, 0x00427b58, 0x003c3836,
+                ],
+            },
+            Theme::SolarizedDark => PaletteSpec {
+                fg: 0x00839496,
+                bg: 0x00002b36,
+                cursor: 0x0093a1a1,
+                bright_fg: 0x00fdf6e3,
+                dim_fg: 0x00586e75,
+                ansi16: [
+                    0x00073642, 0x00dc322f, 0x00859900, 0x00b58900, 0x00268bd2, 0x00d33682,
+                    0x002aa198, 0x00eee8d5, 0x00002b36, 0x00cb4b16, 0x00586e75, 0x00657b83,
+                    0x00839496, 0x006c71c4, 0x0093a1a1, 0x00fdf6e3,
+                ],
+            },
+            Theme::GithubDark => PaletteSpec {
+                fg: 0x00c9d1d9,
+                bg: 0x000d1117,
+                cursor: 0x00c9d1d9,
+                bright_fg: 0x00f0f6fc,
+                dim_fg: 0x008b949e,
+                ansi16: [
+                    0x00484f58, 0x00ff7b72, 0x003fb950, 0x00d29922, 0x0058a6ff, 0x00bc8cff,
+                    0x0039c5cf, 0x00b1bac4, 0x006e7681, 0x00ffa198, 0x0056d364, 0x00e3b341,
+                    0x0079c0ff, 0x00d2a8ff, 0x0056d4dd, 0x00f0f6fc,
+                ],
+            },
+            Theme::KanagawaWave => PaletteSpec {
+                fg: 0x00dcd7ba,
+                bg: 0x001f1f28,
+                cursor: 0x00c8c093,
+                bright_fg: 0x00dcd7ba,
+                dim_fg: 0x00727169,
+                ansi16: [
+                    0x00090618, 0x00c34043, 0x0076946a, 0x00c0a36e, 0x007e9cd8, 0x00957fb8,
+                    0x006a9589, 0x00c8c093, 0x00727169, 0x00e82424, 0x0098bb6c, 0x00e6c384,
+                    0x007fb4ca, 0x00938aa9, 0x007aa89f, 0x00dcd7ba,
                 ],
             },
             Theme::YaruLight => PaletteSpec {

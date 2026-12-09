@@ -3780,7 +3780,7 @@ fn theme_choices(reg: &ThemeRegistry) -> ModelRc<ThemeChoice> {
     ModelRc::from(Rc::new(VecModel::from(choices)))
 }
 
-/// 设置面板高度：12 套内置主题 3 行；每多一行加 30px。
+/// 设置面板高度：16 套内置主题 4 行；每多一行加 30px。
 
 /// 下发实际生效的主题（不改配置与选中项；auto 监听回调走这里）。
 fn push_theme(st: &mut AppState, theme: &ThemeData) {
@@ -23057,7 +23057,7 @@ mod tests {
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,
-            "catppuccin-latte"
+            "gruvbox-light"
         );
         assert!(is_auto_theme("auto"));
         assert!(is_auto_theme(" AUTO "));

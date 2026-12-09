@@ -16,7 +16,7 @@
 
 ## 主题
 
-12 套内置主题，默认 **Gruvbox Dark**（深）/ **Catppuccin Latte**（浅）：
+16 套内置主题，默认 **Gruvbox Dark**（深）/ **Gruvbox Light**（浅）：
 
 <img src="images/themes.png" width="760" alt="内置主题一览">
 
@@ -119,7 +119,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 | [终端基础行为：可听铃 / 滚动策略 / 滚动条 / Backspace・Delete](terminal-behavior.md) | 所有设置都在 Settings → Terminal，写入 ~/.config/xtervo/config.toml 并即时生效 |
 | [终端菜单与查找：Match case / regex、Read Only、Reset、Save Contents](terminal-menu-find.md) | crates/core/src/pane.rs： |
 | [终端 UI 基础能力：滚动条 / 视觉铃 / 拖放](terminal-ui-basics.md) | 此前 PaneHandle 只有 scroll(lines)，UI 无法知道当前回滚位置与总历史长度。 |
-| [主题：内置、自定义与直接下载现成配色](themes.md) | 设置面板（⚙）里可选 12 套，终端 16 色 + 标签栏/菜单/设置面板/搜索框同步换色： |
+| [主题：内置、自定义与直接下载现成配色](themes.md) | 设置面板（⚙）里可选 16 套，终端 16 色 + 标签栏/菜单/设置面板/搜索框同步换色： |
 | [Tabby 主题机制调研与 xtervo 主题方案](tabby-themes.md) | Tabby 把「界面外观」和「终端配色」拆成两套独立机制，另有插件与 customCSS 两个扩展口。配置文件是 YAML：Linux ~/.config/tabby/config.yaml，… |
 | [稳定交互基线（窗口 / TabBar）](STABLE.md) | 日期：2026-11-06（polish 合并后）。以下行为已经验证过，后续改动不要直接在 master 上实验： |
 | [旧 Tabby 插件兼容矩阵（归档，历史评估）](archive/TABBY_COMPAT_MATRIX_2026-11-05.md) | 1. 本文初版的新插件 API 基线为 0/6。后续已有 v3 process 宿主与窄 WASM 输出过滤器；WIT/任意 WASM Host API 仍未实现。本文不重写旧 Tabby 评… |

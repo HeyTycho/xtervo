@@ -2,20 +2,22 @@
 
 ## 1. 内置主题
 
-设置面板（⚙）里可选 12 套，终端 16 色 + 标签栏/菜单/设置面板/搜索框同步换色：
+设置面板（⚙）里可选 16 套，终端 16 色 + 标签栏/菜单/设置面板/搜索框同步换色：
 
 | id | 名称 | 深浅 |
 |---|---|---|
-| `yaru-dark` / `yaru-light` | Yaru（Ubuntu/GNOME 系统风） | 深 / 浅 |
-| `tokyo-night` | Tokyo Night | 深 |
+| `gruvbox-dark` / `gruvbox-light` | Gruvbox（暖色，默认） | 深 / 浅 |
 | `catppuccin-mocha` / `-macchiato` / `-frappe` / `-latte` | Catppuccin 4 变体 | 深×3 / 浅 |
+| `tokyo-night` | Tokyo Night | 深 |
+| `one-dark` | One Dark | 深 |
+| `github-dark` | GitHub Dark | 深 |
 | `dracula` | Dracula | 深 |
 | `nord` | Nord | 深 |
-| `gruvbox-dark` | Gruvbox | 深 |
-| `one-dark` | One Dark | 深 |
-| `solarized-light` | Solarized | 浅 |
+| `kanagawa-wave` | Kanagawa Wave | 深 |
+| `solarized-light` / `solarized-dark` | Solarized | 浅 / 深 |
+| `yaru-dark` / `yaru-light` | Yaru（Ubuntu/GNOME 系统风） | 深 / 浅 |
 
-默认配置是 `theme = "auto"`：跟随系统深浅色，深色用 **Gruvbox Dark**，浅色用 **Catppuccin Latte**；
+默认配置是 `theme = "auto"`：跟随系统深浅色，深色用 **Gruvbox Dark**，浅色用 **Gruvbox Light**；
 也可以把 `auto_dark` / `auto_light` 指向任意主题（内置或自定义）。
 
 ![内置主题一览](images/themes.png)
@@ -24,7 +26,7 @@
 # ~/.config/xtervo/config.toml
 theme = "auto"
 auto_dark = "custom:my-dark"    # 可选；省略 = Gruvbox Dark
-auto_light = "custom:my-light"  # 可选；省略时优先用 auto_dark 的 pair，再退回 Catppuccin Latte
+auto_light = "custom:my-light"  # 可选；省略时优先用 auto_dark 的 pair，再退回 Gruvbox Light
 ```
 
 ## 2. 自定义主题目录

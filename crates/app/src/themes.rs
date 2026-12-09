@@ -167,9 +167,9 @@ impl ThemeRegistry {
             .unwrap_or(&self.builtins[0])
     }
 
-    /// auto 未显式配置时的浅色默认：Catppuccin Latte（Mocha 的浅色配对）。
+    /// auto 未显式配置时的浅色默认：Gruvbox Light（Gruvbox 的浅色配对）。
     pub fn light_default(&self) -> &ThemeData {
-        self.get("catppuccin-latte").unwrap_or_else(|| {
+        self.get("gruvbox-light").unwrap_or_else(|| {
             self.builtins
                 .iter()
                 .find(|t| t.variant == Variant::Light)
@@ -1087,7 +1087,7 @@ danger = "#f38ba8"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,
-            "catppuccin-latte"
+            "gruvbox-light"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, Some("custom:demo-light"), None).id,
