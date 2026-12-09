@@ -141,12 +141,12 @@ open_settings() { click_rel "$((W - 118))" 16; sleep 0.7; }
 close_settings() { "$XWIN" xtervo >/dev/null 2>&1 || true; "$XKEY" --key escape >/dev/null 2>&1 || true; sleep 0.5; }
 click_nav() { click_rel 100 "$1"; sleep 0.55; }
 # Appearance 顶部 Language 分段：左 English / 右 中文。
-pick_lang() {  # en | zh（1080 宽）
-    if [ "$1" = zh ]; then click_rel 850 196; else click_rel 450 196; fi
+pick_lang() {  # en | zh（1080 宽；A+ 行式布局把分段放到右侧 220px 列）
+    if [ "$1" = zh ]; then click_rel 990 178; else click_rel 880 178; fi
     sleep 0.8
 }
 pick_lang_small() {  # en | zh（760 宽，sidebar=164/content-w=556）
-    if [ "$1" = zh ]; then click_rel 600 196; else click_rel 323 196; fi
+    if [ "$1" = zh ]; then click_rel 690 178; else click_rel 560 178; fi
     sleep 0.8
 }
 # 右键菜单在 winit-software 下偶尔晚一帧；截图过小则重开一次，避免把空终端当成功。

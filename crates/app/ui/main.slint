@@ -995,26 +995,41 @@ component SettingRow inherits HorizontalLayout {
     @children
 }
 
-/// 堆叠设置项：标题/说明在上，下拉/分段/滑杆/输入占满整行。
-component SettingField inherits VerticalLayout {
+/// 行内设置项：标题/说明在左，控件右对齐并限制宽度。
+///
+/// 之前这里是 width:100% 的纵向布局，语言分段、主题下拉、图片输入、滑杆都会被
+/// 拉满整张卡片（1062 窗口下约 770px），短值也占一整行。现在标签列可伸缩，
+/// 控件列固定 `control-width`：语言/主题 220、Stepper 180，其余默认 260，
+/// 既不空也不挤，也不影响窄窗口（<760px）下的卡片。
+component SettingField inherits HorizontalLayout {
     in property <string> label;
     in property <string> description: "";
+    in property <length> control-width: 260px;
     width: 100%;
-    spacing: 6px;
+    spacing: 24px;
+    cross-axis-alignment: center;
 
-    Text {
-        text: root.label;
-        color: Palette.colors.text;
-        font-size: 12px;
-    }
-    if root.description != "" : Text {
-        text: root.description;
-        color: Palette.colors.muted;
-        font-size: 10px;
-        wrap: word-wrap;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: Palette.colors.text;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.description != "" : Text {
+            text: root.description;
+            color: Palette.colors.muted;
+            font-size: 10px;
+            wrap: word-wrap;
+        }
     }
 
-    @children
+    VerticalLayout {
+        width: root.control-width;
+        @children
+    }
 }
 
 /// 设置分组卡片：标题 + 子项；搜索结果跳转时边框/标题用 accent 高亮。
@@ -5510,12 +5525,15 @@ export component MainWindow inherits Window {
                         width: 100%;
                         spacing: 10px;
 
-                        language-card := SettingsCard {
-                            title: Lang.t("Language", "语言");
-                            description: Lang.t("Applies immediately to Settings and context menus.", "立即应用到设置页与右键菜单。");
+                        theme-card := SettingsCard {
+                            title: Lang.t("Interface", "界面");
+                            description: Lang.t("Language and colors apply immediately to the UI and every pane.", "语言与配色立即应用到界面和所有窗格。");
+                            highlighted: root.settings-focus == "theme";
 
                             SettingField {
                                 label: Lang.t("Interface language", "界面语言");
+                                description: Lang.t("Settings page and context menus switch immediately.", "设置页与右键菜单立即切换。");
+                                control-width: 220px;
                                 Segmented {
                                     options: ["English", "中文"];
                                     values: ["en", "zh"];
@@ -5526,15 +5544,10 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
-                        }
-
-                        theme-card := SettingsCard {
-                            title: Lang.t("Theme", "主题");
-                            description: Lang.t("Color scheme applies immediately to every pane and UI chrome.", "配色立即应用到所有窗格与界面。");
-                            highlighted: root.settings-focus == "theme";
 
                             SettingField {
                                 label: Lang.t("Color scheme", "配色方案");
+                                control-width: 220px;
                                 Rectangle {
                                     width: 100%;
                                     height: 32px;
@@ -5821,6 +5834,7 @@ export component MainWindow inherits Window {
 
                             SettingField {
                                 label: Lang.t("Font size", "字号");
+                                control-width: 180px;
                                 description: Lang.t("Applies immediately to existing panes.", "立即应用到已有窗格。");
                                 Stepper {
                                     text: "\{root.font-size} px";
@@ -5843,6 +5857,7 @@ export component MainWindow inherits Window {
                             }
                             SettingField {
                                 label: Lang.t("Font weight", "字重");
+                                control-width: 180px;
                                 description: Lang.t("100–900; 600+ also renders default text bold.", "100–900；≥600 时普通文本也用粗体。");
                                 Stepper {
                                     text: "\{root.cfg-font-weight}";
@@ -5852,6 +5867,7 @@ export component MainWindow inherits Window {
                             }
                             SettingField {
                                 label: Lang.t("Line height", "行距");
+                                control-width: 180px;
                                 description: Lang.t("Multiplier of the font's natural line height (0.8–2.5).", "字体自然行高的倍数（0.8–2.5）。");
                                 Stepper {
                                     text: "\{Math.round(root.cfg-line-height * 100) / 100}×";
@@ -5861,6 +5877,7 @@ export component MainWindow inherits Window {
                             }
                             SettingField {
                                 label: Lang.t("Letter spacing", "字间距");
+                                control-width: 180px;
                                 description: Lang.t("Extra pixels added to every cell (-4–16).", "每格额外像素（-4–16）。");
                                 Stepper {
                                     text: "\{Math.round(root.cfg-letter-spacing * 100) / 100} px";
@@ -5870,6 +5887,7 @@ export component MainWindow inherits Window {
                             }
                             SettingField {
                                 label: Lang.t("Render scale", "渲染缩放");
+                                control-width: 180px;
                                 description: Lang.t("Scales glyph rasterization only; logical font size stays the same (0.5–3).", "只缩放字形光栅化，逻辑字号不变（0.5–3）。");
                                 Stepper {
                                     text: "\{Math.round(root.cfg-render-scale * 100) / 100}×";
@@ -5879,6 +5897,7 @@ export component MainWindow inherits Window {
                             }
                             SettingField {
                                 label: Lang.t("Scrollback", "回滚缓冲");
+                                control-width: 180px;
                                 description: root.cfg-scrollback-unlimited
                                     ? Lang.t("Unlimited mode (safe cap 100,000 lines; new panes only).", "无限模式（安全上限 100,000 行；仅新窗格）。")
                                     : Lang.t("Lines kept per pane (new panes only).", "每个窗格保留的行数（仅新窗格）。");

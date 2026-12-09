@@ -278,7 +278,7 @@ check_gear "$OUT/03_tab_inactive.png" top
 echo "== 5) 终端右键菜单：无图标、文字左对齐 =="
 click_content 300 200 3
 shot 05_context_menu
-check_menu "$OUT/05_context_menu.png" 276 284 470 502
+check_menu "$OUT/05_context_menu.png" 276 284 540 580
 hover_content 430 243
 shot 06_context_menu_hover
 hover_content 430 385
