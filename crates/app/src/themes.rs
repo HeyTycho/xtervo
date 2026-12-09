@@ -160,16 +160,16 @@ impl ThemeRegistry {
         self.customs.len()
     }
 
-    /// auto 未显式配置时的深色默认：Yaru Dark（贴合 Ubuntu/GNOME 系统主题）。
+    /// auto 未显式配置时的深色默认：Catppuccin Mocha（社区接受度最高的柔和暗色）。
     pub fn dark_default(&self) -> &ThemeData {
-        self.get("yaru-dark")
+        self.get("catppuccin-mocha")
             .or_else(|| self.get("tokyo-night"))
             .unwrap_or(&self.builtins[0])
     }
 
-    /// auto 未显式配置时的浅色默认：Yaru Light。
+    /// auto 未显式配置时的浅色默认：Catppuccin Latte（Mocha 的浅色配对）。
     pub fn light_default(&self) -> &ThemeData {
-        self.get("yaru-light").unwrap_or_else(|| {
+        self.get("catppuccin-latte").unwrap_or_else(|| {
             self.builtins
                 .iter()
                 .find(|t| t.variant == Variant::Light)
@@ -1083,15 +1083,15 @@ danger = "#f38ba8"
         assert_eq!(t.id, "custom:demo-dark");
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, None, None).id,
-            "yaru-dark"
+            "catppuccin-mocha"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,
-            "yaru-light"
+            "catppuccin-latte"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, Some("custom:demo-light"), None).id,
-            "yaru-dark"
+            "catppuccin-mocha"
         );
     }
 

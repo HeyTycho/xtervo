@@ -207,7 +207,7 @@ markers = [
     ('tabmenu', 'if root.tabmenu-open : Rectangle {', '// ================= Settings'),
     ('profiles', '// profiles-open 的遮罩', '// known_hosts 主机密钥预检：'),
 ]
-allowed = {'', '×', '✕', '★', '☆', '✎', 'English', '中文', 'SSH', 'Telnet', 'Shell', 'SFTP', 'ASCII DEL', 'Control-H'}
+allowed = {'', '×', '✕', '★', '☆', '✎', '✓', 'English', '中文', 'SSH', 'Telnet', 'Shell', 'SFTP', 'ASCII DEL', 'Control-H'}
 for tag, start, end in markers:
     section = slint.split(start, 1)[1].split(end, 1)[0]
     stripped = re.sub(r'Lang\.t\("(?:[^"\\]|\\.)*",\s*"(?:[^"\\]|\\.)*"\)', '', section)

@@ -44,6 +44,22 @@ export global Palette {
     };
 }
 
+/// 设置页控件的统一尺寸 token：所有输入/下拉/分段/按钮/开关只从这里取尺寸，
+/// 不再在调用点写 26/32/42px 之类的魔法数字。
+export global Control {
+    out property <length> height: 32px;
+    out property <length> radius: 8px;
+    out property <length> pad-x: 10px;
+    out property <length> font-size: 12px;
+    out property <length> button-height: 28px;
+    out property <length> button-radius: 7px;
+    out property <length> button-font-size: 11px;
+    out property <length> switch-width: 40px;
+    out property <length> switch-height: 22px;
+    out property <length> label-width: 240px;
+    out property <length> label-gap: 20px;
+}
+
 export struct ThemeChoice {
     id: string,
     label: string,
@@ -395,11 +411,11 @@ component ContextMenuEntry inherits Rectangle {
 component ActionBtn inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
-    in property <length> font-size: 11px;
+    in property <length> font-size: Control.button-font-size;
     callback clicked();
 
-    height: 26px;
-    border-radius: 6px;
+    height: Control.button-height;
+    border-radius: Control.button-radius;
     background: hit.has-hover
         ? (root.danger ? Palette.colors.danger : Palette.colors.hover)
         : Palette.colors.raise;
@@ -945,16 +961,16 @@ component SettingsSwitch inherits Rectangle {
     in property <bool> on: false;
     callback toggled();
 
-    width: 42px;
-    height: 22px;
-    border-radius: 11px;
+    width: Control.switch-width;
+    height: Control.switch-height;
+    border-radius: Control.switch-height / 2;
     background: root.on ? Palette.colors.accent : Palette.colors.hover;
     border-width: 1px;
     border-color: root.on ? Palette.colors.accent : Palette.colors.border;
     animate background, border-color { duration: 120ms; easing: ease-out; }
 
     Rectangle {
-        x: root.on ? parent.width - 19px : 2px;
+        x: root.on ? parent.width - 18px : 2px;
         y: 2px;
         width: 16px;
         height: 16px;
@@ -972,12 +988,12 @@ component SettingsSwitch inherits Rectangle {
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> description: "";
-    spacing: 20px;
+    spacing: Control.label-gap;
     alignment: start;
     cross-axis-alignment: center;
 
     VerticalLayout {
-        width: 240px;
+        width: Control.label-width;
         spacing: 2px;
         Text {
             text: root.label;
@@ -1007,12 +1023,12 @@ component SettingField inherits HorizontalLayout {
     in property <string> description: "";
     in property <length> control-width: 260px;
     width: 100%;
-    spacing: 20px;
+    spacing: Control.label-gap;
     alignment: start;
     cross-axis-alignment: center;
 
     VerticalLayout {
-        width: 240px;
+        width: Control.label-width;
         spacing: 2px;
         Text {
             text: root.label;
@@ -1147,8 +1163,8 @@ component Segmented inherits Rectangle {
     callback picked(string);
 
     width: 100%;
-    height: 32px;
-    border-radius: 8px;
+    height: Control.height;
+    border-radius: Control.radius;
     background: Palette.colors.bg;
     border-width: 1px;
     border-color: Palette.colors.border;
@@ -1159,8 +1175,8 @@ component Segmented inherits Rectangle {
 
         for opt[i] in root.options : Rectangle {
             horizontal-stretch: 1;
-            height: 26px;
-            border-radius: 6px;
+            height: Control.height - 6px;
+            border-radius: Control.radius - 2px;
             property <bool> selected: i < root.values.length && root.values[i] == root.value;
             background: selected
                 ? Palette.colors.accent
@@ -1178,7 +1194,7 @@ component Segmented inherits Rectangle {
             Text {
                 text: opt;
                 color: selected ? Palette.colors.accent-text : Palette.colors.subtext;
-                font-size: 11px;
+                font-size: Control.font-size;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 width: 100%;
@@ -1266,33 +1282,33 @@ component SettingsTextField inherits Rectangle {
     callback blurred(string);
 
     width: 100%;
-    height: 32px;
-    border-radius: 8px;
+    height: Control.height;
+    border-radius: Control.radius;
     background: Palette.colors.bg;
     border-width: 1px;
     border-color: root.error ? Palette.colors.danger : Palette.colors.border;
 
     Text {
-        x: 10px;
-        width: parent.width - (root.clearable && root.text != "" ? 42px : 20px);
+        x: Control.pad-x;
+        width: parent.width - (root.clearable && root.text != "" ? 42px : 2 * Control.pad-x);
         height: parent.height;
         text: root.placeholder;
         color: Palette.colors.muted;
-        font-size: 11px;
+        font-size: Control.font-size;
         vertical-alignment: center;
         visible: root.text == "";
         overflow: elide;
     }
 
     TextInput {
-        x: 10px;
-        width: parent.width - (root.clearable && root.text != "" ? 42px : 20px);
+        x: Control.pad-x;
+        width: parent.width - (root.clearable && root.text != "" ? 42px : 2 * Control.pad-x);
         height: parent.height;
         text <=> root.text;
         single-line: true;
         input-type: root.masked ? InputType.password : InputType.text;
         color: Palette.colors.text;
-        font-size: 11px;
+        font-size: Control.font-size;
         vertical-alignment: center;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
@@ -1305,7 +1321,7 @@ component SettingsTextField inherits Rectangle {
 
     if root.clearable && root.text != "" : Rectangle {
         x: parent.width - 30px;
-        y: 6px;
+        y: (parent.height - 20px) / 2;
         width: 20px;
         height: 20px;
         border-radius: 4px;
@@ -1324,6 +1340,45 @@ component SettingsTextField inherits Rectangle {
                 root.text = "";
                 root.cleared();
             }
+        }
+    }
+}
+
+/// 统一的下拉触发器：尺寸取自 Control token；点击时把窗口坐标交给页面。
+/// Slint 没有 portal，弹层只能由页面持有；控件本身不关心浮层怎么定位。
+component ControlSelect inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> open: false;
+    callback clicked(length, length, length);
+
+    width: 100%;
+    height: Control.height;
+    border-radius: Control.radius;
+    background: Palette.colors.bg;
+    border-width: 1px;
+    border-color: root.open ? Palette.colors.accent : Palette.colors.border;
+
+    Text {
+        x: Control.pad-x;
+        width: parent.width - 46px;
+        height: parent.height;
+        text: root.text;
+        color: Palette.colors.text;
+        font-size: Control.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    SettingsIconView {
+        x: parent.width - 30px;
+        y: (parent.height - 16px) / 2;
+        kind: SettingsIconKind.chevron;
+        tint: root.open ? Palette.colors.accent : Palette.colors.muted;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.clicked(self.absolute-position.x, self.absolute-position.y, root.width);
         }
     }
 }
@@ -2237,6 +2292,10 @@ export component MainWindow inherits Window {
     in-out property <int> settings-refocus-token: 0;
     /// 主题下拉是否展开（面板级浮层，避免 Flickable 裁剪）。
     in-out property <bool> settings-theme-open: false;
+    /// 主题下拉浮层的锚点/宽度（选择框左下角，窗口坐标）；打开时由选择框写入。
+    in-out property <length> theme-anchor-x: 0px;
+    in-out property <length> theme-anchor-y: 0px;
+    in-out property <length> theme-anchor-w: 220px;
     /// XTERVO_SETTINGS_LEGACY=1：退回居中 modal；默认 false = 窗口内 Settings Tab。
     in property <bool> settings-legacy: false;
     callback settings-filter(string);
@@ -5559,40 +5618,17 @@ export component MainWindow inherits Window {
                             SettingField {
                                 label: Lang.t("Color scheme", "配色方案");
                                 control-width: 220px;
-                                Rectangle {
-                                    width: 100%;
-                                    height: 32px;
-                                    border-radius: 8px;
-                                    background: Palette.colors.bg;
-                                    border-width: 1px;
-                                    border-color: root.settings-theme-open
-                                        ? Palette.colors.accent
-                                        : Palette.colors.border;
-
-                                    Text {
-                                        x: 12px;
-                                        width: parent.width - 46px;
-                                        height: parent.height;
-                                        text: root.theme-display;
-                                        color: Palette.colors.text;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                    SettingsIconView {
-                                        x: parent.width - 30px;
-                                        y: 8px;
-                                        kind: SettingsIconKind.chevron;
-                                        tint: root.settings-theme-open
-                                            ? Palette.colors.accent
-                                            : Palette.colors.muted;
-                                    }
-                                    TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        clicked => {
-                                            root.settings-theme-open = !root.settings-theme-open;
-                                        }
+                                ControlSelect {
+                                    text: root.theme-display;
+                                    open: root.settings-theme-open;
+                                    clicked(x, y, w) => {
+                                        // 浮层是 settings-body 的子元素；把窗口坐标换成
+                                        // settings-body 相对坐标，避免差一个 tabbar 高度。
+                                        root.theme-anchor-x = x - settings-body.absolute-position.x;
+                                        root.theme-anchor-y = y - settings-body.absolute-position.y
+                                            + Control.height + 2px;
+                                        root.theme-anchor-w = w;
+                                        root.settings-theme-open = !root.settings-theme-open;
                                     }
                                 }
                             }
@@ -7804,36 +7840,41 @@ export component MainWindow inherits Window {
 
                 // 主题下拉：面板级浮层，避免被 Flickable 裁剪；不依赖 PopupWindow。
                 if root.settings-theme-open && root.settings-category == 0 : Rectangle {
-                    x: settings-body.content-x + 14px;
-                    y: settings-body.content-y + 256px;
-                    width: Math.min(320px, settings-body.content-w - 28px);
-                    height: Math.min(260px, root.theme-choices.length * 30px + 10px);
-                    background: Palette.colors.raise;
-                    border-radius: 9px;
+                    // 与选择框同宽的下拉列表：贴在选择框下方，轻阴影、细边框；
+                    // 选中行用淡 accent 高亮 + 右侧对勾，不做整块反色。
+                    x: Math.max(settings-body.content-x + 14px,
+                        Math.min(root.theme-anchor-x,
+                            settings-body.content-x + settings-body.content-w - root.theme-anchor-w - 14px));
+                    y: Math.min(root.theme-anchor-y,
+                        settings-body.content-y + settings-body.content-h - self.height - 8px);
+                    width: Math.max(160px, root.theme-anchor-w);
+                    height: Math.min(240px, root.theme-choices.length * 27px + 8px);
+                    background: Palette.colors.surface;
+                    border-radius: 8px;
                     border-width: 1px;
-                    border-color: Palette.colors.accent;
-                    drop-shadow-blur: 18px;
-                    drop-shadow-offset-y: 6px;
-                    drop-shadow-color: #000000b0;
+                    border-color: Palette.colors.border;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: #00000080;
 
                     Flickable {
                         width: 100%;
                         height: 100%;
                         interactive: true;
                         content-width: self.width;
-                        content-height: root.theme-choices.length * 30px + 8px;
+                        content-height: root.theme-choices.length * 27px + 6px;
 
                         VerticalLayout {
-                            x: 4px;
-                            y: 4px;
-                            width: parent.width - 8px;
-                            spacing: 1px;
+                            x: 3px;
+                            y: 3px;
+                            width: parent.width - 6px;
+                            spacing: 0px;
 
                             for choice[i] in root.theme-choices : Rectangle {
-                                height: 28px;
+                                height: 27px;
                                 border-radius: 5px;
                                 background: choice.id == root.theme-name
-                                    ? Palette.colors.accent
+                                    ? Palette.colors.accent.with-alpha(0.16)
                                     : (theme-pick.has-hover ? Palette.colors.hover : transparent);
                                 theme-pick := TouchArea {
                                     clicked => {
@@ -7842,16 +7883,26 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    x: 10px;
-                                    width: parent.width - 20px;
+                                    x: 9px;
+                                    width: parent.width - 34px;
                                     height: parent.height;
                                     text: choice.label;
                                     color: choice.id == root.theme-name
-                                        ? Palette.colors.accent-text
+                                        ? Palette.colors.accent
                                         : Palette.colors.text;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                }
+                                if choice.id == root.theme-name : Text {
+                                    x: parent.width - 22px;
+                                    width: 16px;
+                                    height: parent.height;
+                                    text: "✓";
+                                    color: Palette.colors.accent;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                             }
                         }

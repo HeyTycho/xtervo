@@ -12,6 +12,12 @@
 
 Drag tabs to reorder · split right/down · drag dividers · double-click a pane handle to maximize · drag a handle to swap panes.
 
+## Themes
+
+12 built-in themes; the default is **Catppuccin Mocha** (dark) / **Catppuccin Latte** (light):
+
+<img src="https://heytycho.github.io/xtervo/images/themes.png" width="760" alt="Built-in themes">
+
 Performance baseline (startup / RSS / latency, with conditions): [performance](https://heytycho.github.io/xtervo/PERFORMANCE/). Latest run: 56–81 ms startup, 56 MB idle RSS, 198 µs p50 PTY echo.
 
 > **How it is built**: this project is developed entirely by **DeepSeek + DeepSeek Harness**

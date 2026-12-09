@@ -42,9 +42,13 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 > **独立项目**：xtervo 与 Tabby / Terminus 的作者及项目无隶属、赞助或背书关系。
 > “Tabby”是其权利人的商标，本项目仅在功能参考与互操作说明中提及；不含 Tabby 的代码或美术资源。
 
-| 浅色 | 深色 |
-|---|---|
-| ![xtervo 浅色主题：标签栏、终端与右键菜单](docs/images/screenshot-light.png) | ![xtervo 深色主题：标签栏、终端与右键菜单](docs/images/screenshot-dark.png) |
+## 主题
+
+12 套内置主题，默认 **Catppuccin Mocha**（深色）/ **Catppuccin Latte**（浅色），`theme = "auto"` 跟随系统自动切换：
+
+![xtervo 内置主题：Catppuccin Mocha（默认）、One Dark、Dracula、Gruvbox、Tokyo Night、Nord、Catppuccin Macchiato/Frappe/Latte、Solarized Light、Yaru Light/Dark](docs/images/themes.png)
+
+在 设置 → 外观 → 配色方案 切换，或配置文件写 `theme = "catppuccin-mocha"`；也支持自定义 TOML 主题。
 
 ## 主要功能
 

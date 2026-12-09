@@ -304,9 +304,9 @@ pub struct Config {
     /// 主题 id（"auto" | "yaru-dark" | "catppuccin-mocha" | "custom:<stem>" ...）。
     /// 默认 `"auto"`：深色用 Yaru Dark，浅色用 Yaru Light；也可显式指定任意主题。
     pub theme: String,
-    /// `theme = "auto"` 时深色侧使用的主题 id（省略则用内置 Yaru Dark）。
+    /// `theme = "auto"` 时深色侧使用的主题 id（省略则用内置 Catppuccin Mocha）。
     pub auto_dark: Option<String>,
-    /// `theme = "auto"` 时浅色侧使用的主题 id（省略时优先用 auto_dark 的 pair）。
+    /// `theme = "auto"` 时浅色侧使用的主题 id（省略时优先用 Catppuccin Latte）。
     pub auto_light: Option<String>,
     pub font_size: f32,
     /// 主字体族：字体文件路径（`/path/x.ttf`）或族名（按文件名匹配，如

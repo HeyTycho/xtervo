@@ -73,6 +73,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- 默认主题改为 **Catppuccin Mocha**（深色）/ **Catppuccin Latte**（浅色）：`theme = "auto"`
+  时按系统深浅选择，`ThemeRegistry::dark_default/light_default` 与核心默认同步；
+  Tokyo Night / Nord / Yaru 等 12 套仍全部保留。依据是常被引用的配色偏好数据：
+  VS Code 安装量 GitHub Theme ≈20M、One Dark Pro 12.7M、Dracula 10.9M；
+  Catppuccin 20k stars、300+ 移植，Mocha 被多个 TUI 设计参考列为最稳的暗色默认。
+- 发布素材全部按 Mocha 重做：4 支 GIF（综合/拖拽/查找/内联图片）、`demo-poster.png`、
+  `assets/social-preview{,-light}.png`；README/文档站用 12 主题画廊
+  `docs/images/themes.png` 替换旧的 light/dark 截图（旧截图删除）。
+
 - 设置页控件不再拉满整行：`SettingField` 从 `width:100%` 的纵向堆叠改成
   「标签/说明在左、控件右对齐」的行式布局，控件按类型限宽（语言/主题 220、
   Stepper 180、其余默认 260）。「语言」并入「主题」卡片成为「界面」。

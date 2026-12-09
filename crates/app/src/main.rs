@@ -23042,7 +23042,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_defaults_to_yaru() {
+    fn auto_defaults_to_catppuccin() {
         let reg = ThemeRegistry::from_parts(
             Theme::ALL
                 .iter()
@@ -23053,11 +23053,11 @@ mod tests {
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Dark, None, None).id,
-            "yaru-dark"
+            "catppuccin-mocha"
         );
         assert_eq!(
             resolve_auto(&reg, Variant::Light, None, None).id,
-            "yaru-light"
+            "catppuccin-latte"
         );
         assert!(is_auto_theme("auto"));
         assert!(is_auto_theme(" AUTO "));
@@ -23332,7 +23332,7 @@ mod tests {
 
         let allowed = |s: &str| {
             s.is_empty()
-                || matches!(s, "×" | "✕" | "★" | "☆" | "✎")
+                || matches!(s, "×" | "✕" | "★" | "☆" | "✎" | "✓")
                 || s.starts_with("\\{")
                 || s.starts_with("Ctrl+")
                 || s.starts_with("ESC [")

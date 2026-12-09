@@ -14,6 +14,12 @@
 
 拖拽标签重排 · 左右/上下分屏 · 拖拽分隔条调比例 · 双击 pane 手柄最大化/还原 · 拖拽手柄交换 pane。
 
+## 主题
+
+12 套内置主题，默认 **Catppuccin Mocha**（深）/ **Catppuccin Latte**（浅）：
+
+<img src="images/themes.png" width="760" alt="内置主题一览">
+
 性能基线（启动 / RSS / 延迟，含测量条件）见 [performance](PERFORMANCE.md)；最近一次实测：启动 56–81 ms、空闲 RSS 56 MB、PTY 回显 p50 198 µs。
 
 > **开发方式**：本项目完全由 **DeepSeek + DeepSeek Harness** 完成（代码、测试与文档）。
