@@ -245,14 +245,19 @@ if len(bands) < 10:
     print(f'  only {len(bands)} text bands'); sys.exit(1)
 worst_left = 0
 for (by0, by1) in bands:
+    # 700x500 下菜单高于窗口可视区，最底部的行会被裁切/滚动，不能作为“图标槽”样本。
+    if by1 > y1 - 10:
+        continue
     xs = [x for y in range(by0, by1 + 1) for x in range(x0 + 2, x1 - 2) if max(px[x, y]) > 150]
     left = min(xs) - x0
     worst_left = max(worst_left, left)
     if left > 20:
         print(f'  row y={by0} text starts at +{left}, icon slot still reserved'); sys.exit(1)
     # 左侧 6..27px 必须有亮色字形像素；旧图标槽里是 subtext 图标，没有亮色。
+    # 与行检测同阈值：禁用项（如未选中时的 Save Contents…）是 subtext 颜色，
+    # 但仍明显亮于旧图标槽的图标（#565f89）；用 150 才不会把禁用行误判成图标。
     bright = sum(1 for y in range(by0, by1 + 1) for x in range(x0 + 6, x0 + 28)
-                 if max(px[x, y]) > 180)
+                 if max(px[x, y]) > 150)
     if bright < 2:
         print(f'  row y={by0} has no label glyph in former icon slot'); sys.exit(1)
 print(f'  {len(bands)} label rows, max left offset={worst_left}px (no icon gutter)')

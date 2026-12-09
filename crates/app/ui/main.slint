@@ -1034,6 +1034,15 @@ component SettingField inherits HorizontalLayout {
     }
 }
 
+/// 设置页操作行：按钮紧凑、左对齐，不再 horizontal-stretch 拉满整卡。
+/// （放在 SettingField 行下面；按钮宽度由调用点给，避免中英文标签把行撑爆。）
+component SettingActions inherits HorizontalLayout {
+    width: 100%;
+    spacing: 8px;
+    alignment: start;
+    @children
+}
+
 /// 设置分组卡片：标题 + 子项；搜索结果跳转时边框/标题用 accent 高亮。
 component SettingsCard inherits Rectangle {
     in property <string> title;
@@ -6248,43 +6257,41 @@ export component MainWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 108px;
                                     label: Lang.t("Open Folder", "打开目录");
                                     font-size: 10px;
                                     clicked => { root.settings-open-path(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 108px;
                                     label: Lang.t("Import Tabby", "导入 Tabby");
                                     font-size: 10px;
                                     clicked => { root.config-import-tabby(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 118px;
                                     label: Lang.t("Export Profiles", "导出配置");
                                     font-size: 10px;
                                     clicked => { root.config-export-tabby(); }
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 108px;
                                     label: Lang.t("Export Config", "导出配置");
                                     font-size: 10px;
                                     clicked => { root.config-export(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 108px;
                                     label: Lang.t("Import Config", "导入配置");
                                     font-size: 10px;
                                     clicked => { root.config-import(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 108px;
                                     label: Lang.t("Restore Backup", "恢复备份");
                                     font-size: 10px;
                                     clicked => { root.config-restore-backup(); }
@@ -6678,31 +6685,29 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
 
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 132px;
                                     label: Lang.t("New Profile", "新建配置");
                                     font-size: 10px;
                                     clicked => { root.profile-new(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 148px;
                                     label: Lang.t("Manage Profiles…", "管理配置…");
                                     font-size: 10px;
                                     clicked => { root.settings-manage-profiles(); }
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 148px;
                                     label: Lang.t("Export profiles…", "导出配置…");
                                     font-size: 10px;
                                     clicked => { root.profile-export(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 148px;
                                     label: Lang.t("Import profiles…", "导入配置…");
                                     font-size: 10px;
                                     clicked => { root.profile-import(); }
@@ -6830,10 +6835,9 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 260px;
                                     label: Lang.t("Save current layout as workspace…", "保存当前布局为工作区…");
                                     font-size: 10px;
                                     clicked => { root.workspace-save-current(); }
@@ -6918,24 +6922,27 @@ export component MainWindow inherits Window {
                         SettingsCard {
                             title: Lang.t("Install from folder or package", "从目录或安装包安装");
                             description: Lang.t("Local only: folder with plugin.toml, or .zip/.tar/.tar.gz. Nothing is executed during install; enable/permissions still go through the v3 host.", "仅本地：含 plugin.toml 的目录，或 .zip/.tar/.tar.gz。安装时不执行任何插件代码；启用/权限仍由 v3 host 负责。");
-                            SettingsTextField {
-                                text <=> root.plugin-install-path;
-                                placeholder: "/path/to/plugin-dir or plugin.zip";
+                            SettingField {
+                                label: Lang.t("Path", "路径");
+                                description: Lang.t("Folder with plugin.toml, or .zip / .tar.gz", "含 plugin.toml 的目录，或 .zip / .tar.gz");
+                                SettingsTextField {
+                                    text <=> root.plugin-install-path;
+                                    placeholder: "/path/to/plugin-dir or plugin.zip";
+                                }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 116px;
                                     label: Lang.t("Choose file…", "选择文件…");
                                     clicked => { root.plugin-pick-install("file"); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 116px;
                                     label: Lang.t("Choose folder…", "选择目录…");
                                     clicked => { root.plugin-pick-install("folder"); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 84px;
                                     label: Lang.t("Install", "安装");
                                     clicked => { root.plugin-install-apply("install", "", root.plugin-install-path); }
                                 }
@@ -7367,28 +7374,28 @@ export component MainWindow inherits Window {
                                     accepted(t) => { root.vault-unlock(); }
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 4px;
+                            SettingActions {
+                                spacing: 6px;
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 96px;
                                     label: Lang.t("Set / Change", "设置 / 更改");
                                     font-size: 10px;
                                     clicked => { root.vault-set-master(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 84px;
                                     label: Lang.t("Unlock", "解锁");
                                     font-size: 10px;
                                     clicked => { root.vault-unlock(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 72px;
                                     label: Lang.t("Lock", "锁定");
                                     font-size: 10px;
                                     clicked => { root.vault-lock(); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 72px;
                                     label: Lang.t("Clear", "清除");
                                     font-size: 10px;
                                     danger: true;
@@ -7478,22 +7485,21 @@ export component MainWindow inherits Window {
                             HelpInfoRow { label: Lang.t("Config dir", "配置目录"); value: root.help-config-path; }
                             HelpInfoRow { label: Lang.t("Logs dir", "日志目录"); value: root.help-log-path; }
 
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingActions {
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 132px;
                                     label: Lang.t("Open Config Folder", "打开配置目录");
                                     font-size: 10px;
                                     clicked => { root.settings-help-open("config"); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 132px;
                                     label: Lang.t("Open Logs Folder", "打开日志目录");
                                     font-size: 10px;
                                     clicked => { root.settings-help-open("logs"); }
                                 }
                                 ActionBtn {
-                                    horizontal-stretch: 1;
+                                    width: 140px;
                                     label: Lang.t("Copy Diagnostics", "复制诊断信息");
                                     font-size: 10px;
                                     clicked => { root.settings-help-copy-diagnostics(); }
@@ -7524,9 +7530,12 @@ export component MainWindow inherits Window {
                                     edited(t) => { root.feedback-text = t; }
                                 }
                             }
-                            ActionBtn {
-                                label: Lang.t("Create bundle & open issue", "生成 bundle 并打开 issue");
-                                clicked => { root.create-feedback(); }
+                            SettingActions {
+                                ActionBtn {
+                                    width: 260px;
+                                    label: Lang.t("Create bundle & open issue", "生成 bundle 并打开 issue");
+                                    clicked => { root.create-feedback(); }
+                                }
                             }
                             if root.feedback-status != "" : Text {
                                 text: root.feedback-status;
@@ -7545,9 +7554,12 @@ export component MainWindow inherits Window {
                             HelpInfoRow { label: Lang.t("Commit", "提交"); value: root.help-commit; }
                             HelpInfoRow { label: Lang.t("Built", "构建时间"); value: root.help-built; }
                             HelpInfoRow { label: Lang.t("Target", "目标平台"); value: root.help-target; }
-                            ActionBtn {
-                                label: Lang.t("Run Doctor", "运行 Doctor");
-                                clicked => { root.run-doctor(); }
+                            SettingActions {
+                                ActionBtn {
+                                    width: 160px;
+                                    label: Lang.t("Run Doctor", "运行 Doctor");
+                                    clicked => { root.run-doctor(); }
+                                }
                             }
                             if root.doctor-status != "" : Text {
                                 text: root.doctor-status;

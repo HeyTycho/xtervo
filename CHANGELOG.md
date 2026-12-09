@@ -80,6 +80,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 - 设置行改为「标签定宽 240 + 控件紧跟其后」，不再把控件推到卡片最右、中间留一大块
   空白；开关行也统一到同一控件列。Tab 栏左上角品牌图标与搜索按钮互换（品牌在左、
   搜索在其右）。
+- 其余设置页统一：新增 `SettingActions` 紧凑按钮行（保险库/配置/工作区/高级/
+  插件安装/帮助/反馈），按钮不再 `horizontal-stretch` 拉满整行；插件安装路径改为
+  行式 `SettingField`。
 - e2e 同步：`e2e_settings_i18n` 的语言分段坐标、`e2e_settings_help` 的旧快捷键/
   索引数/命中数断言、`e2e_settings_icon` 的右键菜单高度；并修好无 xdg-open 场景
   把 PATH 清空导致 shell 127 退出、弹窗遮住 Help 按钮的问题。
