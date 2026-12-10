@@ -551,6 +551,33 @@ fn apply_render_plan_damage(scene: &mut Scene, force_full: bool) {
     }
 }
 
+/// 保留与像素 damage 相交的文本 cell；坐标按 `build_frame` 同样的 round 规则。
+fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout) {
+    if scene.damage.full || scene.damage.rects.is_empty() {
+        return;
+    }
+    let rects = &scene.damage.rects;
+    for layer in &mut scene.layers {
+        for item in &mut layer.items {
+            let DrawItem::Text(batch) = item else {
+                continue;
+            };
+            batch.cells.retain(|cell| {
+                let x = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
+                let y = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
+                let span = if cell.attributes.wide { 2.0 } else { 1.0 };
+                let right = x + layout.cell_width * span;
+                let bottom = y + layout.cell_height;
+                rects.iter().any(|r| {
+                    let r_right = (r.x + r.w) as f32;
+                    let r_bottom = (r.y + r.h) as f32;
+                    right > r.x as f32 && x < r_right && bottom > r.y as f32 && y < r_bottom
+                })
+            });
+        }
+    }
+}
+
 /// Drop one pane's GPU target and imported image after a CPU fallback.
 ///
 /// The caller only falls back when [`pane_image`] returned `None`; the GPU
@@ -761,6 +788,12 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     // path in either case, even if the incoming Frame reports a small damage
     // region (or none at all).
     apply_render_plan_damage(&mut scene, recreate || force_full);
+    if !(recreate || force_full) {
+        // 只把与 damage 相交的文本 cell 送进 prepare。未变化像素由 target
+        // 保留，配合 render_scene 的 damage scissor，实例构建/上传量与脏区
+        // 成正比，而不是整屏（串口刷屏时不再每帧重建 3840 个 cell）。
+        retain_text_cells_in_damage(&mut scene, &layout);
+    }
 
     let section;
     let sections = match scene.text_batch() {
@@ -982,6 +1015,45 @@ mod tests {
         width: 80,
         height: 40,
     };
+
+    #[test]
+    fn damage_filter_keeps_only_intersecting_text_cells() {
+        use xtervo_scene::{DamageRect, SceneLayer, TextAttributes, TextBatch, TextCell};
+        let layout = TextLayout {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            font_size_px: 16,
+            baseline: 15.0,
+            default_background: None,
+        };
+        let cell = |col: u16| TextCell {
+            row: 0,
+            col,
+            text: "x".into(),
+            foreground: 0x00ff_ffff,
+            background: 0,
+            attributes: TextAttributes::default(),
+        };
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(0));
+        batch.push(cell(1));
+        let mut scene = Scene::default();
+        // 第二个 cell 的像素范围 [10,20) 命中。
+        scene.damage = DamageRegion {
+            rects: vec![DamageRect::new(10, 0, 10, 20)],
+            full: false,
+        };
+        scene.layers.push(SceneLayer {
+            z_index: 0,
+            items: vec![DrawItem::Text(batch)],
+        });
+        retain_text_cells_in_damage(&mut scene, &layout);
+        let cells = &scene.text_batch().expect("text batch").cells;
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].col, 1, "只保留与 damage 相交的 cell");
+    }
 
     #[test]
     fn damage_contract_reuses_only_clean_non_full_frames() {

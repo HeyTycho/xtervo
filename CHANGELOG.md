@@ -4,6 +4,17 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Changed
+
+- 渲染管线收口：glyph atlas 与 GPU instance buffer 已是持久资源；stage0 纹理本就按
+  脏行 `write_texture`。本次补上 native 文本的 **damage-aware batch**：只把与脏区
+  相交的 cell 送进 prepare，配合已有 scissor 保留其余像素，实例构建/上传量与脏区
+  成正比。redraw 已合并到最多 60fps。
+  注：`set_rendering_notifier` 是获取 Slint WGPU30 device/queue 的唯一入口，不能移除；
+  Skia 的 partial-render 限制不适用于当前 `actual_renderer=wgpu30`。
+
+
+
 ### Fixed
 
 - 串口打开后 CPU 暴涨的真正原因：每个数据块都触发一次 redraw，隐藏 Tab 的
