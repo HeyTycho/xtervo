@@ -6319,6 +6319,13 @@ fn open_profile_tab_manual(st: &mut AppState, index: usize) {
     if let Some(id) = st.profiles.borrow().profiles.get(index).map(|p| p.id) {
         st.reconnect_attempts.remove(&id);
     }
+    // 从设置页/Profile 菜单打开配置时收起设置视图（Tab 保留），
+    // 否则新终端会被设置页盖住，看起来像“没打开”。
+    if st.ui.get_settings_open() {
+        st.ui.set_settings_open(false);
+        st.ui.set_settings_theme_open(false);
+        st.ui.set_font_open(false);
+    }
     open_profile_tab(st, index);
 }
 
@@ -7359,10 +7366,13 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                 .set_status_items(ModelRc::from(Rc::new(VecModel::from(vec![
                     slint::SharedString::from(msg),
                 ]))));
+            let window_id = st.window_id;
             let timer = slint::Timer::default();
             timer.start(slint::TimerMode::SingleShot, delay, move || {
-                if let Some(window) = runtime::current_window() {
-                    let _ = runtime::with_window(window, |st| {
+                // 定时器触发时已不在原回调栈里，current_window() 通常是 None；
+                // 必须捕获创建时的 window_id，否则自动重连永远不执行。
+                {
+                    let _ = runtime::with_window(window_id, |st| {
                         let index = st
                             .profiles
                             .borrow()
@@ -8287,6 +8297,19 @@ fn save_profile_form(st: &mut AppState) {
                 "[profile] 保存 id={id} kind={kind}（共 {}）",
                 st.profiles.borrow().profiles.len()
             );
+            // 新建后主动打开：用户刚配好端口/账号，直接连上比回到列表更顺。
+            if edit_id < 0 {
+                let index = st
+                    .profiles
+                    .borrow()
+                    .profiles
+                    .iter()
+                    .position(|p| p.id == id);
+                if let Some(index) = index {
+                    eprintln!("[profile] 新建后打开 id={id} index={index}");
+                    open_profile_tab_manual(st, index);
+                }
+            }
         }
         Err(e) => {
             eprintln!("[profile] 表单校验失败: {e}");
@@ -23602,7 +23625,8 @@ mod tests {
             .split("// ---------------- 右键菜单 ----------------")
             .nth(1)
             .expect("context menu")
-            .split("// Profile 选择器菜单")
+            // Profile 选择器菜单已移到 Settings 之后；右键菜单段止于 Settings 段头。
+            .split("// ================= Settings =================")
             .next()
             .unwrap();
         let tabmenu = source

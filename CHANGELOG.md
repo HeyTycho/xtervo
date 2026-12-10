@@ -40,6 +40,16 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 串口打开后 CPU 暴涨：`SerialReader`/`SerialTransport` 在驱动返回 `WouldBlock`
+  （非阻塞句柄）时立即 `continue` 形成忙循环；现在给 `WouldBlock` 加 10ms 退避，
+  `TimedOut` 仍走 100ms 阻塞路径。
+- 自动重连定时器触发时用 `runtime::current_window()`（回调栈已退出，通常为 None）
+  导致重连永远不执行；改为捕获创建时的 `window_id`。
+- Profile 菜单移到 Settings 之上，`>_` 不再把设置 Tab 切走；新建配置保存后主动
+  打开，打开 Profile 时收起设置视图。
+- 主机密钥弹窗的 “Once in terminal / Continue (terminal)” 补 Lang.t；
+  静态文案测试的右键菜单切片止于 Settings 段头（Profile 菜单移动后不再吞掉整段）。
+
 - GPU 字形图集满（`glyph atlas full`）不再让整个进程永久回退 CPU：`GpuTextRenderer`
   在 `AtlasError::Full` 时清空图集并重试当前帧（只重新栅格化可见字形），
   `AtlasStats` 增加 `resets`，`[gpu-native]` 日志增加 `atlas_resets=` 和一条

@@ -551,12 +551,14 @@ impl PaneTransport for SerialTransport {
                     self.pos = 0;
                     return self.read(buf);
                 }
-                Err(e)
-                    if e.kind() == io::ErrorKind::TimedOut
-                        || e.kind() == io::ErrorKind::WouldBlock =>
-                {
+                // TimedOut 已经等过 100ms；WouldBlock 是驱动/句柄非阻塞时
+                // 立刻返回，直接 continue 会变成忙循环（CH340 等驱动上 CPU
+                // 会瞬间拉满）。给 WouldBlock 一个短退避，空闲时稳定在 ~100Hz。
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
                     continue
                 }
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
                 Err(e) => {
                     note_disconnected(&self.status, "读取失败", &e);
                     return Err(e);
@@ -657,12 +659,14 @@ impl Read for SerialReader {
                     self.pos = 0;
                     return self.read(buf);
                 }
-                Err(e)
-                    if e.kind() == io::ErrorKind::TimedOut
-                        || e.kind() == io::ErrorKind::WouldBlock =>
-                {
+                // TimedOut 已经等过 100ms；WouldBlock 是驱动/句柄非阻塞时
+                // 立刻返回，直接 continue 会变成忙循环（CH340 等驱动上 CPU
+                // 会瞬间拉满）。给 WouldBlock 一个短退避，空闲时稳定在 ~100Hz。
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
                     continue
                 }
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
                 Err(e) => {
                     note_disconnected(&self.status, "读取失败", &e);
                     return Err(e);

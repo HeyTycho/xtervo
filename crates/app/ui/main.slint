@@ -3366,9 +3366,6 @@ export component MainWindow inherits Window {
 
                 profile-menu-hit := TouchArea {
                     clicked => {
-                        if (root.settings-open) {
-                            root.suspend-settings();
-                        }
                         root.profilemenu-x = self.absolute-position.x;
                         root.profilemenu-open = true;
                         root.profilemenu-menu();
@@ -3963,9 +3960,6 @@ export component MainWindow inherits Window {
                         ? Palette.colors.raise : transparent;
                     vtab-profile-hit := TouchArea {
                         clicked => {
-                            if (root.settings-open) {
-                                root.suspend-settings();
-                            }
                             root.profilemenu-x = self.absolute-position.x;
                             root.profilemenu-open = true;
                             root.profilemenu-menu();
@@ -4952,122 +4946,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Profile 选择器菜单：点外部关闭
-    if root.profilemenu-open : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: transparent;
 
-        TouchArea {
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down) {
-                    root.profilemenu-open = false;
-                    root.focus-terminal();
-                    root.menu-dismissed();
-                    return EventResult.accept;
-                }
-                EventResult.reject
-            }
-        }
-    }
-
-    if root.profilemenu-open : Rectangle {
-        // n 个 Profile 行 + 分隔线 + Manage 行 + 内边距；超出窗口高度才滚。
-        x: Math.max(0px, Math.min(root.profilemenu-x, root.width - 240px));
-        y: root.tabbar-vertical
-            ? root.height - self.height - 8px
-            : (root.tabbar-bottom
-                ? root.height - root.tabbar-height - self.height
-                : root.tabbar-height);
-        width: 240px;
-        height: Math.min(Math.max(28px, root.profilemenu-items.length * 28px + 57px
-                + (root.profilemenu-items.length == 0 ? 28px : 0px)) + 8px,
-            root.height - root.chrome-top - root.chrome-bottom - 8px);
-        background: Palette.colors.raise;
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: Palette.colors.border;
-        drop-shadow-blur: 20px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #000000b0;
-        clip: true;
-
-        // 纯列表：↑↓ 移动高亮、Enter 打开、Esc 关闭；没有搜索框。
-        // 键盘由 Rust `handle_input` 处理：菜单不抢 FocusScope，终端始终能收到键。
-        VerticalLayout {
-            padding: 4px;
-            spacing: 0px;
-
-            // Profile 多时列表内部滚动；键盘高亮行始终自动滚进视口。
-            Flickable {
-                height: Math.max(28px,
-                    Math.min(root.profilemenu-items.length * 28px + 57px
-                        + (root.profilemenu-items.length == 0 ? 28px : 0px),
-                        root.height - root.chrome-top - root.chrome-bottom - 45px));
-                content-width: self.width;
-                content-height: Math.max(28px, root.profilemenu-items.length * 28px + 57px
-                    + (root.profilemenu-items.length == 0 ? 28px : 0px));
-                interactive: true;
-                // 键盘 ↑↓ 移动高亮时把该行滚进视口。用双向绑定保证
-                // root.profilemenu-selected（Rust 侧 set）变化时这里立刻收到，
-                // 普通单向绑定是惰性的，changed 可能不触发。
-                in-out property <int> selected-row <=> root.profilemenu-selected;
-                changed selected-row => {
-                    if (self.selected-row >= 0) {
-                        let row-y = self.selected-row * 28px;
-                        // Flickable 的 content-y 是负的滚动偏移，可视区顶部 =
-                        // -content-y（与 tab search/settings 的符号约定一致）。
-                        let visible-top = -self.content-y;
-                        if (row-y < visible-top) {
-                            self.content-y = -row-y;
-                        } else if (row-y + 28px > visible-top + self.height) {
-                            self.content-y = -(row-y + 28px - self.height);
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    padding: 0px;
-                    spacing: 0px;
-
-                    for item[i] in root.profilemenu-items : MenuRow {
-                        label: item;
-                        selected: i == root.profilemenu-selected;
-                        picked => { root.profilemenu-open = false; root.profilemenu-pick(i); }
-                    }
-
-                    // 没有 Profile 时的空态（不占额外行高、不能点）。
-                    if root.profilemenu-items.length == 0 : Rectangle {
-                        height: 28px;
-                        Text {
-                            x: 10px;
-                            text: Lang.t("No profiles yet", "还没有配置");
-                            color: Palette.colors.muted;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Palette.colors.border;
-                    }
-
-                    MenuRow {
-                        label: Lang.t("+ New Profile…", "＋ 新建配置…");
-                        selected: root.profilemenu-selected == root.profilemenu-items.length;
-                        picked => { root.profilemenu-open = false; root.profile-new(); }
-                    }
-
-                    MenuRow {
-                        label: Lang.t("Manage Profiles…", "管理配置…");
-                        selected: root.profilemenu-selected == root.profilemenu-items.length + 1;
-                        picked => { root.profilemenu-open = false; root.profilemenu-manage(); }
-                    }
-                }
-            }
-        }
-    }
 
     // 点菜单外的任意位置关闭 TabBar / Tab 菜单（此前只能点菜单项，菜单会一直留着）。
     // 这层放在两个菜单之前（下面），菜单项仍在最上层可点。
@@ -8931,7 +8810,7 @@ export component MainWindow inherits Window {
                 clicked => { root.hostkey-once(); }
             }
             Text {
-                text: "Once in terminal";
+                text: Lang.t("Once in terminal", "仅本次（终端内）");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -8950,7 +8829,7 @@ export component MainWindow inherits Window {
                 clicked => { root.hostkey-once(); }
             }
             Text {
-                text: "Continue (terminal)";
+                text: Lang.t("Continue (terminal)", "继续（终端内）");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -10335,6 +10214,123 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                         width: 100%;
                         height: 100%;
+                    }
+                }
+            }
+        }
+    }
+
+    // Profile 选择器菜单：点外部关闭
+    if root.profilemenu-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.profilemenu-open = false;
+                    root.focus-terminal();
+                    root.menu-dismissed();
+                    return EventResult.accept;
+                }
+                EventResult.reject
+            }
+        }
+    }
+
+    if root.profilemenu-open : Rectangle {
+        // n 个 Profile 行 + 分隔线 + Manage 行 + 内边距；超出窗口高度才滚。
+        x: Math.max(0px, Math.min(root.profilemenu-x, root.width - 240px));
+        y: root.tabbar-vertical
+            ? root.height - self.height - 8px
+            : (root.tabbar-bottom
+                ? root.height - root.tabbar-height - self.height
+                : root.tabbar-height);
+        width: 240px;
+        height: Math.min(Math.max(28px, root.profilemenu-items.length * 28px + 57px
+                + (root.profilemenu-items.length == 0 ? 28px : 0px)) + 8px,
+            root.height - root.chrome-top - root.chrome-bottom - 8px);
+        background: Palette.colors.raise;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.colors.border;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #000000b0;
+        clip: true;
+
+        // 纯列表：↑↓ 移动高亮、Enter 打开、Esc 关闭；没有搜索框。
+        // 键盘由 Rust `handle_input` 处理：菜单不抢 FocusScope，终端始终能收到键。
+        VerticalLayout {
+            padding: 4px;
+            spacing: 0px;
+
+            // Profile 多时列表内部滚动；键盘高亮行始终自动滚进视口。
+            Flickable {
+                height: Math.max(28px,
+                    Math.min(root.profilemenu-items.length * 28px + 57px
+                        + (root.profilemenu-items.length == 0 ? 28px : 0px),
+                        root.height - root.chrome-top - root.chrome-bottom - 45px));
+                content-width: self.width;
+                content-height: Math.max(28px, root.profilemenu-items.length * 28px + 57px
+                    + (root.profilemenu-items.length == 0 ? 28px : 0px));
+                interactive: true;
+                // 键盘 ↑↓ 移动高亮时把该行滚进视口。用双向绑定保证
+                // root.profilemenu-selected（Rust 侧 set）变化时这里立刻收到，
+                // 普通单向绑定是惰性的，changed 可能不触发。
+                in-out property <int> selected-row <=> root.profilemenu-selected;
+                changed selected-row => {
+                    if (self.selected-row >= 0) {
+                        let row-y = self.selected-row * 28px;
+                        // Flickable 的 content-y 是负的滚动偏移，可视区顶部 =
+                        // -content-y（与 tab search/settings 的符号约定一致）。
+                        let visible-top = -self.content-y;
+                        if (row-y < visible-top) {
+                            self.content-y = -row-y;
+                        } else if (row-y + 28px > visible-top + self.height) {
+                            self.content-y = -(row-y + 28px - self.height);
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+
+                    for item[i] in root.profilemenu-items : MenuRow {
+                        label: item;
+                        selected: i == root.profilemenu-selected;
+                        picked => { root.profilemenu-open = false; root.profilemenu-pick(i); }
+                    }
+
+                    // 没有 Profile 时的空态（不占额外行高、不能点）。
+                    if root.profilemenu-items.length == 0 : Rectangle {
+                        height: 28px;
+                        Text {
+                            x: 10px;
+                            text: Lang.t("No profiles yet", "还没有配置");
+                            color: Palette.colors.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Palette.colors.border;
+                    }
+
+                    MenuRow {
+                        label: Lang.t("+ New Profile…", "＋ 新建配置…");
+                        selected: root.profilemenu-selected == root.profilemenu-items.length;
+                        picked => { root.profilemenu-open = false; root.profile-new(); }
+                    }
+
+                    MenuRow {
+                        label: Lang.t("Manage Profiles…", "管理配置…");
+                        selected: root.profilemenu-selected == root.profilemenu-items.length + 1;
+                        picked => { root.profilemenu-open = false; root.profilemenu-manage(); }
                     }
                 }
             }
