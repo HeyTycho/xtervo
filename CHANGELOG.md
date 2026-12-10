@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 串口打开后 CPU 暴涨的真正原因：每个数据块都触发一次 redraw，隐藏 Tab 的
+  pane 也参与；实测两个串口时 WGPU 渲染到 **389fps**。现在隐藏 pane 在 UI 层
+  直接跳过渲染（core actor 仍处理数据，切回时补帧），可见 pane 合并到最多 60fps。
+
+
+
 ### Added
 
 - 发布素材：12 秒演示 GIF（`docs/images/demo.gif`，彩色输出/htop/分屏/命令面板/

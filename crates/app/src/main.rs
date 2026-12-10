@@ -1243,6 +1243,11 @@ struct AppState {
     /// 会被新窗口裁掉一帧），放大时最多 60fps。
     resize_redraw_scheduled: bool,
     resize_redraw: slint::Timer,
+    /// 可见 pane 的渲染合并：串口/日志刷屏时最多 60fps；隐藏 pane 直接跳过。
+    frame_redraw_scheduled: bool,
+    frame_redraw_pending: bool,
+    last_frame_redraw: Instant,
+    frame_redraw: slint::Timer,
     /// 停止拖动 200ms 后恢复背景图并做最终重绘。
     resize_finalize: slint::Timer,
     /// 视觉铃到期清除（30ms 重复；没有闪烁时停止）。
@@ -12017,12 +12022,55 @@ fn redraw_pane(id: PaneId) {
     // 继续用 with_app 会在 B 聚焦时把 A 的输出画到 B（A 永不更新）。
     match runtime::window_for_pane(id) {
         Some(window) => {
-            let _ = runtime::with_window(window, |st| redraw_pane_inner(st, id));
+            let _ = runtime::with_window(window, |st| redraw_pane_visible_throttled(st, id));
         }
         None => {
-            with_app(|st| redraw_pane_inner(st, id));
+            with_app(|st| redraw_pane_visible_throttled(st, id));
         }
     }
+}
+
+/// 可见 pane 才渲染；同一窗口最多 60fps 合并。
+///
+/// 串口/`tail -f` 这类高频输出如果按每个数据块渲染，会把隐藏 Tab 也算进去，
+/// 实测能到 300+ fps，CPU/GPU 直接拉满。隐藏 pane 仍由 core actor 处理数据，
+/// 切回 Tab 时 `redraw_visible` 会补一帧，不丢历史。
+fn redraw_pane_visible_throttled(st: &mut AppState, id: PaneId) {
+    if !st.pane_rows.contains_key(&id) {
+        return;
+    }
+    const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(st.last_frame_redraw);
+    if elapsed < FRAME_INTERVAL {
+        st.frame_redraw_pending = true;
+        if st.frame_redraw_scheduled {
+            return;
+        }
+        st.frame_redraw_scheduled = true;
+        let window_id = st.window_id;
+        st.frame_redraw.start(
+            slint::TimerMode::SingleShot,
+            FRAME_INTERVAL - elapsed,
+            move || {
+                let _ = runtime::with_window(window_id, |st| {
+                    st.frame_redraw_scheduled = false;
+                    if !st.frame_redraw_pending {
+                        return;
+                    }
+                    st.frame_redraw_pending = false;
+                    st.last_frame_redraw = Instant::now();
+                    let visible: Vec<PaneId> = st.pane_rows.keys().copied().collect();
+                    for pid in visible {
+                        redraw_pane_inner(st, pid);
+                    }
+                });
+            },
+        );
+        return;
+    }
+    st.last_frame_redraw = now;
+    redraw_pane_inner(st, id);
 }
 
 /// IME 候选点去重键。
@@ -17960,6 +18008,10 @@ fn build_window_state(
         wm_resize_saw_configure: false,
         resize_redraw_scheduled: false,
         resize_redraw: slint::Timer::default(),
+        frame_redraw_scheduled: false,
+        frame_redraw_pending: false,
+        last_frame_redraw: Instant::now() - Duration::from_millis(100),
+        frame_redraw: slint::Timer::default(),
         resize_finalize: slint::Timer::default(),
         bell_timer: slint::Timer::default(),
         serial_scan_timer: slint::Timer::default(),
