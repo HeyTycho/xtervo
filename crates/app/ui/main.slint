@@ -56,7 +56,7 @@ export global Control {
     out property <length> button-font-size: 11px;
     out property <length> switch-width: 40px;
     out property <length> switch-height: 22px;
-    out property <length> label-width: 240px;
+    out property <length> label-width: 270px;
     out property <length> label-gap: 20px;
 }
 
@@ -679,6 +679,11 @@ enum SettingsIconKind {
     terminal,
     window,
     keys,
+    cursor,
+    bold,
+    text,
+    scroll,
+    image,
     profiles,
     plugins,
     vault,
@@ -954,6 +959,37 @@ component SettingsIconView inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
     }
+    // 光标：块状光标。
+    if root.kind == SettingsIconKind.cursor : Rectangle {
+        x: 6px; y: 3px; width: 4px; height: 10px; border-radius: 1px;
+        background: root.tint;
+    }
+    // 粗体：B。
+    if root.kind == SettingsIconKind.bold : Text {
+        text: "B"; color: root.tint; font-size: 12px; font-weight: 800;
+        width: 100%; height: 100%;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    // 文本：A。
+    if root.kind == SettingsIconKind.text : Text {
+        text: "A"; color: root.tint; font-size: 12px; font-weight: 600;
+        width: 100%; height: 100%;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    // 滚动：三条横线。
+    if root.kind == SettingsIconKind.scroll : VerticalLayout {
+        x: 3px; y: 4px; width: 10px; spacing: 2px;
+        Rectangle { height: 1px; background: root.tint; }
+        Rectangle { height: 1px; background: root.tint; }
+        Rectangle { height: 1px; background: root.tint; }
+    }
+    // 图片：边框 + 小圆。
+    if root.kind == SettingsIconKind.image : Rectangle {
+        x: 3px; y: 4px; width: 10px; height: 9px;
+        border-width: 1px; border-color: root.tint; border-radius: 2px;
+        background: transparent;
+        Rectangle { x: 2px; y: 2px; width: 2px; height: 2px; border-radius: 1px; background: root.tint; }
+    }
 }
 
 /// 设置项开关（右侧，整行点击也可切换）。
@@ -994,17 +1030,18 @@ component SettingRow inherits HorizontalLayout {
 
     VerticalLayout {
         width: Control.label-width;
-        spacing: 2px;
+        spacing: 4px;
         Text {
             text: root.label;
             color: Palette.colors.text;
-            font-size: 12px;
+            font-size: 12.5px;
+            font-weight: 500;
             wrap: word-wrap;
         }
         if root.description != "" : Text {
             text: root.description;
-            color: Palette.colors.muted;
-            font-size: 10px;
+            color: Palette.colors.subtext;
+            font-size: 11px;
             wrap: word-wrap;
         }
     }
@@ -1029,17 +1066,18 @@ component SettingField inherits HorizontalLayout {
 
     VerticalLayout {
         width: Control.label-width;
-        spacing: 2px;
+        spacing: 4px;
         Text {
             text: root.label;
             color: Palette.colors.text;
-            font-size: 12px;
+            font-size: 12.5px;
+            font-weight: 500;
             wrap: word-wrap;
         }
         if root.description != "" : Text {
             text: root.description;
-            color: Palette.colors.muted;
-            font-size: 10px;
+            color: Palette.colors.subtext;
+            font-size: 11px;
             wrap: word-wrap;
         }
     }
@@ -1064,9 +1102,10 @@ component SettingsCard inherits Rectangle {
     in property <string> title;
     in property <string> description: "";
     in property <bool> highlighted: false;
+    in property <SettingsIconKind> icon: SettingsIconKind.gear;
 
     height: card-layout.preferred-height;
-    border-radius: 10px;
+    border-radius: 12px;
     background: root.highlighted ? Palette.colors.hover : Palette.colors.surface;
     border-width: 1px;
     border-color: root.highlighted ? Palette.colors.accent : Palette.colors.border;
@@ -1074,16 +1113,20 @@ component SettingsCard inherits Rectangle {
 
     card-layout := VerticalLayout {
         width: 100%;
-        padding: 14px;
-        spacing: 12px;
+        padding: 16px;
+        spacing: 14px;
 
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 8px;
+            SettingsIconView {
+                kind: root.icon;
+                tint: root.highlighted ? Palette.colors.accent : Palette.colors.subtext;
+            }
             Text {
                 text: root.title;
-                color: root.highlighted ? Palette.colors.accent : Palette.colors.subtext;
-                font-size: 12px;
-                font-weight: 600;
+                color: root.highlighted ? Palette.colors.accent : Palette.colors.text;
+                font-size: 13px;
+                font-weight: 700;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
@@ -1098,8 +1141,8 @@ component SettingsCard inherits Rectangle {
 
         if root.description != "" : Text {
             text: root.description;
-            color: Palette.colors.muted;
-            font-size: 10px;
+            color: Palette.colors.subtext;
+            font-size: 11px;
             wrap: word-wrap;
         }
 
@@ -1244,6 +1287,7 @@ component Stepper inherits Rectangle {
             text: root.text;
             color: Palette.colors.text;
             font-size: 12px;
+            font-family: "JetBrains Mono";
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -1537,10 +1581,10 @@ component NavItem inherits Rectangle {
     in property <SettingsIconKind> icon: SettingsIconKind.appearance;
     callback clicked();
 
-    height: 34px;
-    border-radius: 7px;
+    height: 36px;
+    border-radius: 8px;
     background: root.active
-        ? Palette.colors.hover
+        ? Palette.colors.accent.with-alpha(0.08)
         : (hit.has-hover ? Palette.colors.surface : transparent);
     animate background { duration: 120ms; easing: ease-out; }
 
@@ -1548,9 +1592,9 @@ component NavItem inherits Rectangle {
         visible: root.active;
         x: 0px;
         y: 7px;
-        width: 2px;
-        height: 20px;
-        border-radius: 1px;
+        width: 3px;
+        height: 22px;
+        border-radius: 1.5px;
         background: Palette.colors.accent;
     }
 
@@ -1567,7 +1611,7 @@ component NavItem inherits Rectangle {
         height: parent.height;
         text: root.label;
         color: root.active ? Palette.colors.accent : Palette.colors.text;
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: root.active ? 600 : 400;
         vertical-alignment: center;
         overflow: elide;
@@ -5382,15 +5426,15 @@ export component MainWindow inherits Window {
                         x: 10px;
                         y: 12px;
                         width: parent.width - 20px;
-                        spacing: 2px;
+                        spacing: 4px;
 
                         Text {
-                            height: 24px;
+                            height: 28px;
                             text: Lang.t("PERSONALIZE", "个性化");
-                            color: Palette.colors.muted;
-                            font-size: 9px;
-                            font-weight: 600;
-                            letter-spacing: 0.8px;
+                            color: Palette.colors.subtext;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
                             vertical-alignment: bottom;
                         }
                         NavItem {
@@ -5430,12 +5474,12 @@ export component MainWindow inherits Window {
                         Rectangle { height: 10px; background: transparent; }
 
                         Text {
-                            height: 24px;
+                            height: 28px;
                             text: Lang.t("WORKSPACE", "工作区");
-                            color: Palette.colors.muted;
-                            font-size: 9px;
-                            font-weight: 600;
-                            letter-spacing: 0.8px;
+                            color: Palette.colors.subtext;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
                             vertical-alignment: bottom;
                         }
                         NavItem {
@@ -5475,12 +5519,12 @@ export component MainWindow inherits Window {
                         Rectangle { height: 10px; background: transparent; }
 
                         Text {
-                            height: 24px;
+                            height: 28px;
                             text: Lang.t("SYSTEM", "系统");
-                            color: Palette.colors.muted;
-                            font-size: 9px;
-                            font-weight: 600;
-                            letter-spacing: 0.8px;
+                            color: Palette.colors.subtext;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
                             vertical-alignment: bottom;
                         }
                         NavItem {
@@ -5569,6 +5613,7 @@ export component MainWindow inherits Window {
 
                         theme-card := SettingsCard {
                             title: Lang.t("Interface", "界面");
+                            icon: SettingsIconKind.appearance;
                             description: Lang.t("Language and colors apply immediately to the UI and every pane.", "语言与配色立即应用到界面和所有窗格。");
                             highlighted: root.settings-focus == "theme";
 
@@ -5618,6 +5663,7 @@ export component MainWindow inherits Window {
 
                         background-card := SettingsCard {
                             title: Lang.t("Background", "背景");
+                            icon: SettingsIconKind.window;
                             description: Lang.t("Optional wallpaper behind the terminal; text and colors stay readable.", "可选终端壁纸；文字与配色保持可读。");
                             highlighted: root.settings-focus == "background";
 
@@ -5731,6 +5777,7 @@ export component MainWindow inherits Window {
 
                         cursor-card := SettingsCard {
                             title: Lang.t("Cursor", "光标");
+                            icon: SettingsIconKind.cursor;
                             description: Lang.t("Shape and colors update the overlay without repainting the terminal grid.", "形状与颜色只更新叠加层，不重绘终端网格。");
                             highlighted: root.settings-focus == "cursor";
 
@@ -5778,6 +5825,7 @@ export component MainWindow inherits Window {
 
                         bold-card := SettingsCard {
                             title: Lang.t("Bold", "粗体");
+                            icon: SettingsIconKind.bold;
                             highlighted: root.settings-focus == "bold";
 
                             SettingRow {
@@ -5849,6 +5897,7 @@ export component MainWindow inherits Window {
 
                         text-card := SettingsCard {
                             title: Lang.t("Text & history", "文本与历史");
+                            icon: SettingsIconKind.text;
                             highlighted: root.settings-focus == "text"
                                 || root.settings-focus == "scrollback";
 
@@ -5946,6 +5995,7 @@ export component MainWindow inherits Window {
 
                         scrollback-card := SettingsCard {
                             title: Lang.t("Scrolling", "滚动");
+                            icon: SettingsIconKind.scroll;
                             description: Lang.t("How the viewport follows output and keyboard input.", "视口如何跟随输出与键盘输入。");
                             highlighted: root.settings-focus == "scroll"
                                 || root.settings-focus == "scrollbar";
@@ -6090,6 +6140,7 @@ export component MainWindow inherits Window {
 
                         images-card := SettingsCard {
                             title: Lang.t("Images", "图片");
+                            icon: SettingsIconKind.image;
                             highlighted: root.settings-focus == "images";
                             SettingRow {
                                 label: Lang.t("Sixel inline images", "Sixel 内联图片");
@@ -6127,6 +6178,7 @@ export component MainWindow inherits Window {
 
                         keybind-card := SettingsCard {
                             title: Lang.t("Key encoding", "按键编码");
+                            icon: SettingsIconKind.keys;
                             highlighted: root.settings-focus == "keys";
                             SettingField {
                                 label: Lang.t("Backspace", "退格键");
@@ -6179,6 +6231,7 @@ export component MainWindow inherits Window {
 
                         window-card := SettingsCard {
                             title: Lang.t("Window & Tab bar", "窗口与标签栏");
+                            icon: SettingsIconKind.window;
                             highlighted: root.settings-focus == "window";
                             SettingRow {
                                 label: Lang.t("Tab bar position", "标签栏位置");
@@ -6225,6 +6278,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Settings window", "设置窗口");
+                            icon: SettingsIconKind.gear;
                             description: root.settings-legacy
                                 ? Lang.t("Legacy modal mode is active (XTERVO_SETTINGS_LEGACY=1).", "传统模态模式已启用（XTERVO_SETTINGS_LEGACY=1）。")
                                 : Lang.t("Settings is a tab inside the main window: close it with ✕, Esc, or by clicking a terminal tab.", "设置是主窗口内的标签页：用 ✕、Esc 或点击终端标签关闭。");
@@ -6261,6 +6315,7 @@ export component MainWindow inherits Window {
 
                         config-card := SettingsCard {
                             title: Lang.t("Config file", "配置文件");
+                            icon: SettingsIconKind.gear;
                             highlighted: root.settings-focus == "config";
                             SettingField {
                                 label: Lang.t("Path", "路径");
@@ -6341,6 +6396,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Known hosts", "已知主机");
+                            icon: SettingsIconKind.privacy;
                             description: Lang.t("Entries applied to saved SSH profiles. Deleting a row makes the next connection re-confirm the host key. Only the profile's user known_hosts files are touched.", "已应用到 SSH Profile 的条目。删除后下次连接会重新确认主机密钥；只修改该 Profile 的用户级 known_hosts 文件。");
                             HorizontalLayout {
                                 spacing: 8px;
@@ -6385,6 +6441,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Interface", "界面");
+                            icon: SettingsIconKind.appearance;
                             description: Lang.t("Settings presentation is selected at startup for safety.", "为安全起见，设置页呈现方式在启动时选定。");
                             Text {
                                 text: root.settings-legacy
@@ -6421,6 +6478,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Keyboard shortcuts", "键盘快捷键");
+                            icon: SettingsIconKind.keys;
                             description: Lang.t("Click Edit, then press a chord. Turn on 2-chord to record two chords (Enter saves one). Esc cancels; Backspace restores the default.", "点击“编辑”后按组合键。开启“两段”可录两段（Enter 保存单段）。Esc 取消；退格键恢复默认。");
 
                             HorizontalLayout {
@@ -6588,6 +6646,7 @@ export component MainWindow inherits Window {
 
                         profiles-card := SettingsCard {
                             title: Lang.t("Profiles", "配置");
+                            icon: SettingsIconKind.profiles;
                             description: Lang.t("Saved local / SSH / serial / telnet connections. Click a row to open it in a new tab.", "已保存的本地 / SSH / 串口 / Telnet 连接。点击一行在新标签中打开。");
                             highlighted: root.settings-focus == "profiles";
 
@@ -6748,6 +6807,7 @@ export component MainWindow inherits Window {
                         }
                         SettingsCard {
                             title: Lang.t("Workspaces", "工作区");
+                            icon: SettingsIconKind.advanced;
                             description: Lang.t("Named split layouts. Open restores a new tab; rename/delete only touch the saved record, never running tabs.", "已保存的命名分屏布局。打开会恢复成新标签；重命名/删除只改保存记录，不动正在运行的标签。");
                             highlighted: root.settings-focus == "workspaces";
 
@@ -6890,6 +6950,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Plugins — API v3", "插件 — API v3");
+                            icon: SettingsIconKind.plugins;
                             highlighted: root.settings-focus == "plugins";
 
                             Text {
@@ -6935,6 +6996,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Install from folder or package", "从目录或安装包安装");
+                            icon: SettingsIconKind.plugins;
                             description: Lang.t("Local only: folder with plugin.toml, or .zip/.tar/.tar.gz. Nothing is executed during install; enable/permissions still go through the v3 host.", "仅本地：含 plugin.toml 的目录，或 .zip/.tar/.tar.gz。安装时不执行任何插件代码；启用/权限仍由 v3 host 负责。");
                             SettingField {
                                 label: Lang.t("Path", "路径");
