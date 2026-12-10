@@ -12602,6 +12602,60 @@ fn show_zoom_hud(st: &mut AppState) {
     });
 }
 
+/// 解析 `fc-list :spacing=mono --format=%{family}` 的输出：一行可能有多族，
+/// 逗号分隔；去重、排序，过滤泛型别名 monospace。
+fn parse_font_families(output: &str) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for line in output.lines() {
+        for family in line.split(',') {
+            let family = family.trim();
+            if family.is_empty() || family.eq_ignore_ascii_case("monospace") {
+                continue;
+            }
+            set.insert(family.to_string());
+        }
+    }
+    // 字体名表会把每个字重也暴露成一个“族”（JetBrains Mono Medium 等）；
+    // 有基础族名时去掉这些变体，字重交给上面的 Weight。没有基础族的独立
+    // 字体（例如某些只有 Light 一档的字体）保留。
+    const STYLES: [&str; 14] = [
+        "Thin", "ExtraLight", "UltraLight", "Light", "Regular", "Medium", "SemiBold",
+        "DemiBold", "Bold", "ExtraBold", "UltraBold", "Black", "Heavy", "Oblique",
+    ];
+    set.iter()
+        .filter(|family| {
+            let Some((base, style)) = family.rsplit_once(' ') else {
+                return true;
+            };
+            !(STYLES.contains(&style) && set.contains(base))
+        })
+        .cloned()
+        .collect()
+}
+
+fn font_family_choices() -> Vec<String> {
+    let output = std::process::Command::new("fc-list")
+        .args([":spacing=mono", "--format=%{family}\\n"])
+        .output();
+    let families = match output {
+        Ok(out) if out.status.success() => {
+            parse_font_families(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    };
+    if families.is_empty() {
+        vec!["JetBrains Mono".into(), "DejaVu Sans Mono".into()]
+    } else {
+        families
+    }
+}
+
+fn sync_font_families(st: &AppState) {
+    let families: Vec<slint::SharedString> =
+        font_family_choices().into_iter().map(Into::into).collect();
+    st.ui.set_font_families(ModelRc::from(Rc::new(VecModel::from(families))));
+}
+
 /// 同步设置页的字体外观 mirror（Rust 侧改完 config 后调用）。
 fn sync_font_form_ui(st: &AppState) {
     st.ui
@@ -20690,6 +20744,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             .set_theme_choices(theme_choices(&st.registry.borrow()));
         st.ui.set_font_size(st.cfg.borrow().font_size as i32);
         sync_font_form_ui(st);
+        sync_font_families(st);
         st.ui.set_scrollback(st.cfg.borrow().scrollback as i32);
         st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
         install_render_hud(st);
@@ -23233,6 +23288,23 @@ mod tests {
         assert_eq!(scheme_from_portal_value(2), Some(false));
         assert_eq!(scheme_from_portal_value(0), None);
         assert_eq!(scheme_from_portal_value(9), None);
+    }
+
+    #[test]
+    fn font_families_are_deduped_and_sorted() {
+        let out = "JetBrains Mono\nDejaVu Sans Mono, JetBrains Mono\nmonospace\nNoto Mono,Noto Mono\n";
+        assert_eq!(
+            parse_font_families(out),
+            vec!["DejaVu Sans Mono", "JetBrains Mono", "Noto Mono"]
+        );
+        // 有基础族名时去掉字重变体；没有基础族的独立字体保留。
+        let variants = "JetBrains Mono\nJetBrains Mono Medium\nJetBrains Mono ExtraBold\nFira Code Light\n";
+        assert_eq!(
+            parse_font_families(variants),
+            vec!["Fira Code Light", "JetBrains Mono"]
+        );
+        assert!(parse_font_families("").is_empty());
+        assert_eq!(parse_font_families("  ,  \n"), Vec::<String>::new());
     }
 
     #[test]

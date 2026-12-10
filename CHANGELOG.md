@@ -73,6 +73,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- 设置 → 终端 → 字体改为**下拉列表**：Default + 本机等宽字体（fc-list），自动去掉
+  Light/Bold 等字重变体；文案从“字体族”改为“字体”。新增 `scripts/e2e_font_picker.sh`。
+
 - Profile 表单为 SSH / 串口 / Telnet 增加 **Auto reconnect** 开关；修复自动重连
   计数被 `open_profile_tab_manual` 清空导致退避/上限失效的问题（自动路径不再清零，
   连接真正成功后才清零）。

@@ -2346,6 +2346,11 @@ export component MainWindow inherits Window {
     in-out property <int> settings-refocus-token: 0;
     /// 主题下拉是否展开（面板级浮层，避免 Flickable 裁剪）。
     in-out property <bool> settings-theme-open: false;
+    in-out property <bool> font-open: false;
+    in-out property <length> font-anchor-x: 0px;
+    in-out property <length> font-anchor-y: 0px;
+    in-out property <length> font-anchor-w: 260px;
+    in-out property <[string]> font-families: [];
     /// 主题下拉浮层的锚点/宽度（选择框左下角，窗口坐标）；打开时由选择框写入。
     in-out property <length> theme-anchor-x: 0px;
     in-out property <length> theme-anchor-y: 0px;
@@ -5263,7 +5268,9 @@ export component MainWindow inherits Window {
                 // Esc：先收起主题下拉，再关闭设置；其它键不写入终端。
                 key-pressed(event) => {
                     if (event.text == "\u{1b}") {
-                        if (root.settings-theme-open) {
+                        if (root.font-open) {
+                            root.font-open = false;
+                        } else if (root.settings-theme-open) {
                             root.settings-theme-open = false;
                         } else {
                             root.close-settings();
@@ -5692,6 +5699,7 @@ export component MainWindow inherits Window {
                                         root.theme-anchor-y = y - settings-body.absolute-position.y
                                             + Control.height + 2px;
                                         root.theme-anchor-w = w;
+                                        root.font-open = false;
                                         root.settings-theme-open = !root.settings-theme-open;
                                     }
                                 }
@@ -5954,16 +5962,21 @@ export component MainWindow inherits Window {
                                 }
                             }
                             SettingField {
-                                label: Lang.t("Font family", "字体族");
-                                description: Lang.t("Family name or font file path. Empty = built-in JetBrains Mono / DejaVu Sans Mono. Enter to apply.", "族名或字体文件路径。留空 = 内置 JetBrains Mono / DejaVu Sans Mono；回车应用。");
-                                SettingsTextField {
-                                    text <=> root.cfg-font-family;
-                                    placeholder: Lang.t("built-in monospace", "内置等宽字体");
-                                    clearable: true;
-                                    commit-on-blur: true;
-                                    accepted(t) => { root.set-font-family(t); }
-                                    blurred(t) => { root.set-font-family(t); }
-                                    cleared => { root.set-font-family(""); }
+                                label: Lang.t("Font", "字体");
+                                description: Lang.t("Choose an installed monospace font. Default = built-in JetBrains Mono / DejaVu Sans Mono.", "选择已安装的等宽字体。默认 = 内置 JetBrains Mono / DejaVu Sans Mono。");
+                                ControlSelect {
+                                    text: root.cfg-font-family == ""
+                                        ? Lang.t("Default (JetBrains Mono)", "默认（JetBrains Mono）")
+                                        : root.cfg-font-family;
+                                    open: root.font-open;
+                                    clicked(x, y, w) => {
+                                        root.font-anchor-x = x - settings-body.absolute-position.x;
+                                        root.font-anchor-y = y - settings-body.absolute-position.y
+                                            + Control.height + 2px;
+                                        root.font-anchor-w = w;
+                                        root.settings-theme-open = false;
+                                        root.font-open = !root.font-open;
+                                    }
                                 }
                             }
                             SettingField {
@@ -7972,6 +7985,121 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+
+                // 字体下拉的点击外部关闭层。
+                if root.font-open && root.settings-category == 1 : Rectangle {
+                    x: settings-body.content-x;
+                    y: settings-body.content-y;
+                    width: settings-body.content-w;
+                    height: settings-body.content-h;
+                    background: transparent;
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.font-open = false; }
+                    }
+                }
+
+                // 字体下拉：与触发框同宽，限高滚动；Default 固定在首行。
+                if root.font-open && root.settings-category == 1 : Rectangle {
+                    x: Math.max(settings-body.content-x + 14px,
+                        Math.min(root.font-anchor-x,
+                            settings-body.content-x + settings-body.content-w - Math.max(200px, root.font-anchor-w) - 14px));
+                    y: Math.min(root.font-anchor-y,
+                        settings-body.content-y + settings-body.content-h - self.height - 8px);
+                    width: Math.max(200px, root.font-anchor-w);
+                    height: Math.min(300px, (root.font-families.length + 1) * 27px + 8px);
+                    background: Palette.colors.surface;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Palette.colors.border;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: #00000080;
+
+                    Flickable {
+                        width: 100%;
+                        height: 100%;
+                        interactive: true;
+                        content-width: self.width;
+                        content-height: (root.font-families.length + 1) * 27px + 6px;
+
+                        VerticalLayout {
+                            x: 3px;
+                            y: 3px;
+                            width: parent.width - 6px;
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 27px;
+                                border-radius: 5px;
+                                background: root.cfg-font-family == ""
+                                    ? Palette.colors.accent.with-alpha(0.16)
+                                    : (font-default-pick.has-hover ? Palette.colors.hover : transparent);
+                                font-default-pick := TouchArea {
+                                    clicked => {
+                                        root.set-font-family("");
+                                        root.font-open = false;
+                                    }
+                                }
+                                Text {
+                                    x: 9px;
+                                    width: parent.width - 34px;
+                                    height: parent.height;
+                                    text: Lang.t("Default (JetBrains Mono)", "默认（JetBrains Mono）");
+                                    color: root.cfg-font-family == "" ? Palette.colors.accent : Palette.colors.text;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if root.cfg-font-family == "" : Text {
+                                    x: parent.width - 22px;
+                                    width: 16px;
+                                    height: parent.height;
+                                    text: "✓";
+                                    color: Palette.colors.accent;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            for family in root.font-families : Rectangle {
+                                height: 27px;
+                                border-radius: 5px;
+                                background: family == root.cfg-font-family
+                                    ? Palette.colors.accent.with-alpha(0.16)
+                                    : (font-pick.has-hover ? Palette.colors.hover : transparent);
+                                font-pick := TouchArea {
+                                    clicked => {
+                                        root.set-font-family(family);
+                                        root.font-open = false;
+                                    }
+                                }
+                                Text {
+                                    x: 9px;
+                                    width: parent.width - 34px;
+                                    height: parent.height;
+                                    text: family;
+                                    color: family == root.cfg-font-family ? Palette.colors.accent : Palette.colors.text;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if family == root.cfg-font-family : Text {
+                                    x: parent.width - 22px;
+                                    width: 16px;
+                                    height: parent.height;
+                                    text: "✓";
+                                    color: Palette.colors.accent;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
             }
         }
     }
