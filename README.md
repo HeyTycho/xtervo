@@ -254,13 +254,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 ## 已知限制
 
-- 终端字符光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
+- 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；Skia 仍会把帧上传为纹理再合成。
-  默认有 `/dev/dri` 走 Skia/GL，无 DRM 或 1s 内确认不到 GPU API 会自动回退
+  默认有 `/dev/dri` 走 Skia/GL/WGPU，无 DRM 或 1s 内确认不到 GPU API 会自动回退
   `winit-software`；图集满（CJK/italic/多字号）时会清空重建并重试当前帧，不再
   整进程永久回退 CPU；单帧字形多到一张图集放不下仍会回退。真机 NVIDIA 的
   GPU 帧率/延迟数据仍待用户复测。
-- 标签页支持**拖拽排序**（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
+- 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。拖出窗口/跨窗口移动仍未实现。
 - 文件拖放的原生桥接目前只覆盖 X11/winit：Slint 1.18.1 的 winit 后端不会把
   `HoveredFile`/`DroppedFile` 转成 `DataTransfer`，winit 0.30.13 的 Wayland 后端
@@ -271,29 +271,20 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   快照在 Wayland 只保存尺寸（`position_known=false`），不会用 `(0,0)` 污染下次 X11 恢复。
 - 剪贴板/PRIMARY：X11 与“Wayland 窗口 + XWayland”可用；纯 Wayland 需要合成器
   提供 ext-/wlr-data-control，GNOME/Mutter 46 未提供，失败时会打印一次可读原因。
-- 窗口图标：X11 走运行时 `_NET_WM_ICON`；Wayland 由安装后的
-  `xtervo.desktop` + `app_id=xtervo` 关联，运行时不再尝试写图标。
-- 字体固定 JetBrains Mono（回退 DejaVu）；中文自动回退 WenQuanYi Micro Hei / Droid / Noto CJK，
-  彩色 emoji 默认开启（Noto Color Emoji CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关），
-  暂不支持自选字体、连字，COLR/SVG 彩色 emoji 仍会回落单色/占位。
+- 字体可选本机等宽字体（内置 JetBrains Mono / DejaVu 回退），中文自动回退
+  WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
+  CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）；暂不支持连字/shaping，
+  COLR/SVG 彩色 emoji 仍会回落单色/占位。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3，
   GNOME 46 + fcitx5（pinyin）已实测提交中文；其他合成器/输入法仍需矩阵验证。
   更完整的 Wayland 限制与验证见 `docs/WAYLAND_ADAPTATION.md`。
-- 主题跟随系统优先读 **xdg-desktop-portal** 的 `org.freedesktop.appearance color-scheme`
-  （KDE/sway 等同样生效，5s 轮询）；GNOME 另有 `gsettings monitor` 即时响应。
-  没有 portal 时回退 `gtk-theme` / `COLORFGBG` 做一次性检测。
-- 自定义主题目录变化会在约 2s 内**自动热重载**（含插件贡献的主题），无需重启；
-  正在运行的 pane 也会立即用新色值重绘。
-- 设置页已含字体（下拉选择本机等宽字体）、字重/行高/字距/渲染缩放；搜索跳转仍定位到设置卡片而不是单个控件，
-  键盘焦点遍历（Tab/方向键）仍以鼠标点击/搜索为主。旧 modal 回退是同一套控件换呈现，
-  并非保留 2026-11 之前的旧实现。
-- 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史、屏幕内容或运行中进程。
-  `restore_session_on_startup=true` 时每 2s autosave；异常退出通过 running marker 检测并恢复。
-  session v2 保存全部窗口的 geometry/maximized/active_tab/tabs；损坏 primary 回退上一代 `.bak`。
-- SSH/Serial/Telnet Profile 支持每 Profile 的 **Auto reconnect** 开关（表单内），断线后按
-  config 的重连策略退避重试；连接真正成功才清零计数，到上限转 Failed。
-- 会话恢复不会自动连接远端 Profile（需要用户主动打开，避免启动即连远端）；
-  恢复为普通 shell 并保留 Tab 标题/布局/cwd。
+- 设置页的搜索跳转仍定位到设置卡片而不是单个控件，键盘焦点遍历（Tab/方向键）
+  仍以鼠标点击/搜索为主。旧 modal 回退是同一套控件换呈现，并非保留 2026-11
+  之前的旧实现。
+- 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史、
+  屏幕内容或运行中进程。`restore_session_on_startup=true` 时每 2s autosave；
+  异常退出通过 running marker 检测并恢复。session v2 保存全部窗口的
+  geometry/maximized/active_tab/tabs；损坏 primary 回退上一代 `.bak`。
 - Tab pin 是“固定到左侧 pinned 区”，不是窗口置顶；pinned 组内顺序仍可拖动，但不能跨到
   unpinned 组；拖出窗口/跨窗口移动未实现。
 - Profile 外观覆盖是 per-pane 的“pin”：Profile 显式设置后，全局字号/主题/光标改动不会
