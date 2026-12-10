@@ -73,6 +73,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- Tab 重命名框抽成 `TabRenameBox` 组件，按被双击 Tab 的绝对矩形定位（横排/竖排
+  通用），不再固定在窗口左上角；新增 `scripts/e2e_tab_rename.sh` 做像素级断言
+  （框必须落在 Tab 上、Enter 后标题写回）。
+
 - 新增 4 套内置主题（12 → 16）：**Solarized Dark**、**Gruvbox Light**、**GitHub Dark**、
   **Kanagawa Wave**；补齐 Solarized / Gruvbox 的深浅配对，`theme = "auto"` 的浅色
   默认改为 **Gruvbox Light**。README / 文档站 / 主题画廊同步为 16 套。

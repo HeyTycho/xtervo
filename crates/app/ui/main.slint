@@ -1647,6 +1647,54 @@ component PinIcon inherits Rectangle {
     }
 }
 
+/// Tab 重命名输入框：与被双击的 Tab 同位置、同宽高（横排/竖排通用），
+/// 不再用固定的 chrome-left+32 浮层，避免框和 Tab 错位。
+component TabRenameBox inherits Rectangle {
+    in-out property <string> text: "";
+    in property <length> box-x: 0px;
+    in property <length> box-y: 0px;
+    in property <length> box-w: 220px;
+    in property <length> box-h: 32px;
+    callback committed(string);
+    callback cancelled();
+
+    x: root.box-x;
+    y: root.box-y;
+    width: Math.max(96px, root.box-w);
+    height: root.box-h;
+    background: Palette.colors.raise;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Palette.colors.accent;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #000000a8;
+
+    input := TextInput {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        text <=> root.text;
+        single-line: true;
+        color: Palette.colors.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        init => { self.focus(); self.select-all(); }
+        key-pressed(event) => {
+            if (event.text == "\u{a}" || event.text == "\u{d}") {
+                root.committed(self.text);
+                return EventResult.accept;
+            }
+            if (event.text == "\u{1b}") {
+                root.cancelled();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     /// 当前 UI 语言："en" | "zh"。Rust 在启动/切换/热更新时写入；
     /// Settings 页与右键菜单的静态文案都绑定到 `Lang.t(...)`。
@@ -1845,6 +1893,11 @@ export component MainWindow inherits Window {
     in-out property <bool> rename-open: false;
     in-out property <string> rename-text: "";
     in-out property <int> rename-index: -1;
+    // 重命名框锚点：被双击 Tab 的窗口坐标/尺寸（横排/竖排通用）。
+    in-out property <length> rename-tab-x: 0px;
+    in-out property <length> rename-tab-y: 0px;
+    in-out property <length> rename-tab-w: 220px;
+    in-out property <length> rename-tab-h: 32px;
     callback tab-rename(int);
     callback rename-committed(int, string);
     callback rename-cancelled();
@@ -3066,6 +3119,10 @@ export component MainWindow inherits Window {
                                 root.tab-clicked(i);
                             }
                             double-clicked => {
+                                root.rename-tab-x = tab-box.absolute-position.x;
+                                root.rename-tab-y = tab-box.absolute-position.y;
+                                root.rename-tab-w = tab-box.width;
+                                root.rename-tab-h = tab-box.height;
                                 root.tab-rename(i);
                             }
                             pointer-event(event) => {
@@ -3758,7 +3815,13 @@ export component MainWindow inherits Window {
                                         }
                                         root.tab-clicked(i);
                                     }
-                                    double-clicked => { root.tab-rename(i); }
+                                    double-clicked => {
+                                        root.rename-tab-x = vtab-hit.absolute-position.x;
+                                        root.rename-tab-y = vtab-hit.absolute-position.y;
+                                        root.rename-tab-w = vtab-hit.width;
+                                        root.rename-tab-h = vtab-hit.height;
+                                        root.tab-rename(i);
+                                    }
                                     pointer-event(event) => {
                                         // 中键关闭（Chrome 行为）：只在按下时处理一次，
                                         // 避免 Tab 重排后 up 落到相邻 Tab 造成二次关闭。
@@ -10134,52 +10197,21 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.rename-open : Rectangle {
-        x: root.chrome-left + 32px;
-        y: root.chrome-top + 8px;
-        width: 260px;
-        height: 40px;
-        background: Palette.colors.raise;
-        border-radius: 6px;
-        border-width: 1px;
-        border-color: Palette.colors.accent;
-        drop-shadow-blur: 12px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #000000a8;
-
-        Text {
-            x: 10px; y: 4px;
-            text: "Rename tab";
-            color: Palette.colors.muted;
-            font-size: 10px;
+    if root.rename-open : TabRenameBox {
+        box-x: root.rename-tab-x;
+        box-y: root.rename-tab-y;
+        box-w: root.rename-tab-w;
+        box-h: root.rename-tab-h;
+        text <=> root.rename-text;
+        committed(t) => {
+            root.rename-committed(root.rename-index, t);
+            root.rename-open = false;
+            root.focus-terminal();
         }
-
-        rename-input := TextInput {
-            x: 8px;
-            y: 16px;
-            width: parent.width - 16px;
-            height: parent.height - 20px;
-            text <=> root.rename-text;
-            single-line: true;
-            color: Palette.colors.text;
-            font-size: 13px;
-            // 打开时全选旧标题：直接键入应替换，而不是把新名字拼到旧标题前面。
-            init => { self.focus(); self.select-all(); }
-            key-pressed(event) => {
-                if (event.text == "\u{a}" || event.text == "\u{d}") {
-                    root.rename-committed(root.rename-index, self.text);
-                    root.rename-open = false;
-                    root.focus-terminal();
-                    return EventResult.accept;
-                }
-                if (event.text == "\u{1b}") {
-                    root.rename-cancelled();
-                    root.rename-open = false;
-                    root.focus-terminal();
-                    return EventResult.accept;
-                }
-                EventResult.reject
-            }
+        cancelled => {
+            root.rename-cancelled();
+            root.rename-open = false;
+            root.focus-terminal();
         }
     }
 
