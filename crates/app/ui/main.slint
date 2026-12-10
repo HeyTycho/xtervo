@@ -1655,12 +1655,14 @@ component TabRenameBox inherits Rectangle {
     in property <length> box-y: 0px;
     in property <length> box-w: 220px;
     in property <length> box-h: 32px;
+    in property <length> max-w: 0px;
+    in property <length> max-h: 0px;
     callback committed(string);
     callback cancelled();
 
-    x: root.box-x;
-    y: root.box-y;
-    width: Math.max(96px, root.box-w);
+    x: Math.max(0px, Math.min(root.box-x, root.max-w - self.width));
+    y: Math.max(0px, Math.min(root.box-y, root.max-h - self.height));
+    width: Math.max(32px, root.box-w);
     height: root.box-h;
     background: Palette.colors.raise;
     border-radius: 6px;
@@ -3125,11 +3127,22 @@ export component MainWindow inherits Window {
                                 root.tab-clicked(i);
                             }
                             double-clicked => {
-                                root.rename-tab-x = tab-box.absolute-position.x;
-                                root.rename-tab-y = tab-box.absolute-position.y;
-                                root.rename-tab-w = tab-box.width;
-                                root.rename-tab-h = tab-box.height;
+                                root.rename-tab-x = self.absolute-position.x;
+                                root.rename-tab-y = self.absolute-position.y;
+                                root.rename-tab-w = self.width;
+                                root.rename-tab-h = self.height;
                                 root.tab-rename(i);
+                            }
+                            // 命令/右键菜单入口不改锚点；打开时由目标 Tab 自己刷新一次，
+                            // 避免重命名框停在上一个 Tab 或窗口原点。
+                            property <bool> rename-open-mirror: root.rename-open;
+                            changed rename-open-mirror => {
+                                if (rename-open-mirror && root.rename-index == i) {
+                                    root.rename-tab-x = self.absolute-position.x;
+                                    root.rename-tab-y = self.absolute-position.y;
+                                    root.rename-tab-w = self.width;
+                                    root.rename-tab-h = self.height;
+                                }
                             }
                             pointer-event(event) => {
                                 // 中键关闭（Chrome 行为）：只在按下时处理一次。
@@ -3819,11 +3832,20 @@ export component MainWindow inherits Window {
                                         root.tab-clicked(i);
                                     }
                                     double-clicked => {
-                                        root.rename-tab-x = vtab-hit.absolute-position.x;
-                                        root.rename-tab-y = vtab-hit.absolute-position.y;
-                                        root.rename-tab-w = vtab-hit.width;
-                                        root.rename-tab-h = vtab-hit.height;
+                                        root.rename-tab-x = self.absolute-position.x;
+                                        root.rename-tab-y = self.absolute-position.y;
+                                        root.rename-tab-w = self.width;
+                                        root.rename-tab-h = self.height;
                                         root.tab-rename(i);
+                                    }
+                                    property <bool> rename-open-mirror: root.rename-open;
+                                    changed rename-open-mirror => {
+                                        if (rename-open-mirror && root.rename-index == i) {
+                                            root.rename-tab-x = self.absolute-position.x;
+                                            root.rename-tab-y = self.absolute-position.y;
+                                            root.rename-tab-w = self.width;
+                                            root.rename-tab-h = self.height;
+                                        }
                                     }
                                     pointer-event(event) => {
                                         // 中键关闭（Chrome 行为）：只在按下时处理一次，
@@ -10337,11 +10359,27 @@ export component MainWindow inherits Window {
         }
     }
 
+    // 重命名时点空白/别的 Tab 直接取消，不再把输入框留在屏幕上。
+    if root.rename-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        TouchArea {
+            clicked => {
+                root.rename-cancelled();
+                root.rename-open = false;
+                root.focus-terminal();
+            }
+        }
+    }
+
     if root.rename-open : TabRenameBox {
         box-x: root.rename-tab-x;
         box-y: root.rename-tab-y;
         box-w: root.rename-tab-w;
         box-h: root.rename-tab-h;
+        max-w: root.width;
+        max-h: root.height;
         text <=> root.rename-text;
         committed(t) => {
             root.rename-committed(root.rename-index, t);
