@@ -40,7 +40,7 @@
 | S04 运行时 DTR/RTS | ◐ | `serial_native.rs:351`；`main.rs:18583`；`main.slint:11246` | 只断言期望值，不断言物理电平；控制写失败被 `let _` 吞掉；socat 回退无控制面板 |
 | S05 CTS/DSR/DCD | ◐ | `serial_native.rs:388`；`main.rs:7462`；`main.slint:11257` | 无测试；`unwrap_or(false)` 把读取失败混成低电平；无硬件；`CONNECTION_BACKENDS.md` 仍写未暴露 |
 | S06 Send Break | ◐ | `serial_native.rs:371`；`main.rs:18603` | 只调用不断言；失败状态不自动清除；无硬件/回环 |
-| S07 拔插/自动重连 | ◐ | `main.rs:7094,7203`；仅 eligible 纯函数测试 | **`auto_reconnect` 无 UI 开关**；重连计数在 `open_profile_tab_manual` 被清空，退避/上限失效；重开失败不再调度；旧失败 Tab 残留；无拔插 e2e/硬件 |
+| S07 拔插/自动重连 | ◐ | `main.rs` 调度 + 成功清零；Profile 表单 Auto reconnect 开关 | 旧失败 Tab 仍会残留（每次重试开新 Tab）；无拔插 e2e/硬件 |
 | S08 输入模式 | ◐ | `serial_native.rs:118`；`input_modes_are_raw_except_hex` 等 | Readline/Byte 实际等同 raw Text，无本地行编辑/逐字节语义；上游定义未核 |
 | S09 输出 hexdump | ✅ | `serial_native.rs:251`；`newline_and_hexdump_helpers` | 只有短输入单测；socat 回退不经过 formatter |
 | S10 换行转换 | ✅ | `serial_native.rs:76,646`；单测覆盖 | 仅出站；无 e2e；socat 回退不生效 |
@@ -165,7 +165,7 @@
 ## 5. 真正未完成/最高优先级
 
 1. **`-R 0:...` 无法保存**：`profile::validate_remote_forward` 拒绝 0，UI 新增转发走它；修复后补 in-process server 分配端口测试。
-2. **Serial 自动重连不可靠**：计数被 `open_profile_tab_manual` 清空，退避/上限失效；Profile 表单无 `auto_reconnect` 开关；重连失败不再调度。
+2. **Serial 自动重连**：已补表单开关，自动路径不再清空计数、连接成功才清零；旧失败 Tab 仍会残留。
 3. **SFTP 断点续传完全缺失**（H11/UI-SSH-004/SFTP-003/005/007）。
 4. **SFTP 总大小/ETA/自动重试缺失**（H12/UI-SSH-005/SFTP-004）；ETA 已解析但未显示。
 5. **独立 SFTP Tab/插件 API、大文件限速、断线恢复**未做。

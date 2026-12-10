@@ -7371,7 +7371,8 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                             .position(|p| p.id == pid);
                         if let Some(index) = index {
                             eprintln!("[session] 自动重连触发 profile={pid}");
-                            open_profile_tab_manual(st, index);
+                            // 自动路径不走 manual 入口：那里会清空计数，退避/上限会失效。
+                            open_profile_tab(st, index);
                         }
                     });
                 }
@@ -7801,6 +7802,7 @@ fn open_profile_form(st: &mut AppState) {
     st.ui.set_form_dynamic_forwards("".into());
     st.ui.set_form_proxy_jump("".into());
     st.ui.set_form_agent_forward(false);
+    st.ui.set_form_auto_reconnect(false);
     st.ui.set_form_x11_forward(false);
     st.ui.set_form_ciphers("".into());
     st.ui.set_form_macs("".into());
@@ -7883,6 +7885,7 @@ fn edit_profile_form(st: &mut AppState, index: usize) {
         .set_form_dynamic_forwards(p.dynamic_forwards.join(" ").as_str().into());
     st.ui.set_form_proxy_jump(p.proxy_jump.as_str().into());
     st.ui.set_form_agent_forward(p.agent_forward);
+    st.ui.set_form_auto_reconnect(p.auto_reconnect);
     st.ui.set_form_x11_forward(p.x11_forward);
     st.ui.set_form_ciphers(p.ciphers.as_str().into());
     st.ui.set_form_macs(p.macs.as_str().into());
@@ -8102,6 +8105,7 @@ fn save_profile_form(st: &mut AppState) {
             p.env = env;
         }
     }
+    p.auto_reconnect = st.ui.get_form_auto_reconnect();
     // ---- 外观（可选；空 = 继承全局）----
     let trim_opt = |s: String| -> Option<String> {
         let t = s.trim().to_string();
@@ -17006,6 +17010,8 @@ fn poll_connections(st: &mut AppState) {
     // SSH-015：只在收到首段输出（连接真正成功）后写历史，避免记下失败连接。
     let mut recorded = false;
     for profile_id in connected_profiles {
+        // 真正连上才清零：失败重连继续累计，退避/上限才有效。
+        st.reconnect_attempts.remove(&profile_id);
         let profile = st
             .profiles
             .borrow()

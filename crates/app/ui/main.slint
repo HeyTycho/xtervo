@@ -2058,6 +2058,7 @@ export component MainWindow inherits Window {
     /// ProxyJump（-J）；空 = 直连。
     in-out property <string> form-proxy-jump: "";
     in-out property <bool> form-agent-forward: false;
+    in-out property <bool> form-auto-reconnect: false;
     in-out property <bool> form-x11-forward: false;
     in-out property <string> form-ciphers: "";
     in-out property <string> form-macs: "";
@@ -8496,6 +8497,11 @@ export component MainWindow inherits Window {
                 on: root.form-x11-forward;
                 toggled => { root.form-x11-forward = !root.form-x11-forward; }
             }
+            ToggleRow {
+                label: Lang.t("Auto reconnect", "自动重连");
+                on: root.form-auto-reconnect;
+                toggled => { root.form-auto-reconnect = !root.form-auto-reconnect; }
+            }
             FormRow { label: Lang.t("Ciphers", "加密算法"); text <=> root.form-ciphers; }
             FormRow { label: Lang.t("MACs", "MAC 算法"); text <=> root.form-macs; }
             FormRow { label: Lang.t("KEX", "密钥交换"); text <=> root.form-kex-algorithms; }
@@ -8589,14 +8595,24 @@ export component MainWindow inherits Window {
                     on: root.form-serial-rts;
                     toggled => { root.form-serial-rts = !root.form-serial-rts; }
                 }
+                ToggleRow {
+                    label: Lang.t("Auto reconnect", "自动重连");
+                    on: root.form-auto-reconnect;
+                    toggled => { root.form-auto-reconnect = !root.form-auto-reconnect; }
+                }
             }
         }
 
         if root.form-kind == 3 : VerticalLayout {
-            x: 16px; y: 116px; width: 408px; height: 80px;
+            x: 16px; y: 116px; width: 408px; height: 116px;
             spacing: 12px;
             FormRow { label: Lang.t("Host", "主机"); text <=> root.form-host; }
             FormRow { label: Lang.t("Port", "端口"); text <=> root.form-port; }
+            ToggleRow {
+                label: Lang.t("Auto reconnect", "自动重连");
+                on: root.form-auto-reconnect;
+                toggled => { root.form-auto-reconnect = !root.form-auto-reconnect; }
+            }
         }
 
         // 外观覆盖（所有类型共用；空 = 继承全局 Config）。

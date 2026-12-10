@@ -284,13 +284,15 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   没有 portal 时回退 `gtk-theme` / `COLORFGBG` 做一次性检测。
 - 自定义主题目录变化会在约 2s 内**自动热重载**（含插件贡献的主题），无需重启；
   正在运行的 pane 也会立即用新色值重绘。
-- 设置页目前不含字体族/行距设置；搜索跳转定位到设置卡片而不是单个控件，键盘焦点遍历（Tab/方向键）
-  仍以鼠标点击/搜索为主。旧 modal 回退是同一套控件换呈现，并非保留 2026-11 之前的旧实现。
+- 设置页已含字体族/字重/行高/字距/渲染缩放；搜索跳转仍定位到设置卡片而不是单个控件，
+  键盘焦点遍历（Tab/方向键）仍以鼠标点击/搜索为主。旧 modal 回退是同一套控件换呈现，
+  并非保留 2026-11 之前的旧实现。
 - 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史、屏幕内容或运行中进程。
   `restore_session_on_startup=true` 时每 2s autosave；异常退出通过 running marker 检测并恢复。
   session v2 保存全部窗口的 geometry/maximized/active_tab/tabs；损坏 primary 回退上一代 `.bak`。
-  SSH/Serial/Telnet 不自动重连。
-- SSH/Serial/Telnet Profile 不会随会话恢复自动重连（需要用户主动打开，避免启动即连远端）；
+- SSH/Serial/Telnet Profile 支持每 Profile 的 **Auto reconnect** 开关（表单内），断线后按
+  config 的重连策略退避重试；连接真正成功才清零计数，到上限转 Failed。
+- 会话恢复不会自动连接远端 Profile（需要用户主动打开，避免启动即连远端）；
   恢复为普通 shell 并保留 Tab 标题/布局/cwd。
 - Tab pin 是“固定到左侧 pinned 区”，不是窗口置顶；pinned 组内顺序仍可拖动，但不能跨到
   unpinned 组；拖出窗口/跨窗口移动未实现。

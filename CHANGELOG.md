@@ -73,6 +73,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- Profile 表单为 SSH / 串口 / Telnet 增加 **Auto reconnect** 开关；修复自动重连
+  计数被 `open_profile_tab_manual` 清空导致退避/上限失效的问题（自动路径不再清零，
+  连接真正成功后才清零）。
+
 - 主题跟随系统新增 **xdg-desktop-portal** `org.freedesktop.appearance color-scheme`
   作为首选来源（5s 轮询，覆盖 KDE/sway 等非 GNOME 桌面），GNOME 继续用
   `gsettings monitor` 即时响应；没有 portal 时仍回退 gtk-theme / COLORFGBG。
