@@ -263,6 +263,12 @@ pub fn zoom_layout(
 /// 一个标签页。
 #[derive(Clone, Debug)]
 pub struct Tab {
+    /// 稳定 Tab 身份（由 [`Workspace`] 分配，关闭/移动其它 Tab 都不变）。
+    ///
+    /// UI 侧的对单个 Tab 的操作（如内联重命名）必须带上它，不能只传下标：
+    /// 编辑器打开期间若有更靠前的 Tab 被关闭/拖动，下标会指向另一个 Tab。
+    /// 0 = 尚未分配（`Tab::single` 的默认值，由 `push_tab`/`insert_tab` 补上）。
+    pub tab_key: i32,
     pub title: String,
     pub root: Option<Node>,
     pub focused: PaneId,
@@ -279,6 +285,7 @@ pub struct Tab {
 impl Tab {
     pub fn single(id: PaneId, title: impl Into<String>) -> Self {
         Self {
+            tab_key: 0,
             title: title.into(),
             root: Some(Node::Leaf(id)),
             focused: id,
@@ -338,6 +345,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active: usize,
     next_id: PaneId,
+    /// 下一个可用的稳定 Tab key（与 pane id 分开，Tab 移动/关闭不回收）。
+    next_tab_key: i32,
 }
 
 impl Workspace {
@@ -346,6 +355,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
+            next_tab_key: 1,
         }
     }
 
@@ -353,6 +363,32 @@ impl Workspace {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// 分配一个稳定 Tab key。从 1 开始且不回收：关掉的 key 不会再被新 Tab 复用，
+    /// 这样 UI 手里过期的 key 永远匹配不到错误的 Tab。
+    pub fn alloc_tab_key(&mut self) -> i32 {
+        let key = self.next_tab_key.max(1);
+        self.next_tab_key = key.wrapping_add(1).max(1);
+        key
+    }
+
+    /// 按稳定 key 找当前下标；Tab 被关闭后返回 None，移动后返回新下标。
+    pub fn tab_index_by_key(&self, tab_key: i32) -> Option<usize> {
+        self.tabs.iter().position(|t| t.tab_key == tab_key)
+    }
+
+    fn ensure_tab_key(&mut self, tab: &mut Tab) {
+        if tab.tab_key <= 0 {
+            tab.tab_key = self.alloc_tab_key();
+        }
+    }
+
+    /// 追加一个 Tab（未分配 key 时自动补），返回新下标。
+    pub fn push_tab(&mut self, mut tab: Tab) -> usize {
+        self.ensure_tab_key(&mut tab);
+        self.tabs.push(tab);
+        self.tabs.len() - 1
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -422,8 +458,9 @@ impl Workspace {
     }
 
     /// 按组插入一个 Tab（恢复会话/重开最近关闭用）；返回插入下标。
-    /// pinned 插到 pinned 区末尾，unpinned 追加到末尾。
-    pub fn insert_tab(&mut self, tab: Tab) -> usize {
+    /// pinned 插到 pinned 区末尾，unpinned 追加到末尾。未分配 key 时自动补。
+    pub fn insert_tab(&mut self, mut tab: Tab) -> usize {
+        self.ensure_tab_key(&mut tab);
         let index = if tab.pinned {
             self.tabs
                 .iter()
@@ -827,6 +864,58 @@ mod tests {
         assert_eq!(titles(&ws), vec!["p", "p2", "u"]);
         assert_eq!(ws.active, 2);
         assert_eq!(ws.tabs[ws.active].title, "u");
+    }
+
+    /// 重命名回归（TASK A）：稳定 tab_key 在关闭/移动其它 Tab 后仍指向同一个 Tab，
+    /// 因此编辑器提交时不会按漂移的下标改到邻居身上。
+    #[test]
+    fn tab_keys_survive_close_and_move() {
+        let mut ws = Workspace::new();
+        ws.push_tab(Tab::single(1, "a"));
+        ws.push_tab(Tab::single(2, "b"));
+        ws.push_tab(Tab::single(3, "c"));
+        let keys: Vec<i32> = ws.tabs.iter().map(|t| t.tab_key).collect();
+        assert!(
+            keys.iter().all(|k| *k > 0),
+            "push_tab 必须分配 key：{keys:?}"
+        );
+        assert_eq!(
+            keys.iter().collect::<std::collections::HashSet<_>>().len(),
+            3,
+            "key 不能重复：{keys:?}"
+        );
+
+        // 关掉排在最前的 Tab（close_tab 的 remove 语义）：其余 key 原样保留。
+        ws.tabs.remove(0);
+        assert_eq!(ws.tabs[0].tab_key, keys[1]);
+        assert_eq!(ws.tabs[1].tab_key, keys[2]);
+        assert_eq!(ws.tab_index_by_key(keys[0]), None, "关闭的 key 必须消失");
+        assert_eq!(ws.tab_index_by_key(keys[1]), Some(0));
+        assert_eq!(ws.tab_index_by_key(keys[2]), Some(1));
+
+        // 拖动重排只改下标，不改 key。
+        assert!(ws.move_tab(0, 1));
+        assert_eq!(ws.tabs[1].tab_key, keys[1]);
+        assert_eq!(ws.tab_index_by_key(keys[1]), Some(1));
+
+        // 关闭的 key 不被新 Tab 复用：过期 key 永远匹配不到错误的 Tab。
+        ws.push_tab(Tab::single(4, "d"));
+        assert_ne!(ws.tabs.last().unwrap().tab_key, keys[0]);
+        assert_eq!(ws.tab_index_by_key(keys[0]), None);
+    }
+
+    #[test]
+    fn insert_tab_assigns_key_when_missing() {
+        let mut ws = Workspace::new();
+        assert_eq!(Tab::single(9, "raw").tab_key, 0, "默认未分配");
+        let mut pinned = Tab::single(2, "p");
+        pinned.pinned = true;
+        let at = ws.insert_tab(pinned);
+        assert_eq!(at, 0);
+        assert!(ws.tabs[0].tab_key > 0, "insert_tab 必须补 key");
+        ws.push_tab(Tab::single(3, "a"));
+        assert_ne!(ws.tabs[0].tab_key, ws.tabs[1].tab_key);
+        assert_eq!(ws.tab_index_by_key(ws.tabs[1].tab_key), Some(1));
     }
 
     #[test]

@@ -5696,7 +5696,7 @@ fn new_tab_inner_with_cwd(st: &mut AppState, cwd: Option<PathBuf>) {
             let n = st.next_title;
             let title = format!("Terminal {n}");
             st.panes.insert(id, rt);
-            st.ws.tabs.push(Tab::single(id, title.clone()));
+            st.ws.push_tab(Tab::single(id, title.clone()));
             eprintln!("[ws] new tab: tabs={}", st.ws.tabs.len());
             st.ws.active = st.ws.tabs.len() - 1;
             dispatch_plugin_event(
@@ -6193,10 +6193,17 @@ fn profile_menu_accept(st: &mut AppState) {
     }
 }
 
-/// 取消菜单（Esc）：关菜单并把焦点还给终端。
+/// 取消菜单（Esc / 点外部）：关菜单并把焦点还给 Settings（仍打开时）或终端。
+///
+/// 菜单有自己的 FocusScope；无条件 `focus_terminal()` 会在 Settings 仍然可见
+/// 时把键盘从设置页抢走，用户后续按键就落进看不见的终端。
 fn close_profile_menu(st: &mut AppState) {
     st.ui.set_profilemenu_open(false);
-    st.ui.invoke_focus_terminal();
+    eprintln!(
+        "[ui] profile menu dismissed settings_open={}",
+        st.ui.get_settings_open()
+    );
+    refocus_after_modal(st);
 }
 
 /// 构建 `>_` Profile 选择菜单（纯列表，`+` 不再复用这个下拉）。
@@ -7203,7 +7210,7 @@ fn open_profile_spec_tab(
     ) {
         Ok(rt) => {
             st.panes.insert(id, rt);
-            st.ws.tabs.push(Tab::single(id, tab_title.clone()));
+            st.ws.push_tab(Tab::single(id, tab_title.clone()));
             st.ws.active = st.ws.tabs.len() - 1;
             st.ui.set_profiles_open(false);
             // 从设置页的 Profiles 列表直接开 Tab 时，顺手退出设置页，
@@ -9947,7 +9954,7 @@ fn reattach_background(st: &mut AppState, index: usize) {
     }
     let (id, rt, title) = st.detached.remove(index);
     st.panes.insert(id, rt);
-    st.ws.tabs.push(Tab::single(id, title.clone()));
+    st.ws.push_tab(Tab::single(id, title.clone()));
     st.ws.active = st.ws.tabs.len() - 1;
     refresh_views(st);
     rebuild_tabs(st);
@@ -10035,12 +10042,30 @@ fn sanitize_tab_title(text: &str) -> Option<String> {
 }
 
 fn open_rename(st: &mut AppState, index: usize) {
-    let Some(tab) = st.ws.tabs.get(index) else {
+    let Some(tab_key) = st.ws.tabs.get(index).map(|t| t.tab_key) else {
         return;
     };
-    eprintln!("[ui] rename tab={index} title={:?}", tab.title);
+    open_rename_by_key(st, tab_key);
+}
+
+/// 按稳定 Tab key 打开内联重命名。
+///
+/// 编辑器打开后仍可能关闭/拖动更靠前的 Tab（PTY 退出、快捷键、拖动排序），
+/// 下标会漂移；提交时也按 key 找回目标，目标消失就取消，绝不改到别的 Tab。
+fn open_rename_by_key(st: &mut AppState, tab_key: i32) {
+    let Some(index) = st.ws.tab_index_by_key(tab_key) else {
+        eprintln!("[ui] rename key={tab_key} 目标已不存在，取消");
+        st.ui.set_rename_key(-1);
+        st.ui.set_rename_open(false);
+        return;
+    };
+    let tab = &st.ws.tabs[index];
+    eprintln!(
+        "[ui] rename tab={index} key={tab_key} title={:?}",
+        tab.title
+    );
     st.ui.set_tabctx_open(false);
-    st.ui.set_rename_index(index as i32);
+    st.ui.set_rename_key(tab_key);
     st.ui.set_rename_text(tab.title.as_str().into());
     st.ui.set_rename_open(true);
 }
@@ -10204,9 +10229,11 @@ fn duplicate_tab(st: &mut AppState, index: usize) {
     let focused_idx = ids.iter().position(|id| *id == focused).unwrap_or(0);
     let focused_new = new_ids.get(focused_idx).copied().unwrap_or(new_ids[0]);
     let new_title = format!("{title} (copy)");
+    let new_tab_key = st.ws.alloc_tab_key();
     st.ws.tabs.insert(
         index + 1,
         Tab {
+            tab_key: new_tab_key,
             title: new_title.clone(),
             root: Some(new_root),
             focused: focused_new,
@@ -10423,7 +10450,9 @@ fn restore_tab_snapshot(st: &mut AppState, tab_snap: &session::TabSnapshot) -> O
     }
     let focused = ids.get(tab_snap.focused).copied().unwrap_or(ids[0]);
     let tab_title = tab_snap.title.clone();
+    let tab_key = st.ws.alloc_tab_key();
     let index = st.ws.insert_tab(Tab {
+        tab_key,
         title: tab_title.clone(),
         root: Some(root),
         focused,
@@ -11242,11 +11271,12 @@ fn move_active_tab(st: &mut AppState, delta: i32) {
     restore_terminal_focus_after_tab_change(st);
 }
 
-/// Tab 的稳定标识：取最小 pane id（pane id 单调递增、不复用）。
+/// LRU 用的 Tab 标识：取最小 pane id（pane id 单调递增、不复用）。
 ///
 /// LRU 存这个 id 而不是下标：Tab 重排/关闭后下标会变，但 pane id 仍能用
-/// `Workspace::tab_of` 找回所属 Tab。
-fn tab_key(tab: &Tab) -> Option<PaneId> {
+/// `Workspace::tab_of` 找回所属 Tab。注意它和 `Tab::tab_key`（Workspace
+/// 分配的稳定身份）是两套标识：这里依赖 pane 树，关掉最小 pane 会变。
+fn tab_pane_key(tab: &Tab) -> Option<PaneId> {
     tab.root.as_ref()?.panes().into_iter().min()
 }
 
@@ -11255,13 +11285,13 @@ fn tab_key(tab: &Tab) -> Option<PaneId> {
 /// 放在 `rebuild_tabs` 里调用：所有激活路径（点击、Ctrl+Tab、tab.last、
 /// 新建/恢复/关闭）都会重建标签模型，因此无需在每个 `ws.active =` 处重复登记。
 fn touch_tab_lru(st: &mut AppState) {
-    let Some(key) = st.ws.active_tab().and_then(tab_key) else {
+    let Some(key) = st.ws.active_tab().and_then(tab_pane_key) else {
         st.tab_lru.clear();
         return;
     };
     st.tab_lru.retain(|k| *k != key);
     st.tab_lru.insert(0, key);
-    let live: Vec<PaneId> = st.ws.tabs.iter().filter_map(tab_key).collect();
+    let live: Vec<PaneId> = st.ws.tabs.iter().filter_map(tab_pane_key).collect();
     st.tab_lru.retain(|k| live.contains(k));
     st.tab_lru.truncate(64);
 }
@@ -11271,7 +11301,7 @@ fn touch_tab_lru(st: &mut AppState) {
 /// 切换后 `touch_tab_lru` 会把新 Tab 提到栈顶，旧的仍在第二位，
 /// 因此连续执行 `tab.last` 会在最近两个 Tab 之间来回切换。
 fn switch_to_last_tab(st: &mut AppState) {
-    let current = st.ws.active_tab().and_then(tab_key);
+    let current = st.ws.active_tab().and_then(tab_pane_key);
     let target = st
         .tab_lru
         .iter()
@@ -11925,6 +11955,7 @@ fn rebuild_tabs(st: &mut AppState) {
                     .unwrap_or(ssh_native::AgentForwardState::NotRequested);
             }
             TabView {
+                tab_key: t.tab_key,
                 title: t.title.clone().into(),
                 active: i == active,
                 progress_state: agg.progress.state as i32,
@@ -16399,9 +16430,8 @@ fn handle_input(
     }
 
     // `>_` Profile 菜单打开时键盘归菜单：↑↓ 移动、Enter 打开、Esc 关闭。
-    // 其它键先关菜单，再按原路径分发（Ctrl+Tab 等快捷键不失效）。
-    // 放在这里而不是 Slint FocusScope 里：终端 TextInput 始终持有焦点，
-    // 菜单没有搜索框后不再抢焦点，键盘仍必须可用。
+    // 正常路径由 Slint 菜单 FocusScope 处理；这里保留一份兜底（IME 上屏/
+    // 焦点没成功转移时仍能用）。其它键先关菜单，再按原路径分发。
     if st.ui.get_profilemenu_open() {
         match text {
             "\u{1b}" => {
@@ -16421,9 +16451,9 @@ fn handle_input(
                 return;
             }
             _ => {
-                // 菜单不抢焦点，但保险起见把焦点还给终端再继续分发。
+                // 先关菜单并按 Settings/终端恢复焦点，再继续分发当前键。
                 st.ui.set_profilemenu_open(false);
-                st.ui.invoke_focus_terminal();
+                refocus_after_modal(st);
             }
         }
     }
@@ -19208,12 +19238,14 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_menu_dismissed(move || {
         eprintln!("[ui] menu dismissed");
-        // 右键菜单/遮罩会抢走 IME 焦点；关闭后必须还给终端，否则 TUI 无法输入。
+        // 右键菜单/遮罩会抢走 IME 焦点；关闭后必须还回去，否则 TUI 无法输入。
         runtime::with_window(window_id, |st| {
             // 外部点击/Esc 关闭也要清掉键盘导航，否则 Up/Down 会继续被吞。
             st.menu_nav = None;
             st.ui.set_menu_selected(-1);
-            st.ui.invoke_focus_terminal();
+            // 菜单可能浮在 Settings 之上：设置页还开着就回设置 FocusScope，
+            // 否则才回终端，避免“设置还显示却把键盘交给终端”。
+            refocus_after_modal(st);
         });
     });
 
@@ -19417,13 +19449,20 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         runtime::with_window(window_id, |st| resolve_plugin_approval(st, false));
     });
 
-    ui.on_tab_rename(move |index| {
-        runtime::with_window(window_id, |st| open_rename(st, index.max(0) as usize));
+    ui.on_tab_rename(move |tab_key| {
+        runtime::with_window(window_id, |st| open_rename_by_key(st, tab_key));
     });
 
-    ui.on_rename_committed(move |index, text| {
+    ui.on_rename_committed(move |tab_key, text| {
         runtime::with_window(window_id, |st| {
-            let idx = index.max(0) as usize;
+            let Some(idx) = st.ws.tab_index_by_key(tab_key) else {
+                // 编辑器打开期间目标 Tab 已关闭：取消，绝不把标题写到别的 Tab 上。
+                eprintln!("[ui] rename commit key={tab_key} 目标已不存在，取消");
+                st.ui.set_rename_key(-1);
+                st.ui.set_rename_open(false);
+                restore_terminal_focus_after_tab_change(st);
+                return;
+            };
             if let Some(tab) = st.ws.tabs.get_mut(idx) {
                 if text.trim().is_empty() {
                     // 清空标题后提交 = 恢复重命名前的标题（撤销的第二种入口）。
@@ -19441,6 +19480,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     tab.title_locked = true;
                 }
             }
+            st.ui.set_rename_key(-1);
             st.ui.set_rename_open(false);
             rebuild_tabs(st);
             restore_terminal_focus_after_tab_change(st);
@@ -19449,6 +19489,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_rename_cancelled(move || {
         runtime::with_window(window_id, |st| {
+            st.ui.set_rename_key(-1);
             st.ui.set_rename_open(false);
             restore_terminal_focus_after_tab_change(st);
         });

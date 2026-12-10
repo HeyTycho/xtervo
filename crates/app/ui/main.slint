@@ -185,6 +185,9 @@ export struct PaneView {
 }
 
 export struct TabView {
+    /// 稳定 Tab 身份（Rust Workspace 分配）。下标会随关闭/拖动漂移，
+    /// 对单个 Tab 的延迟操作（内联重命名）必须用 key 定位。
+    tab-key: int,
     title: string,
     active: bool,
     /// OSC 9;4 状态：0=清除 1=进行中 2=错误 3=不确定 4=暂停
@@ -1935,16 +1938,20 @@ export component MainWindow inherits Window {
     in-out property <[string]> confirm-sessions: [];
     callback confirm-accept();
     callback confirm-cancel();
-    // Tab 重命名：内联输入框（Enter 提交 / Esc 取消）
+    // Tab 重命名：内联输入框（Enter 提交 / Esc 取消）。
+    // rename-key 是稳定 Tab 身份而非下标：编辑器打开期间关闭/移动前面的 Tab
+    // 不会让提交落到另一个 Tab 上。
     in-out property <bool> rename-open: false;
     in-out property <string> rename-text: "";
-    in-out property <int> rename-index: -1;
+    in-out property <int> rename-key: -1;
     // 重命名框锚点：被双击 Tab 的窗口坐标/尺寸（横排/竖排通用）。
     in-out property <length> rename-tab-x: 0px;
     in-out property <length> rename-tab-y: 0px;
     in-out property <length> rename-tab-w: 220px;
     in-out property <length> rename-tab-h: 32px;
+    /// 参数是稳定 tab-key（不是下标）。
     callback tab-rename(int);
+    /// 参数是稳定 tab-key（不是下标）。
     callback rename-committed(int, string);
     callback rename-cancelled();
     // 设置项开关状态（由 Rust 侧从 Config 下发）
@@ -3175,13 +3182,13 @@ export component MainWindow inherits Window {
                                 root.rename-tab-y = self.absolute-position.y;
                                 root.rename-tab-w = self.width;
                                 root.rename-tab-h = self.height;
-                                root.tab-rename(i);
+                                root.tab-rename(tab.tab-key);
                             }
                             // 命令/右键菜单入口不改锚点；打开时由目标 Tab 自己刷新一次，
-                            // 避免重命名框停在上一个 Tab 或窗口原点。
+                            // 避免重命名框停在上一个 Tab 或窗口原点。按稳定 key 比对。
                             property <bool> rename-open-mirror: root.rename-open;
                             changed rename-open-mirror => {
-                                if (rename-open-mirror && root.rename-index == i) {
+                                if (rename-open-mirror && root.rename-key == tab.tab-key) {
                                     root.rename-tab-x = self.absolute-position.x;
                                     root.rename-tab-y = self.absolute-position.y;
                                     root.rename-tab-w = self.width;
@@ -3880,11 +3887,11 @@ export component MainWindow inherits Window {
                                         root.rename-tab-y = self.absolute-position.y;
                                         root.rename-tab-w = self.width;
                                         root.rename-tab-h = self.height;
-                                        root.tab-rename(i);
+                                        root.tab-rename(tab.tab-key);
                                     }
                                     property <bool> rename-open-mirror: root.rename-open;
                                     changed rename-open-mirror => {
-                                        if (rename-open-mirror && root.rename-index == i) {
+                                        if (rename-open-mirror && root.rename-key == tab.tab-key) {
                                             root.rename-tab-x = self.absolute-position.x;
                                             root.rename-tab-y = self.absolute-position.y;
                                             root.rename-tab-w = self.width;
@@ -10304,18 +10311,55 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Profile 选择器菜单：点外部关闭
+    // Profile 选择器菜单：点外部关闭；键盘（↑↓/Enter/Esc）由菜单自己的
+    // FocusScope 接管。菜单浮在 Settings 之上时必须能拿到焦点，否则焦点留在
+    // 设置页里：Esc 会把下面的设置关掉，↑↓ 也无法移动高亮。
     if root.profilemenu-open : Rectangle {
         width: 100%;
         height: 100%;
         background: transparent;
 
+        FocusScope {
+            width: 100%;
+            height: 100%;
+            focus-on-click: false;
+            init => { self.focus(); }
+
+            key-pressed(event) => {
+                if (event.text == "\u{1b}") {
+                    root.profilemenu-cancel();
+                    return EventResult.accept;
+                }
+                if (event.text == "\u{F700}") {
+                    root.profilemenu-move(-1);
+                    return EventResult.accept;
+                }
+                if (event.text == "\u{F701}") {
+                    root.profilemenu-move(1);
+                    return EventResult.accept;
+                }
+                if (event.text == "\u{a}" || event.text == "\u{d}") {
+                    root.profilemenu-accept();
+                    return EventResult.accept;
+                }
+                // 其它键沿用旧行为：先关菜单，再按原路径分发（终端里输入不分叉）。
+                // Settings 仍开着时不往终端写，焦点交还设置页。
+                root.profilemenu-cancel();
+                if (!root.settings-open) {
+                    root.key-input(event.text, event.modifiers.control,
+                        event.modifiers.alt, event.modifiers.shift,
+                        event.modifiers.meta, event.repeat);
+                }
+                EventResult.accept
+            }
+        }
+
         TouchArea {
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down) {
-                    root.profilemenu-open = false;
-                    root.focus-terminal();
-                    root.menu-dismissed();
+                    // 焦点归还由 Rust `close_profile_menu` 统一处理：
+                    // Settings 还开着就回设置，否则回终端。
+                    root.profilemenu-cancel();
                     return EventResult.accept;
                 }
                 EventResult.reject
@@ -10345,7 +10389,7 @@ export component MainWindow inherits Window {
         clip: true;
 
         // 纯列表：↑↓ 移动高亮、Enter 打开、Esc 关闭；没有搜索框。
-        // 键盘由 Rust `handle_input` 处理：菜单不抢 FocusScope，终端始终能收到键。
+        // 键盘由上面遮罩里的 FocusScope 处理（菜单打开期间临时持有焦点）。
         VerticalLayout {
             padding: 4px;
             spacing: 0px;
@@ -10444,7 +10488,7 @@ export component MainWindow inherits Window {
         max-h: root.height;
         text <=> root.rename-text;
         committed(t) => {
-            root.rename-committed(root.rename-index, t);
+            root.rename-committed(root.rename-key, t);
             root.rename-open = false;
             root.focus-terminal();
         }
