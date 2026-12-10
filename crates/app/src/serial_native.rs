@@ -558,7 +558,12 @@ impl PaneTransport for SerialTransport {
                     std::thread::sleep(Duration::from_millis(10));
                     continue
                 }
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                // 有的 CDC/CH340 驱动不遵守 VTIME，read 立刻返回 TimedOut；
+                // 这里同样退避，否则两个串口就是两个 100% 忙循环。
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue
+                }
                 Err(e) => {
                     note_disconnected(&self.status, "读取失败", &e);
                     return Err(e);
@@ -666,7 +671,12 @@ impl Read for SerialReader {
                     std::thread::sleep(Duration::from_millis(10));
                     continue
                 }
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                // 有的 CDC/CH340 驱动不遵守 VTIME，read 立刻返回 TimedOut；
+                // 这里同样退避，否则两个串口就是两个 100% 忙循环。
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue
+                }
                 Err(e) => {
                     note_disconnected(&self.status, "读取失败", &e);
                     return Err(e);

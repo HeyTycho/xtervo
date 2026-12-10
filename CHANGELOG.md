@@ -40,6 +40,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 串口打开后 CPU 暴涨（补充）：有的 CDC/CH340 驱动不遵守 VTIME，`read`
+  立刻返回 `TimedOut`，上一版只给 `WouldBlock` 退避仍会忙循环；现在 `TimedOut`
+  也退避 5ms。
 - 串口打开后 CPU 暴涨：`SerialReader`/`SerialTransport` 在驱动返回 `WouldBlock`
   （非阻塞句柄）时立即 `continue` 形成忙循环；现在给 `WouldBlock` 加 10ms 退避，
   `TimedOut` 仍走 100ms 阻塞路径。
