@@ -1288,7 +1288,6 @@ static PIPE_ON: AtomicBool = AtomicBool::new(false);
 /// 跟随系统的 `gsettings monitor` 子进程；退出事件循环时 kill，避免留下孤儿进程。
 static SCHEME_WATCH_CHILD: std::sync::Mutex<Option<std::process::Child>> =
     std::sync::Mutex::new(None);
-static SCHEME_WATCH_STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// `XTERVO_RENDER_PROFILE=1`：打印每 pane 的栅格化/帧缓冲耗时与 resize apply 分项。
 fn render_profile() -> bool {
@@ -4838,16 +4837,79 @@ fn rebuild_theme_registry(st: &mut AppState) {
     eprintln!("[theme] 主题目录变化，已热重载");
 }
 
-static THEME_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+/// 三路主题/配色监听（gsettings、portal、主题目录）各自的停止信号。
+///
+/// gsettings monitor EOF 只结束自己；portal/主题目录轮询由应用退出统一停止，
+/// 不能被 gsettings 的失败连带杀掉（非 GNOME 桌面上 gsettings 往往直接退出）。
+struct WatchStops {
+    scheme: AtomicBool,
+    portal: AtomicBool,
+    theme_dir: AtomicBool,
+}
+
+impl WatchStops {
+    const fn new() -> Self {
+        Self {
+            scheme: AtomicBool::new(false),
+            portal: AtomicBool::new(false),
+            theme_dir: AtomicBool::new(false),
+        }
+    }
+
+    fn scheme_stopped(&self) -> bool {
+        self.scheme.load(Ordering::Acquire)
+    }
+
+    fn portal_stopped(&self) -> bool {
+        self.portal.load(Ordering::Acquire)
+    }
+
+    fn theme_dir_stopped(&self) -> bool {
+        self.theme_dir.load(Ordering::Acquire)
+    }
+
+    /// gsettings monitor EOF：只停 gsettings 这路。
+    fn stop_scheme(&self) {
+        self.scheme.store(true, Ordering::Release);
+    }
+
+    /// 应用退出：停掉主题目录与 portal 轮询。
+    fn stop_theme_dir_and_portal(&self) {
+        self.theme_dir.store(true, Ordering::Release);
+        self.portal.store(true, Ordering::Release);
+    }
+}
+
+static WATCH_STOPS: WatchStops = WatchStops::new();
+
+static THEME_DIR_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// 启动主题目录轮询（与应用当前是否 Auto 主题无关）。
+///
+/// 用户随时可能新建/修改主题文件；无条件启动后，具体主题热重载不再受
+/// `theme=auto` 或 gsettings 监听是否存活影响。重复调用是幂等的。
+fn ensure_theme_dir_watcher() {
+    if THEME_DIR_WATCH_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    match std::thread::Builder::new()
+        .name("theme-dir-watch".into())
+        .spawn(watch_theme_dir)
+    {
+        Ok(_) => eprintln!("[theme] 主题目录监听已启动"),
+        Err(e) => {
+            // 启动失败允许后续再试，否则一次失败就永久失去热重载。
+            THEME_DIR_WATCH_STARTED.store(false, Ordering::Release);
+            eprintln!("[theme] 主题目录监听线程启动失败: {e}");
+        }
+    }
+}
 
 /// 轮询用户主题目录；写文件后约 2s 内自动生效，不需要重启。
 fn watch_theme_dir() {
-    if THEME_WATCH_STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
     let mut last = theme_dir_signature();
     loop {
-        if SCHEME_WATCH_STOPPED.load(Ordering::Acquire) {
+        if WATCH_STOPS.theme_dir_stopped() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -4885,23 +4947,26 @@ fn ensure_auto_watcher(st: &mut AppState) {
     {
         eprintln!("[theme] portal 配色监听线程启动失败: {e}");
     }
-    if let Err(e) = std::thread::Builder::new()
-        .name("theme-dir-watch".into())
-        .spawn(watch_theme_dir)
-    {
-        eprintln!("[theme] 主题目录监听线程启动失败: {e}");
-    }
 }
 
 /// 结束 `gsettings monitor` 子进程（可重复调用）。
+///
+/// 只影响系统配色监听；portal/主题目录轮询有独立的停止信号。
 fn stop_auto_watcher() {
-    SCHEME_WATCH_STOPPED.store(true, Ordering::Release);
+    WATCH_STOPS.stop_scheme();
     if let Ok(mut slot) = SCHEME_WATCH_CHILD.lock() {
         if let Some(mut child) = slot.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
+}
+
+/// 应用真实退出：停掉 gsettings 子进程、portal 轮询与主题目录轮询。
+fn stop_all_theme_watchers() {
+    stop_auto_watcher();
+    WATCH_STOPS.stop_theme_dir_and_portal();
+    eprintln!("[theme] 已停止主题目录/portal 监听");
 }
 
 /// 后台逐行读取 `gsettings monitor ... color-scheme`，变化时回到 UI 线程更新主题。
@@ -4932,7 +4997,7 @@ fn watch_system_scheme() {
     // 子进程句柄交给全局槽位，主线程退出事件循环时可以统一 kill。
     // 与 stop_auto_watcher 用同一把锁，避免「刚启动就退出」时漏杀。
     if let Ok(mut slot) = SCHEME_WATCH_CHILD.lock() {
-        if SCHEME_WATCH_STOPPED.load(Ordering::Acquire) {
+        if WATCH_STOPS.scheme_stopped() {
             drop(slot);
             let _ = child.kill();
             let _ = child.wait();
@@ -4981,7 +5046,7 @@ fn watch_portal_scheme() {
     }
     let mut last = portal_color_scheme();
     loop {
-        if SCHEME_WATCH_STOPPED.load(Ordering::Acquire) {
+        if WATCH_STOPS.portal_stopped() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -10615,7 +10680,8 @@ fn split_pane_inner(st: &mut AppState, id: PaneId, dir: Dir) {
 
 fn focus_pane_inner(st: &mut AppState, id: PaneId) {
     let Some(idx) = st.ws.tab_of(id) else { return };
-    if st.ws.tabs[idx].focused == id {
+    let previous = st.ws.tabs[idx].focused;
+    if previous == id {
         return;
     }
     st.ws.tabs[idx].focused = id;
@@ -10623,6 +10689,10 @@ fn focus_pane_inner(st: &mut AppState, id: PaneId) {
     // 显式切 pane：即使新旧 pane 光标屏幕坐标恰好相同也要让输入法重收 spot。
     st.ime_spot_dirty = true;
     refresh_views(st);
+    // 闪烁 tick 现在只刷焦点 pane；切焦点时旧 pane 也必须立刻转成不可见，
+    // 这是“新旧两个 pane 都刷新”的显式保证（refresh_views 早退时也兜底）。
+    refresh_pane_view(st, previous);
+    refresh_pane_view(st, id);
     let win = st.window_focused;
     sync_terminal_focus(st, win);
     update_ime_spot(st);
@@ -12008,6 +12078,21 @@ fn refresh_cursor_views(st: &mut AppState) {
     }
 }
 
+/// 一次闪烁 tick 的刷新目标：只有焦点 pane 会显示光标。
+///
+/// 设置页盖住终端或焦点 pane 没有可见光标时返回 None：这一拍不切相位、
+/// 不刷模型。计时器保持运行，设置页关闭/光标恢复后下一次 tick 自动接上。
+fn cursor_blink_target(
+    settings_open: bool,
+    focused: Option<PaneId>,
+    cursor_visible: bool,
+) -> Option<PaneId> {
+    if settings_open || !cursor_visible {
+        return None;
+    }
+    focused
+}
+
 /// 粗体配置变化：按每个 pane 的主题重建调色板并让 core 重取整帧。
 fn apply_bold_settings(st: &mut AppState) {
     let fallback = st.resolved_theme.clone();
@@ -12052,16 +12137,26 @@ fn frozen_cursor_blink_phase() -> Option<bool> {
     }
 }
 
-/// 光标闪烁半周期：只切换 overlay 的 `cursor-visible`，终端帧不重绘。
+/// 光标闪烁半周期：只切换焦点 pane overlay 的 `cursor-visible`，终端帧不重绘。
+///
+/// 非焦点 pane 的光标本来就不可见，逐 pane 全量刷新只是白烧 UI 线程；
+/// 这里只刷焦点 pane。切换焦点由 `focus_pane_inner` 负责刷新新旧两个 pane。
 fn tick_cursor_blink(st: &mut AppState) {
     if !needs_cursor_blink(st) {
         st.cursor_blink_timer.stop();
         st.cursor_blink_on = true;
+        // 停闪后所有 pane 的光标都恢复常亮，必须全量刷一次。
         refresh_cursor_views(st);
         return;
     }
+    let focused = focused_pane(st);
+    let cursor_visible =
+        focused.is_some_and(|id| st.panes.get(&id).is_some_and(|rt| rt.cursor_visible));
+    let Some(id) = cursor_blink_target(st.ui.get_settings_open(), focused, cursor_visible) else {
+        return;
+    };
     st.cursor_blink_on = !st.cursor_blink_on;
-    refresh_cursor_views(st);
+    refresh_pane_view(st, id);
 }
 
 /// 按配置/Profile 启停闪烁计时器；没有 pane 需要闪时停掉，空闲零唤醒。
@@ -22766,6 +22861,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[ui] fullscreen=true (--fullscreen)");
     }
 
+    // 主题目录热重载与主题模式无关：无条件启动，用户随时修改主题文件都能生效。
+    ensure_theme_dir_watcher();
+
     // Auto 主题：窗口显示后开始监听系统深浅色变化。
     if is_auto_theme(&theme_selection) {
         with_app(ensure_auto_watcher);
@@ -22889,7 +22987,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !opts.window && !restarting {
         session::mark_clean();
     }
-    stop_auto_watcher();
+    // 真实退出：gsettings 子进程、portal 与主题目录轮询一起停。
+    stop_all_theme_watchers();
     // 显式停止并 join 轮询线程，避免退出阶段还有回调投递。
     shared.stop_config_watcher();
     run_result?;
@@ -25175,6 +25274,46 @@ mod tests {
         };
         assert!(on.cursor_blinks(false), "全局 off 时 Profile on 仍需闪烁");
         assert!(!off.cursor_blinks(true), "全局 on 时 Profile off 保持常亮");
+    }
+
+    #[test]
+    fn cursor_blink_tick_targets_only_the_visible_focused_pane() {
+        // 可见的焦点 pane 是唯一刷新目标。
+        assert_eq!(cursor_blink_target(false, Some(7), true), Some(7));
+        // 设置页盖住终端 / 光标不可见 / 没有焦点 pane：这一拍不刷任何 pane。
+        assert_eq!(cursor_blink_target(true, Some(7), true), None);
+        assert_eq!(cursor_blink_target(false, Some(7), false), None);
+        assert_eq!(cursor_blink_target(false, None, true), None);
+        assert_eq!(cursor_blink_target(true, None, false), None);
+    }
+
+    #[test]
+    fn gsettings_eof_only_stops_its_own_watcher() {
+        // 非 GNOME 桌面上 gsettings monitor 往往立即 EOF；不能连带停掉
+        // portal 轮询和主题目录轮询，否则 Auto 配色与主题热重载一起失效。
+        let stops = WatchStops::new();
+        stops.stop_scheme();
+        assert!(stops.scheme_stopped());
+        assert!(
+            !stops.portal_stopped(),
+            "gsettings EOF 不得停止 portal 轮询"
+        );
+        assert!(
+            !stops.theme_dir_stopped(),
+            "gsettings EOF 不得停止主题目录轮询"
+        );
+    }
+
+    #[test]
+    fn app_exit_stops_all_theme_watchers() {
+        let stops = WatchStops::new();
+        assert!(!stops.scheme_stopped() && !stops.portal_stopped() && !stops.theme_dir_stopped());
+        // 与 stop_all_theme_watchers() 相同的两步：停 gsettings + 停目录/portal。
+        stops.stop_scheme();
+        stops.stop_theme_dir_and_portal();
+        assert!(stops.scheme_stopped());
+        assert!(stops.portal_stopped());
+        assert!(stops.theme_dir_stopped());
     }
 
     #[test]
