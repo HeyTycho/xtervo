@@ -7,8 +7,8 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 ### Changed
 
 - 设置页/侧栏图标改为 **Lucide** 线性图标（SVG path 内嵌 Slint `Path`，24 viewBox、
-  圆角描边、跟随主题 tint），替换原先手绘的矩形/文字近似；ISC 归属见
-  `docs/LICENSING.md`。
+  1.7 描边、18px 渲染、跟随主题 tint），替换原先手绘的矩形/文字近似；
+  ISC 归属见 `docs/LICENSING.md`。
 
 
 
