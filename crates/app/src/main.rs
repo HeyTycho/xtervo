@@ -968,6 +968,15 @@ enum SaveKind {
     Workspace,
 }
 
+/// 正在跑的主机密钥预检：锁定身份 + Known 之后是否允许 askpass。
+///
+/// `allow_askpass` 不属于端点身份，只用来保持用户「仅在终端确认」的选择：
+/// 预检因端点变化被重启并最终返回 Known 时，仍按原按钮语义启动连接。
+struct HostKeyPending {
+    target: known_hosts::HostKeyTarget,
+    allow_askpass: bool,
+}
+
 struct AppState {
     ui: MainWindow,
     ws: Workspace,
@@ -1059,10 +1068,10 @@ struct AppState {
     vault_clear_armed: bool,
     /// SSH 连接前的 known_hosts 后台预检。
     hostkey_job: Option<known_hosts::HostKeyJob>,
-    /// 等待预检结果的 Profile 下标 + 缓存键。
-    hostkey_pending: Option<(usize, String)>,
-    /// 预检结论等待用户选择（index, cache key, verdict）。
-    hostkey_prompt: Option<(usize, String, known_hosts::Verdict)>,
+    /// 等待预检结果：锁定的 Profile ID + 端点（删除/编辑后不会被下标带偏）。
+    hostkey_pending: Option<HostKeyPending>,
+    /// 预检结论等待用户选择：锁定身份 + verdict（绝不按下标复用结论）。
+    hostkey_prompt: Option<(known_hosts::HostKeyTarget, known_hosts::Verdict)>,
     /// 进程内已确认过的连接配置（避免每次连接都 keyscan）。
     hostkey_verified: std::collections::HashSet<String>,
     /// 最近一个结束的 SSH 会话（用于「会话已结束 / 重连」提示）。
@@ -6364,34 +6373,35 @@ fn open_profile_tab(st: &mut AppState, index: usize) {
         );
         return;
     }
-    let cache_key = hostkey_cache_key(&p);
-    if st.hostkey_verified.contains(&cache_key) {
+    let target = known_hosts::HostKeyTarget::from_profile(&p);
+    if st.hostkey_verified.contains(&target.cache_key) {
         open_profile_tab_now(st, index, true);
         return;
     }
-    start_hostkey_check(st, p, index, cache_key);
+    start_hostkey_check(st, p, true);
 }
 
-/// 预检缓存键：包含会影响 ssh 连接/known_hosts 查找的字段。
+/// 预检缓存键：与 [`known_hosts::HostKeyTarget`] 使用同一套身份字段。
 fn hostkey_cache_key(p: &profile::Profile) -> String {
-    format!(
-        "{}|{}|{}|{}|{}",
-        p.id,
-        p.host.trim(),
-        p.port,
-        p.proxy_jump.trim(),
-        p.extra_args.join(" ")
-    )
+    known_hosts::HostKeyTarget::from_profile(p).cache_key
 }
 
-fn start_hostkey_check(st: &mut AppState, p: profile::Profile, index: usize, cache_key: String) {
+/// 开始一次后台预检：冻结 Profile ID + 端点，Known 后按 `allow_askpass` 启动。
+fn start_hostkey_check(st: &mut AppState, p: profile::Profile, allow_askpass: bool) {
     // 同一时间只保留一个预检；用户连点另一个 Profile 时取消旧的。
     if let Some(old) = st.hostkey_job.take() {
         old.cancel();
     }
-    let host = format!("{}:{}", p.host.trim(), p.port);
-    eprintln!("[known_hosts] 后台预检 host={host} profile={}", p.id);
-    st.hostkey_pending = Some((index, cache_key));
+    let target = known_hosts::HostKeyTarget::from_profile(&p);
+    let host = target.endpoint.host_port();
+    eprintln!(
+        "[known_hosts] 后台预检 host={host} profile_id={}",
+        target.profile_id
+    );
+    st.hostkey_pending = Some(HostKeyPending {
+        target,
+        allow_askpass,
+    });
     st.hostkey_prompt = None;
     st.hostkey_job = Some(known_hosts::HostKeyJob::start(p, st.app_wake.clone()));
     st.ui.set_hostkey_open(true);
@@ -6405,6 +6415,73 @@ fn start_hostkey_check(st: &mut AppState, p: profile::Profile, index: usize, cac
     st.ui.set_hostkey_error("".into());
 }
 
+/// 按稳定 ID + 端点复核预检结论是否仍然有效。
+///
+/// 返回 `Some(index)` 表示可以继续（仅限本次同步使用该下标）；`None` 表示
+/// 结论已作废：Profile 删除则直接取消；端点/类型变化则按当前 Profile 重新
+/// 发起预检。调用方在 `None` 时**不得**再写 known_hosts 或启动连接。
+fn hostkey_revalidate(
+    st: &mut AppState,
+    target: &known_hosts::HostKeyTarget,
+    allow_askpass: bool,
+) -> Option<usize> {
+    let state = {
+        let store = st.profiles.borrow();
+        target.state(&store.profiles)
+    };
+    match state {
+        known_hosts::HostKeyTargetState::Valid(index) => Some(index),
+        known_hosts::HostKeyTargetState::Missing => {
+            hostkey_abort(
+                st,
+                &format!(
+                    "Profile id={} 已被删除，丢弃主机密钥预检结论",
+                    target.profile_id
+                ),
+            );
+            None
+        }
+        known_hosts::HostKeyTargetState::Changed(index) => {
+            let profile = {
+                let store = st.profiles.borrow();
+                store.profiles.get(index).cloned()
+            };
+            let current = profile
+                .as_ref()
+                .map(|p| format!("{}:{}", p.host.trim(), p.port.max(1)))
+                .unwrap_or_else(|| "-".into());
+            eprintln!(
+                "[known_hosts] Profile id={} 端点已改变（预检 {}，当前 {current}），重新预检",
+                target.profile_id,
+                target.endpoint.host_port()
+            );
+            hostkey_abort(st, "");
+            match profile {
+                Some(p) if p.kind == "ssh" => start_hostkey_check(st, p, allow_askpass),
+                _ => eprintln!(
+                    "[known_hosts] Profile id={} 已不是 SSH，取消连接",
+                    target.profile_id
+                ),
+            }
+            None
+        }
+    }
+}
+
+/// 丢弃预检/确认上下文并关闭对话框；`reason` 非空时记录日志。
+fn hostkey_abort(st: &mut AppState, reason: &str) {
+    if let Some(job) = st.hostkey_job.take() {
+        job.cancel();
+    }
+    st.hostkey_pending = None;
+    st.hostkey_prompt = None;
+    st.ui.set_hostkey_open(false);
+    st.ui.set_hostkey_error("".into());
+    if !reason.is_empty() {
+        eprintln!("[known_hosts] {reason}");
+    }
+}
+
 /// 预检结果轮询：Known 直接开 Tab；其余弹 known_hosts 对话框。
 fn poll_hostkey_check(st: &mut AppState) {
     let Some(job) = st.hostkey_job.as_ref() else {
@@ -6413,31 +6490,35 @@ fn poll_hostkey_check(st: &mut AppState) {
     match job.try_recv() {
         Ok(verdict) => {
             st.hostkey_job = None;
-            let Some((index, cache_key)) = st.hostkey_pending.take() else {
+            let Some(pending) = st.hostkey_pending.take() else {
                 st.ui.set_hostkey_open(false);
                 return;
             };
             eprintln!("[known_hosts] 预检结果: {}", verdict.summary());
             if verdict == known_hosts::Verdict::Known {
-                st.hostkey_verified.insert(cache_key);
+                // 预检期间 Profile 可能被删/改：先按 ID + 端点复核再启动。
+                let Some(index) = hostkey_revalidate(st, &pending.target, pending.allow_askpass)
+                else {
+                    return;
+                };
+                st.hostkey_verified.insert(pending.target.cache_key);
                 st.ui.set_hostkey_open(false);
                 st.ui.set_hostkey_error("".into());
-                open_profile_tab_now(st, index, true);
+                open_profile_tab_now(st, index, pending.allow_askpass);
             } else {
-                show_hostkey_verdict(st, index, cache_key, verdict);
+                show_hostkey_verdict(st, pending, verdict);
             }
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             st.hostkey_job = None;
-            let Some((index, cache_key)) = st.hostkey_pending.take() else {
+            let Some(pending) = st.hostkey_pending.take() else {
                 st.ui.set_hostkey_open(false);
                 return;
             };
             show_hostkey_verdict(
                 st,
-                index,
-                cache_key,
+                pending,
                 known_hosts::Verdict::Unverifiable {
                     reason: "主机密钥预检线程意外结束".into(),
                     local: false,
@@ -6447,53 +6528,60 @@ fn poll_hostkey_check(st: &mut AppState) {
     }
 }
 
-fn show_hostkey_verdict(
-    st: &mut AppState,
-    index: usize,
-    cache_key: String,
-    verdict: known_hosts::Verdict,
-) {
-    let profile = st.profiles.borrow().profiles.get(index).cloned();
-    let host = profile
-        .as_ref()
-        .map(|p| format!("{}:{}", p.host.trim(), p.port))
-        .unwrap_or_else(|| "SSH".into());
+fn show_hostkey_verdict(st: &mut AppState, pending: HostKeyPending, verdict: known_hosts::Verdict) {
+    // 结论属于预检开始时的端点；Profile 被删/改就作废，不能把旧结论套到新端点。
+    if hostkey_revalidate(st, &pending.target, pending.allow_askpass).is_none() {
+        return;
+    }
+    let host = pending.target.endpoint.host_port();
     let (mode, title) = match &verdict {
         known_hosts::Verdict::Known => ("known", "Host key already known"),
         known_hosts::Verdict::Unknown { .. } => ("unknown", "First connection: confirm host key"),
         known_hosts::Verdict::Changed { .. } => ("changed", "WARNING: host key has changed"),
         known_hosts::Verdict::Unverifiable { .. } => ("unverifiable", "Host key not pre-checked"),
     };
-    eprintln!("[known_hosts] host={host} verdict={mode} profile={index}");
+    eprintln!(
+        "[known_hosts] host={host} verdict={mode} profile_id={}",
+        pending.target.profile_id
+    );
     st.ui.set_hostkey_open(true);
     st.ui.set_hostkey_mode(mode.into());
     st.ui.set_hostkey_title(title.into());
     let detail = format!("{host}\n\n{}", verdict.detail());
     st.ui.set_hostkey_detail(detail.as_str().into());
     st.ui.set_hostkey_error("".into());
-    st.hostkey_prompt = Some((index, cache_key, verdict));
+    st.hostkey_prompt = Some((pending.target, verdict));
 }
 
 /// 用户点「信任/更新」：写 known_hosts 后按正常路径连接（可用 Vault）。
 fn hostkey_trust(st: &mut AppState) {
-    let Some((index, cache_key, verdict)) = st.hostkey_prompt.take() else {
+    let Some((target, verdict)) = st.hostkey_prompt.take() else {
         return;
     };
-    let Some(profile) = st.profiles.borrow().profiles.get(index).cloned() else {
-        st.ui.set_hostkey_open(false);
+    // 写盘/启动前复核：Profile id 必须仍存在，且端点与预检时完全一致。
+    let Some(index) = hostkey_revalidate(st, &target, true) else {
         return;
     };
     let keys = match &verdict {
         known_hosts::Verdict::Unknown { current } => current.clone(),
         known_hosts::Verdict::Changed { new, .. } => new.clone(),
         _ => {
-            st.hostkey_prompt = Some((index, cache_key, verdict));
+            st.hostkey_prompt = Some((target, verdict));
             return;
         }
     };
+    let profile = {
+        let store = st.profiles.borrow();
+        store.profiles.get(index).cloned()
+    };
+    let Some(profile) = profile else {
+        // 同步路径上不应发生；保守放弃，绝不写 known_hosts。
+        hostkey_abort(st, "Profile 已不存在，取消写入 known_hosts");
+        return;
+    };
     match known_hosts::trust_keys(&profile, &keys) {
         Ok(()) => {
-            st.hostkey_verified.insert(cache_key);
+            st.hostkey_verified.insert(target.cache_key);
             st.ui.set_hostkey_open(false);
             st.ui.set_hostkey_error("".into());
             open_profile_tab_now(st, index, true);
@@ -6502,14 +6590,18 @@ fn hostkey_trust(st: &mut AppState) {
             eprintln!("[known_hosts] 写入失败: {e}");
             st.ui
                 .set_hostkey_error(format!("写入 known_hosts 失败: {e}").as_str().into());
-            st.hostkey_prompt = Some((index, cache_key, verdict));
+            st.hostkey_prompt = Some((target, verdict));
         }
     }
 }
 
 /// 用户选择「只在终端确认」/预检失败继续：本次不启用 askpass，交给 ssh 询问。
 fn hostkey_once(st: &mut AppState) {
-    let Some((index, _, _)) = st.hostkey_prompt.take() else {
+    let Some((target, _verdict)) = st.hostkey_prompt.take() else {
+        return;
+    };
+    // 启动前复核：Profile 被删/端点被改时重新预检，不带着旧结论连接。
+    let Some(index) = hostkey_revalidate(st, &target, false) else {
         return;
     };
     st.ui.set_hostkey_open(false);
@@ -6518,14 +6610,7 @@ fn hostkey_once(st: &mut AppState) {
 }
 
 fn hostkey_cancel(st: &mut AppState) {
-    if let Some(job) = st.hostkey_job.take() {
-        job.cancel();
-    }
-    st.hostkey_pending = None;
-    st.hostkey_prompt = None;
-    st.ui.set_hostkey_open(false);
-    st.ui.set_hostkey_error("".into());
-    eprintln!("[known_hosts] 用户取消连接");
+    hostkey_abort(st, "用户取消连接");
 }
 
 /// 刷新 Settings → Advanced 的 known_hosts 管理列表。

@@ -273,6 +273,106 @@ pub fn host_spec(host: &str, port: u16) -> String {
     }
 }
 
+/// 一次预检实际检查的连接端点。
+///
+/// 只记录 `Profile` 字段中会改变 ssh 连接目标 / known_hosts 查找键的部分：
+/// `host`、`port`、`ProxyJump`、`ProxyCommand` 和 `extra_args`（可覆盖
+/// `-p` / `-J` / `HostKeyAlias` 等）。`ssh_config` 被外部修改不在进程内身份
+/// 范围内，仍由 ssh 按当前配置处理。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeyEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub proxy_jump: String,
+    pub proxy_command: String,
+    pub extra_args: Vec<String>,
+}
+
+impl HostKeyEndpoint {
+    /// 从 Profile 快照出端点；归一化规则与 `Profile::ssh_command` 保持一致。
+    pub fn from_profile(p: &Profile) -> Self {
+        Self {
+            host: p.host.trim().to_string(),
+            // `ssh_command` 用 `port.max(1)`；0 和 1 实际是同一个端点。
+            port: p.port.max(1),
+            proxy_jump: p.proxy_jump.trim().to_string(),
+            proxy_command: p.proxy_command.trim().to_string(),
+            extra_args: p
+                .extra_args
+                .iter()
+                .filter(|arg| !arg.trim().is_empty())
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// UI / 日志展示用 `host:port`（不含用户名；不把参数当主机名）。
+    pub fn host_port(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// 异步主机密钥预检锁定的身份：稳定 Profile ID + 被检查的端点 + 缓存键。
+///
+/// 预检最长 10s，期间 Profile 列表可能被增删/编辑（列表下标会变，ID 不会
+/// 复用）。因此 UI 侧只持有本结构，在展示确认、写 known_hosts、启动连接前
+/// 用 [`HostKeyTarget::state`] 按 ID 重新定位并核对端点，绝不复用旧下标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeyTarget {
+    /// Profile 的稳定 ID（删除后不复用）。
+    pub profile_id: u64,
+    /// 预检时实际检查的端点。
+    pub endpoint: HostKeyEndpoint,
+    /// 进程内“已确认”缓存键；端点任一字段变化都会得到不同的键。
+    pub cache_key: String,
+}
+
+impl HostKeyTarget {
+    /// 在任何异步操作开始前冻结 Profile 身份与端点。
+    pub fn from_profile(p: &Profile) -> Self {
+        let endpoint = HostKeyEndpoint::from_profile(p);
+        let cache_key = format!(
+            "{}|{}|{}|{}|{}|{}",
+            p.id,
+            endpoint.host,
+            endpoint.port,
+            endpoint.proxy_jump,
+            endpoint.proxy_command,
+            endpoint.extra_args.join(" ")
+        );
+        Self {
+            profile_id: p.id,
+            endpoint,
+            cache_key,
+        }
+    }
+
+    /// 按稳定 ID 在当前 Profile 列表里重新定位目标，并核对端点/类型。
+    pub fn state(&self, profiles: &[Profile]) -> HostKeyTargetState {
+        let Some(index) = profiles.iter().position(|p| p.id == self.profile_id) else {
+            return HostKeyTargetState::Missing;
+        };
+        if profiles[index].kind == "ssh"
+            && HostKeyEndpoint::from_profile(&profiles[index]) == self.endpoint
+        {
+            HostKeyTargetState::Valid(index)
+        } else {
+            HostKeyTargetState::Changed(index)
+        }
+    }
+}
+
+/// [`HostKeyTarget::state`] 的结论。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKeyTargetState {
+    /// Profile 仍存在、仍是 SSH、端点未变；`.0` 是当前列表下标（仅限本次同步使用）。
+    Valid(usize),
+    /// Profile 仍存在但端点/类型已变，旧预检结论必须作废。
+    Changed(usize),
+    /// Profile 已被删除，旧预检结论必须作废。
+    Missing,
+}
+
 fn split_ssh_paths(value: &str) -> Vec<PathBuf> {
     value
         .split_whitespace()
@@ -1090,6 +1190,121 @@ proxyjump jump@bastion:2200
             paths,
             vec![PathBuf::from("/tmp/kh2"), expand_home("~/.ssh/known_hosts")]
         );
+    }
+
+    fn ssh_profile(id: u64, host: &str) -> Profile {
+        Profile {
+            id,
+            kind: "ssh".into(),
+            host: host.into(),
+            port: 22,
+            user: "u".into(),
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn hostkey_target_follows_stable_id_not_list_index() {
+        let a = ssh_profile(1, "a.example");
+        let b = ssh_profile(2, "b.example");
+        let target_b = HostKeyTarget::from_profile(&b);
+        // 预检开始时 b 在下标 1。
+        assert_eq!(
+            target_b.state(&[a.clone(), b.clone()]),
+            HostKeyTargetState::Valid(1)
+        );
+        // 删除前面的 a 后 b 落到下标 0，按 ID 仍然命中同一端点。
+        assert_eq!(
+            target_b.state(std::slice::from_ref(&b)),
+            HostKeyTargetState::Valid(0)
+        );
+
+        // 回归（P1 #4）：旧实现把下标 0 当成预检目标。a 被删除后，原下标 0
+        // 指向 b；按 ID 必须判定 a 的目标已不存在，绝不能拿 b 去信任/启动。
+        let target_a = HostKeyTarget::from_profile(&a);
+        assert_eq!(
+            target_a.state(std::slice::from_ref(&b)),
+            HostKeyTargetState::Missing
+        );
+        // 同一位置换成新 Profile（ID 不同）也不是原目标。
+        let a2 = ssh_profile(3, "a.example");
+        assert_eq!(
+            target_a.state(std::slice::from_ref(&a2)),
+            HostKeyTargetState::Missing
+        );
+    }
+
+    #[test]
+    fn hostkey_target_rejects_endpoint_changes() {
+        let b = ssh_profile(2, "b.example");
+        let target = HostKeyTarget::from_profile(&b);
+
+        let mut edited = b.clone();
+        edited.host = "evil.example".into();
+        assert_eq!(
+            target.state(&[edited.clone()]),
+            HostKeyTargetState::Changed(0)
+        );
+        assert_ne!(
+            HostKeyTarget::from_profile(&edited).cache_key,
+            target.cache_key,
+            "主机变化必须让进程内已确认缓存失效"
+        );
+
+        let mut by_port = b.clone();
+        by_port.port = 2222;
+        assert_eq!(target.state(&[by_port]), HostKeyTargetState::Changed(0));
+
+        let mut by_jump = b.clone();
+        by_jump.proxy_jump = "jump@bastion:2200".into();
+        assert_eq!(target.state(&[by_jump]), HostKeyTargetState::Changed(0));
+
+        let mut by_command = b.clone();
+        by_command.proxy_command = "nc %h %p".into();
+        assert_eq!(target.state(&[by_command]), HostKeyTargetState::Changed(0));
+
+        // extra_args 可覆盖 -p / -J / HostKeyAlias，必须参与身份比较。
+        for args in [
+            vec!["-p".into(), "2200".into()],
+            vec!["-o".into(), "HostKeyAlias=other.example".into()],
+        ] {
+            let mut with_args = b.clone();
+            with_args.extra_args = args;
+            assert_eq!(target.state(&[with_args]), HostKeyTargetState::Changed(0));
+        }
+
+        // 只改非端点字段（名字/认证方式）不应让预检结论作废。
+        let mut renamed = b.clone();
+        renamed.name = "renamed".into();
+        renamed.auth = "password".into();
+        assert_eq!(target.state(&[renamed]), HostKeyTargetState::Valid(0));
+    }
+
+    #[test]
+    fn hostkey_target_rejects_kind_change_and_normalizes_endpoint() {
+        let mut b = ssh_profile(2, "b.example");
+        b.port = 0;
+        let target = HostKeyTarget::from_profile(&b);
+
+        // 0 与 1 传给 ssh 的都是 -p 1，是同一个端点。
+        let mut port_one = b.clone();
+        port_one.port = 1;
+        assert_eq!(
+            target.endpoint,
+            HostKeyEndpoint::from_profile(&port_one),
+            "0 和 1 是同一个实际端口"
+        );
+        // 首尾空白不改变 ssh 实际目标，也不应触发重新预检。
+        let mut padded = b.clone();
+        padded.host = "  b.example  ".into();
+        padded.proxy_jump = "  ".into();
+        assert_eq!(target.state(&[padded]), HostKeyTargetState::Valid(0));
+
+        // 改成非 SSH Profile：端口/主机字段即使相同也不能继续信任。
+        let mut local = b.clone();
+        local.kind = "local".into();
+        assert_eq!(target.state(&[local]), HostKeyTargetState::Changed(0));
+        assert_eq!(target.endpoint.host_port(), "b.example:1");
     }
 
     // ---- 依赖系统 ssh/ssh-keygen 的集成测试（缺失时跳过） ----
