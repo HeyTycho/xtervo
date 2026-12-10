@@ -7678,6 +7678,12 @@ fn open_serial_panel(st: &mut AppState, pane: PaneId) {
         eprintln!("[serial-ui] pane={pane} 不是 native 串口，无法打开控制面板");
         return;
     };
+    // 面板切到另一个串口 pane 时，先停掉旧 pane 的控制线轮询。
+    if st.serial_panel_pane.is_some_and(|old| old != pane) {
+        deactivate_serial_control(st);
+    }
+    // 唤醒控制线程并开始 50ms 采样，打开后第一帧 CTS/DSR/DCD 就是新的。
+    control.set_active(true);
     apply_serial_status(st, &control.status());
     st.serial_panel_pane = Some(pane);
     st.ui.set_serial_panel_open(true);
@@ -7692,9 +7698,19 @@ fn open_serial_panel(st: &mut AppState, pane: PaneId) {
     eprintln!("[serial-ui] panel open pane={pane}");
 }
 
+/// 停掉当前串口面板对应控制线程的控制线轮询（面板关闭/切换 pane）。
+fn deactivate_serial_control(st: &AppState) {
+    if let Some(pane) = st.serial_panel_pane {
+        if let Some(control) = serial_control(st, pane) {
+            control.set_active(false);
+        }
+    }
+}
+
 fn poll_serial_panel(st: &mut AppState) {
     if !st.ui.get_serial_panel_open() {
         st.serial_panel_timer.stop();
+        deactivate_serial_control(st);
         st.serial_panel_pane = None;
         return;
     }
@@ -7709,11 +7725,16 @@ fn poll_serial_panel(st: &mut AppState) {
         st.ui.set_serial_panel_open(false);
         return;
     };
+    // pane 重连会重建控制线程；面板仍开着就补激活，否则 CTS/DSR/DCD 会冻结。
+    if !control.is_active() {
+        control.set_active(true);
+    }
     apply_serial_status(st, &control.status());
 }
 
 fn close_serial_panel(st: &mut AppState) {
     st.serial_panel_timer.stop();
+    deactivate_serial_control(st);
     st.serial_panel_pane = None;
     st.ui.set_serial_panel_open(false);
 }

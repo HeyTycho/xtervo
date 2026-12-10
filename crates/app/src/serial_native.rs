@@ -16,6 +16,15 @@ use crate::profile::Profile;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// 控制面板打开时的控制线采样周期（CTS/DSR/DCD 需要实时感）。
+const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 面板关闭后控制线程的阻塞等待上限：只等命令/退出，不轮询控制线。
+///
+/// 超时本身不做事；用 500ms 而不是无限阻塞，是为了让线程定期回到循环顶部
+/// 检查 active（以及未来新增的退出条件），避免依赖每个状态变化都发命令唤醒。
+const CONTROL_IDLE_WAIT: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputMode {
     Text,
@@ -317,11 +326,14 @@ pub struct SerialStatus {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SerialCmd {
     Dtr(bool),
     Rts(bool),
     Break,
+    /// `set_active(true)` 的唤醒包：控制线程可能正阻塞在 `recv_timeout` 上，
+    /// 只有立刻回到活跃轮询，面板打开后的第一帧 CTS/DSR/DCD 才是即时的。
+    Refresh,
 }
 
 /// UI → 串口控制线程的句柄；可在连接期间切 DTR/RTS、发 Break、读状态。
@@ -329,6 +341,9 @@ enum SerialCmd {
 pub struct SerialControlHandle {
     tx: mpsc::Sender<SerialCmd>,
     status: Arc<Mutex<SerialStatus>>,
+    /// 只有面板打开（用户在看 CTS/DSR/DCD）时才需要每 50ms 采样控制线。
+    /// 关闭后控制线程只处理命令，两个串口同时打开也不会空转 USB/TTY I/O。
+    active: Arc<AtomicBool>,
 }
 
 impl SerialControlHandle {
@@ -344,17 +359,69 @@ impl SerialControlHandle {
     pub fn status(&self) -> SerialStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
+    /// 打开/关闭控制线轮询（串口控制面板可见性）。
+    ///
+    /// 置 `true` 时同时投递 [`SerialCmd::Refresh`] 唤醒可能阻塞的线程，保证
+    /// 首个采样立即发生；置 `false` 后线程回到阻塞等待，只处理命令。
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Release);
+        if active {
+            let _ = self.tx.send(SerialCmd::Refresh);
+        }
+    }
+    /// 是否正在 50ms 采样控制线（面板是否绑定到本句柄）。
+    ///
+    /// pane 重连会换新控制线程，面板侧据此补一次激活。
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
 }
 
 /// 串口读/写失败 = 设备拔出或链路断开：把错误写到面板状态里。
 ///
-/// 只保留第一个错误（后续重试错误不覆盖根因）；控制线程每 50ms 刷新状态时
-/// 会先读取已有 `error` 再写回，避免把 reader/writer 标记的断开信息抹掉。
+/// 只保留第一个错误（后续重试错误不覆盖根因）；控制线程发布状态时会先读取
+/// 已有 `error` 再写回，避免把 reader/writer 标记的断开信息抹掉。
 fn note_disconnected(status: &Mutex<SerialStatus>, action: &str, error: &io::Error) {
     if let Ok(mut current) = status.lock() {
         if current.error.is_none() {
             current.error = Some(format!("设备断开（{action}）: {error}"));
         }
+    }
+}
+
+/// 应用一条 UI 命令（只改本地状态/端口，不采样控制线）。
+fn apply_control_cmd(port: &mut TTYPort, current: &mut SerialStatus, cmd: SerialCmd) {
+    match cmd {
+        SerialCmd::Dtr(on) => current.dtr = on,
+        SerialCmd::Rts(on) => current.rts = on,
+        SerialCmd::Break => {
+            if let Err(error) = port.send_break(serialport::BreakDuration::Short) {
+                current.error = Some(format!("send break: {error}"));
+            }
+        }
+        SerialCmd::Refresh => {}
+    }
+}
+
+/// 把 DTR/RTS 写到端口（命令生效后也要立即落盘，不能等轮询）。
+fn write_control_lines(port: &mut TTYPort, current: &SerialStatus) {
+    let _ = port.write_data_terminal_ready(current.dtr);
+    let _ = port.write_request_to_send(current.rts);
+}
+
+/// 活跃态的 modem-line 采样：先写输出线，再读 CTS/DSR/DCD。
+fn poll_control_lines(port: &mut TTYPort, current: &mut SerialStatus) {
+    write_control_lines(port, current);
+    current.cts = port.read_clear_to_send().unwrap_or(false);
+    current.dsr = port.read_data_set_ready().unwrap_or(false);
+    current.dcd = port.read_carrier_detect().unwrap_or(false);
+}
+
+/// 发布状态；保留 reader/writer 已标记的断开错误（它们先于控制线程发现根因）。
+fn publish_control_status(shared: &Mutex<SerialStatus>, current: &mut SerialStatus) {
+    if let Ok(mut slot) = shared.lock() {
+        current.error = slot.error.clone().or(current.error.take());
+        *slot = current.clone();
     }
 }
 
@@ -366,6 +433,8 @@ fn start_control(
 ) -> SerialControlHandle {
     let (tx, rx) = mpsc::channel();
     let shared = status.clone();
+    let active = Arc::new(AtomicBool::new(false));
+    let thread_active = active.clone();
     let _ = std::thread::Builder::new()
         .name("serial-control".into())
         .spawn(move || {
@@ -374,43 +443,43 @@ fn start_control(
                 rts,
                 ..Default::default()
             };
-            let _ = port.write_data_terminal_ready(current.dtr);
-            let _ = port.write_request_to_send(current.rts);
+            write_control_lines(&mut port, &current);
             loop {
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok(SerialCmd::Dtr(on)) => current.dtr = on,
-                        Ok(SerialCmd::Rts(on)) => current.rts = on,
-                        Ok(SerialCmd::Break) => {
-                            if let Err(error) = port.send_break(serialport::BreakDuration::Short) {
-                                current.error = Some(format!("send break: {error}"));
+                if thread_active.load(Ordering::Acquire) {
+                    // 面板打开：保持原有 50ms 轮询，CTS/DSR/DCD 实时刷新。
+                    let mut disconnected = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(cmd) => apply_control_cmd(&mut port, &mut current, cmd),
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
                             }
                         }
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
+                    }
+                    if disconnected {
+                        break;
+                    }
+                    poll_control_lines(&mut port, &mut current);
+                    publish_control_status(&shared, &mut current);
+                    std::thread::sleep(CONTROL_POLL_INTERVAL);
+                } else {
+                    // 面板关闭：阻塞等命令（DTR/RTS/Break 仍要生效），
+                    // 不再采样控制线；有命令时只更新状态，不发无谓的 USB/TTY I/O。
+                    match rx.recv_timeout(CONTROL_IDLE_WAIT) {
+                        Ok(cmd) => {
+                            apply_control_cmd(&mut port, &mut current, cmd);
+                            write_control_lines(&mut port, &current);
+                            publish_control_status(&shared, &mut current);
                         }
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                if disconnected {
-                    break;
-                }
-                let _ = port.write_data_terminal_ready(current.dtr);
-                let _ = port.write_request_to_send(current.rts);
-                current.cts = port.read_clear_to_send().unwrap_or(false);
-                current.dsr = port.read_data_set_ready().unwrap_or(false);
-                current.dcd = port.read_carrier_detect().unwrap_or(false);
-                if let Ok(mut slot) = shared.lock() {
-                    // reader/writer 可能已经先一步标记断开；保留它。
-                    current.error = slot.error.clone().or(current.error.take());
-                    *slot = current.clone();
-                }
-                std::thread::sleep(Duration::from_millis(50));
             }
         });
-    SerialControlHandle { tx, status }
+    SerialControlHandle { tx, status, active }
 }
 
 pub struct SerialTransport {
@@ -729,6 +798,35 @@ impl TransportControl for SerialControl {
 mod tests {
     use super::*;
     use crate::profile::Profile;
+
+    #[test]
+    fn control_handle_set_active_wakes_idle_thread_with_refresh() {
+        let (tx, rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(SerialStatus::default()));
+        let active = Arc::new(AtomicBool::new(false));
+        let handle = SerialControlHandle {
+            tx,
+            status,
+            active: active.clone(),
+        };
+
+        // 面板关闭时线程只在 recv_timeout 上等命令，不采样控制线。
+        assert!(!handle.is_active());
+
+        // 打开面板：置活跃位并投递 Refresh，阻塞中的线程立刻醒来做首采样。
+        handle.set_active(true);
+        assert!(handle.is_active());
+        assert_eq!(rx.try_recv(), Ok(SerialCmd::Refresh));
+
+        // 关闭面板：只清标志，不再投递命令；线程下一轮回到阻塞等待。
+        handle.set_active(false);
+        assert!(!handle.is_active());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        // 关闭后再打开仍会唤醒（Refresh 不依赖上一次状态）。
+        handle.set_active(true);
+        assert_eq!(rx.try_recv(), Ok(SerialCmd::Refresh));
+    }
 
     #[test]
     fn newline_and_hexdump_helpers() {
