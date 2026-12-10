@@ -1817,6 +1817,53 @@ fn scheme_from_color_scheme(output: &str) -> Option<bool> {
     }
 }
 
+/// 解析 `gdbus call ... org.freedesktop.portal.Settings.Read org.freedesktop.appearance
+/// color-scheme` 的输出：形如 `(<<uint32 1>>,)`。0=无偏好，1=深色，2=浅色。
+fn portal_value_from_output(output: &str) -> Option<u32> {
+    let idx = output.find("uint32 ")? + "uint32 ".len();
+    let digits: String = output[idx..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn scheme_from_portal_value(value: u32) -> Option<bool> {
+    match value {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// 读取 xdg-desktop-portal 的 `org.freedesktop.appearance color-scheme`。
+/// 这是跨桌面的标准入口；GNOME/KDE/sway 的 portal 都实现它。
+fn portal_read_raw() -> Option<u32> {
+    let output = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    portal_value_from_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn portal_color_scheme() -> Option<bool> {
+    portal_read_raw().and_then(scheme_from_portal_value)
+}
+
 fn scheme_from_gtk_theme(output: &str) -> Option<bool> {
     let value = output.trim().to_ascii_lowercase();
     if value.contains("dark") {
@@ -1849,6 +1896,9 @@ fn gsettings_get(key: &str) -> Option<String> {
 
 /// 检测系统当前是否深色。gsettings 不可用（非 GNOME/无 dconf）时逐级回退。
 fn detect_system_dark() -> bool {
+    if let Some(dark) = portal_color_scheme() {
+        return dark;
+    }
     let color_scheme = gsettings_get("color-scheme").unwrap_or_default();
     let gtk_theme = if scheme_from_color_scheme(&color_scheme).is_some() {
         String::new()
@@ -4717,6 +4767,92 @@ fn sync_language_ui(st: &mut AppState) {
     sync_mcp_ui(st);
 }
 
+/// 主题目录快照：路径 + mtime(ns) + 长度；任何文件增删改都会改变签名。
+fn theme_dir_signature_in(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u128, u64)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            out.push((path, mtime, meta.len()));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn theme_dir_signature() -> Vec<(std::path::PathBuf, u128, u64)> {
+    theme_dir_signature_in(&ThemeRegistry::default_dir())
+}
+
+/// 重新扫描主题目录（含插件贡献），刷新设置页主题网格并重推当前主题。
+/// 同一 id 的色值也可能变了，所以无条件 push_theme。
+fn rebuild_theme_registry(st: &mut AppState) {
+    let mut reg = ThemeRegistry::load(&ThemeRegistry::default_dir());
+    for (plugin_name, path) in st.plugins.borrow().theme_contributions() {
+        match themes::load_plugin_theme(&path, &plugin_name) {
+            Ok(theme) => reg.add_custom(theme),
+            Err(e) => eprintln!(
+                "[theme] 插件 {} 的主题 {} 加载失败: {e}",
+                plugin_name,
+                path.display()
+            ),
+        }
+    }
+    for err in &reg.errors {
+        eprintln!("[theme] {err}");
+    }
+    st.registry.replace(reg);
+    st.ui
+        .set_theme_choices(theme_choices(&st.registry.borrow()));
+    let theme = resolve_theme(
+        &st.registry.borrow(),
+        &st.cfg.borrow().theme,
+        st.cfg.borrow().auto_dark.as_deref(),
+        st.cfg.borrow().auto_light.as_deref(),
+    );
+    push_theme(st, &theme);
+    eprintln!("[theme] 主题目录变化，已热重载");
+}
+
+static THEME_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// 轮询用户主题目录；写文件后约 2s 内自动生效，不需要重启。
+fn watch_theme_dir() {
+    if THEME_WATCH_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut last = theme_dir_signature();
+    loop {
+        if SCHEME_WATCH_STOPPED.load(Ordering::Acquire) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let current = theme_dir_signature();
+        if current == last {
+            continue;
+        }
+        // 写入可能分几次完成：稍等再取一次快照，避免半截文件触发重载。
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        last = theme_dir_signature();
+        let notified = slint::invoke_from_event_loop(|| {
+            runtime::with_all_windows(|_id, st| rebuild_theme_registry(st));
+        });
+        if notified.is_err() {
+            return;
+        }
+    }
+}
+
 /// 启动一次 `gsettings monitor` 监听；启动失败（非 GNOME、无 gsettings）就静默放弃。
 fn ensure_auto_watcher(st: &mut AppState) {
     if st.auto_watch_started {
@@ -4728,6 +4864,18 @@ fn ensure_auto_watcher(st: &mut AppState) {
         .spawn(watch_system_scheme);
     if spawned.is_err() {
         eprintln!("[theme] 系统配色监听线程启动失败，Auto 仅在启动/切换时检测一次");
+    }
+    if let Err(e) = std::thread::Builder::new()
+        .name("portal-watch".into())
+        .spawn(watch_portal_scheme)
+    {
+        eprintln!("[theme] portal 配色监听线程启动失败: {e}");
+    }
+    if let Err(e) = std::thread::Builder::new()
+        .name("theme-dir-watch".into())
+        .spawn(watch_theme_dir)
+    {
+        eprintln!("[theme] 主题目录监听线程启动失败: {e}");
     }
 }
 
@@ -4782,28 +4930,55 @@ fn watch_system_scheme() {
     }
     let mut lines = BufReader::new(stdout).lines();
     while let Some(Ok(_line)) = lines.next() {
-        let notified = slint::invoke_from_event_loop(|| {
-            runtime::with_all_windows(|_id, st| {
-                // 用户已切到具体主题：停止跟随。
-                if !is_auto_theme(&st.cfg.borrow().theme) {
-                    return;
-                }
-                let theme = resolve_theme(
-                    &st.registry.borrow(),
-                    AUTO_THEME,
-                    st.cfg.borrow().auto_dark.as_deref(),
-                    st.cfg.borrow().auto_light.as_deref(),
-                );
-                if st.resolved_theme.id != theme.id {
-                    push_theme(st, &theme);
-                }
-            });
-        });
-        if notified.is_err() {
+        if !reapply_auto_theme() {
             break;
         }
     }
     stop_auto_watcher();
+}
+
+/// 系统深浅变化后回到 UI 线程重新解析 auto 主题；返回 false 表示事件循环已退出。
+fn reapply_auto_theme() -> bool {
+    slint::invoke_from_event_loop(|| {
+        runtime::with_all_windows(|_id, st| {
+            // 用户已切到具体主题：停止跟随。
+            if !is_auto_theme(&st.cfg.borrow().theme) {
+                return;
+            }
+            let theme = resolve_theme(
+                &st.registry.borrow(),
+                AUTO_THEME,
+                st.cfg.borrow().auto_dark.as_deref(),
+                st.cfg.borrow().auto_light.as_deref(),
+            );
+            if st.resolved_theme.id != theme.id {
+                push_theme(st, &theme);
+            }
+        });
+    })
+    .is_ok()
+}
+
+/// 非 GNOME 桌面：轮询 xdg-desktop-portal 的 color-scheme（没有 portal 时直接退出）。
+/// gsettings monitor 仍保留，GNOME 下能即时响应；portal 轮询覆盖 KDE/sway 等。
+fn watch_portal_scheme() {
+    if portal_read_raw().is_none() {
+        return;
+    }
+    let mut last = portal_color_scheme();
+    loop {
+        if SCHEME_WATCH_STOPPED.load(Ordering::Acquire) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let current = portal_color_scheme();
+        if current != last {
+            last = current;
+            if current.is_some() && !reapply_auto_theme() {
+                return;
+            }
+        }
+    }
 }
 
 fn ensure_resize_conn(st: &mut AppState) {
@@ -23039,6 +23214,43 @@ mod tests {
         assert!(scheme_from_outputs("", "", None));
         assert!(scheme_from_outputs("", "", Some("bogus")));
         assert!(scheme_from_outputs("garbage", "Adwaita", None));
+    }
+
+    #[test]
+    fn portal_color_scheme_parser() {
+        assert_eq!(portal_value_from_output("(<<uint32 1>>,)"), Some(1));
+        assert_eq!(portal_value_from_output("(<uint32 2>,)"), Some(2));
+        assert_eq!(portal_value_from_output("(<<uint32 0>>,)"), Some(0));
+        assert_eq!(portal_value_from_output("garbage"), None);
+        assert_eq!(portal_value_from_output(""), None);
+        assert_eq!(scheme_from_portal_value(1), Some(true));
+        assert_eq!(scheme_from_portal_value(2), Some(false));
+        assert_eq!(scheme_from_portal_value(0), None);
+        assert_eq!(scheme_from_portal_value(9), None);
+    }
+
+    #[test]
+    fn theme_dir_signature_changes_with_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "xtervo-theme-sig-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = theme_dir_signature_in(&dir);
+        assert!(before.is_empty());
+        std::fs::write(dir.join("a.toml"), "x").unwrap();
+        let with_file = theme_dir_signature_in(&dir);
+        assert_eq!(with_file.len(), 1);
+        std::fs::write(dir.join("a.toml"), "xx").unwrap();
+        let resized = theme_dir_signature_in(&dir);
+        assert_ne!(with_file, resized);
+        std::fs::remove_file(dir.join("a.toml")).unwrap();
+        assert!(theme_dir_signature_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

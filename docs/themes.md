@@ -31,7 +31,7 @@ auto_light = "custom:my-light"  # 可选；省略时优先用 auto_dark 的 pair
 
 ## 2. 自定义主题目录
 
-把主题文件放进 `~/.config/xtervo/themes/`（`XTERVO_THEMES_DIR` 可覆盖目录），重启应用生效。
+把主题文件放进 `~/.config/xtervo/themes/`（`XTERVO_THEMES_DIR` 可覆盖目录）；保存后约 2s 内自动热重载，无需重启。
 **一个文件 = 一个主题**；id 由文件名生成：`custom:<slug>`，slug = 小写、空格/符号折成 `-`。
 例如 `Dracula.itermcolors` → `theme = "custom:dracula"`。
 

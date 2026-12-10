@@ -279,8 +279,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3，
   GNOME 46 + fcitx5（pinyin）已实测提交中文；其他合成器/输入法仍需矩阵验证。
   更完整的 Wayland 限制与验证见 `docs/WAYLAND_ADAPTATION.md`。
-- 主题跟随系统依赖 GNOME `gsettings`；非 GNOME 环境会回退 `gtk-theme` / `COLORFGBG` 做一次性检测。
-- 自定义主题仍在启动时扫描，改主题文件后需要重启（热重载尚未实现）。
+- 主题跟随系统优先读 **xdg-desktop-portal** 的 `org.freedesktop.appearance color-scheme`
+  （KDE/sway 等同样生效，5s 轮询）；GNOME 另有 `gsettings monitor` 即时响应。
+  没有 portal 时回退 `gtk-theme` / `COLORFGBG` 做一次性检测。
+- 自定义主题目录变化会在约 2s 内**自动热重载**（含插件贡献的主题），无需重启；
+  正在运行的 pane 也会立即用新色值重绘。
 - 设置页目前不含字体族/行距设置；搜索跳转定位到设置卡片而不是单个控件，键盘焦点遍历（Tab/方向键）
   仍以鼠标点击/搜索为主。旧 modal 回退是同一套控件换呈现，并非保留 2026-11 之前的旧实现。
 - 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史、屏幕内容或运行中进程。

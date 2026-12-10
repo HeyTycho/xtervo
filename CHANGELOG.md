@@ -73,6 +73,12 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- 主题跟随系统新增 **xdg-desktop-portal** `org.freedesktop.appearance color-scheme`
+  作为首选来源（5s 轮询，覆盖 KDE/sway 等非 GNOME 桌面），GNOME 继续用
+  `gsettings monitor` 即时响应；没有 portal 时仍回退 gtk-theme / COLORFGBG。
+- 自定义主题支持**热重载**：主题目录变化约 2s 内重新扫描（含插件主题）、刷新
+  设置页主题网格并重推当前主题，不再需要重启。
+
 - Tab 重命名框抽成 `TabRenameBox` 组件，按被双击 Tab 的绝对矩形定位（横排/竖排
   通用），不再固定在窗口左上角；新增 `scripts/e2e_tab_rename.sh` 做像素级断言
   （框必须落在 Tab 上、Enter 后标题写回）。
