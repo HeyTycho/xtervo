@@ -9984,7 +9984,7 @@ export component MainWindow inherits Window {
 
                         Text {
                             x: 8px;
-                            text: "No matching tabs";
+                            text: Lang.t("No matching tabs", "没有匹配的标签");
                             color: Palette.colors.muted;
                             font-size: 11px;
                             vertical-alignment: center;
@@ -10002,7 +10002,7 @@ export component MainWindow inherits Window {
             y: 8px;
             width: parent.width - 24px;
             height: 30px;
-            text: "Search tabs";
+            text: Lang.t("Search tabs", "搜索标签");
             color: Palette.colors.muted;
             font-size: 13px;
             vertical-alignment: center;
@@ -10437,7 +10437,7 @@ export component MainWindow inherits Window {
                     // 空查询占位符画在下面：Text 不接收鼠标事件，点击仍落到输入框。
                     Text {
                         visible: root.search-query == "";
-                        text: "Search…";
+                        text: Lang.t("Search…", "搜索…");
                         color: Palette.colors.muted;
                         font-size: 13px;
                         height: 100%;

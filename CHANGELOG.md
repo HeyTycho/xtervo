@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 中文模式下搜索界面混入英文：标签搜索占位 “Search tabs”、空态
+  “No matching tabs”、查找栏占位 “Search…” 改为 `Lang.t`（搜索标签 /
+  没有匹配的标签 / 搜索…）。
+
+
+
 ### Changed
 
 - 渲染管线收口：glyph atlas 与 GPU instance buffer 已是持久资源；stage0 纹理本就按
