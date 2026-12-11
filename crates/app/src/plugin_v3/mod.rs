@@ -748,6 +748,31 @@ impl PluginStore {
         &self.dir
     }
 
+    /// 设置页“要求签名”开关热更新：重新发现并按新策略重验；已运行但新策略
+    /// 不再支持的插件立即停止，避免本次会话继续跑未签名/v1 载荷。
+    pub fn set_require_signature(&mut self, required: bool) {
+        if self.require_signature == required {
+            return;
+        }
+        self.require_signature = required;
+        let entries = discover_plugins_with_required(&self.dir, required);
+        let unsupported: Vec<String> = entries
+            .iter()
+            .filter(|entry| !entry.supported)
+            .filter_map(|entry| entry.v3_key().map(str::to_string))
+            .collect();
+        for id in unsupported {
+            self.stop_runtime(&id);
+        }
+        self.entries = entries;
+        self.rebuild_index();
+        self.bump_runtime();
+        eprintln!(
+            "[plugin-v3] require_signature={required}；重新发现 {} 个插件",
+            self.entries.len()
+        );
+    }
+
     pub fn entries(&self) -> &[PluginEntry] {
         &self.entries
     }
@@ -1052,20 +1077,9 @@ impl PluginStore {
                     .as_ref()
                     .map(|meta| meta.source.clone())
                     .unwrap_or_else(|| "manual (not installed by xtervo)".to_string());
-                let signature_label = match (&entry.signature_status, &entry.install_meta) {
-                    (signature::SignatureStatus::Unsigned, Some(meta))
-                        if meta.signature == "verified"
-                            || meta.signature == "verified-payload"
-                            || meta.signature == "verified-manifest-only" =>
-                    {
-                        "unsigned now · install metadata claimed verified (reinstall)".to_string()
-                    }
-                    (signature::SignatureStatus::Unsigned, Some(meta)) => meta.signature_label(),
-                    (signature::SignatureStatus::Unsigned, None) => {
-                        "unsigned · installed manually".to_string()
-                    },
-                    (status, _) => status.label(),
-                };
+                // 签名栏只信实时校验结果；本地 install metadata 不能把 unsigned
+                // 变成 verified（旧元数据只用于 source/来源展示）。
+                let signature_label = entry.signature_status.label();
                 PluginRow {
                     key: entry.key.clone(),
                     name: entry.name.clone(),
@@ -1340,13 +1354,24 @@ impl PluginStore {
     }
 
     fn start_plugin_at(&mut self, position: usize) -> Result<(), String> {
+        let dir = self
+            .entries
+            .get(position)
+            .map(|entry| entry.dir.clone())
+            .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
+        // 启停前重新读盘/验签：发现后入口或载荷可能已被替换。
+        let fresh = parse_package_dir(&dir, self.require_signature);
+        if !fresh.supported {
+            let reason = fresh.reason.clone();
+            self.entries[position] = fresh;
+            self.rebuild_index();
+            return Err(reason);
+        }
+        self.entries[position] = fresh;
         let entry = self
             .entries
             .get(position)
             .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
-        if !entry.supported {
-            return Err(format!("{} 不受支持: {}", entry.name, entry.reason));
-        }
         let manifest = entry
             .manifest
             .as_ref()

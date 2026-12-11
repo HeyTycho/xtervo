@@ -774,6 +774,29 @@ fn payload_signature_rejects_files_added_after_signing() {
 }
 
 #[test]
+fn toggling_require_signature_redisovers_and_stops_support() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.toggle", "1.0.0", None);
+    let plugins = temp.path().join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::rename(&source, plugins.join("dev.test.toggle")).unwrap();
+    let state = temp.path().join("state.toml");
+    let mut store = super::PluginStore::load_with_options(
+        &plugins,
+        &state,
+        super::SupervisorOptions::default(),
+    );
+    assert!(store.entries()[0].supported);
+    store.set_require_signature(true);
+    assert!(
+        !store.entries()[0].supported,
+        "运行中开启 required 后必须重新发现并拒绝未签名插件"
+    );
+    store.set_require_signature(false);
+    assert!(store.entries()[0].supported);
+}
+
+#[test]
 fn required_signature_marks_unsigned_plugin_unsupported() {
     let temp = tempfile::tempdir().unwrap();
     let source = write_plugin_dir(&temp.path().join("src"), "dev.test.unsigned", "1.0.0", None);
@@ -834,6 +857,20 @@ fn payload_signature_covers_reserved_names_in_subdirectories() {
     )
     .unwrap_err();
     assert!(err.contains("内容与签名摘要不一致"), "{err}");
+}
+
+#[test]
+fn tree_digest_rejects_reserved_name_as_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("pkg");
+    fs::create_dir_all(dir.join(signature::INSTALL_META_FILE)).unwrap();
+    fs::write(
+        dir.join(signature::INSTALL_META_FILE).join("hidden.txt"),
+        b"payload",
+    )
+    .unwrap();
+    let err = signature::package_tree_digest(&dir).unwrap_err();
+    assert!(err.contains("保留名必须是普通文件"), "{err}");
 }
 
 #[test]

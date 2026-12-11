@@ -583,16 +583,22 @@ pub fn package_tree_digest(root: &Path) -> Result<[u8; 32], String> {
         for entry in entries {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            // 只保留顶层两个保留名；子目录里的同名文件是普通载荷。
-            if rel.as_os_str().is_empty()
-                && (name_str == SIG_FILE_NAME || name_str == INSTALL_META_FILE)
-            {
-                continue;
-            }
             let path = entry.path();
             let child_rel = rel.join(&name);
             let meta = std::fs::symlink_metadata(&path)
                 .map_err(|e| format!("读取 {} 元数据失败: {e}", path.display()))?;
+            // 只跳过顶层两个保留名的**普通文件**；同名目录/链接不能藏载荷。
+            if rel.as_os_str().is_empty()
+                && (name_str == SIG_FILE_NAME || name_str == INSTALL_META_FILE)
+            {
+                if meta.is_file() && !meta.file_type().is_symlink() {
+                    continue;
+                }
+                return Err(format!(
+                    "根目录保留名必须是普通文件，拒绝签名: {}",
+                    path.display()
+                ));
+            }
             if meta.file_type().is_symlink() {
                 return Err(format!("安装包含符号链接，拒绝签名: {}", path.display()));
             }

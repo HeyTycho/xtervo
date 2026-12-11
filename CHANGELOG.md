@@ -6,6 +6,20 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- v2 树摘要只跳过根层保留名的**普通文件**；同名目录/符号链接直接拒绝，
+  防止把载荷藏进 `.xtervo-install.toml/` 目录。
+- 设置页“要求签名”开关热更新会重新发现并停止不再支持的插件；Enable/Restart
+  前重新读盘验签，避免沿用发现时的旧 `supported`/旧入口内容。
+- 插件“签名”栏只显示实时 `SignatureStatus`，本地 install metadata 不再把
+  unsigned 显示成 verified。
+- Tabby 设置页导入先快照 Profiles/Config，Profile 或 font/hotkeys 保存失败
+  回滚并显示错误；Tabby 导出拒绝加载失败的 Profile 库；CLI 配置保存失败
+  退出非零。
+
+
+
+### Fixed
+
 - v2 树摘要只排除**根目录**的 `plugin.toml.sig`/`.xtervo-install.toml`，子目录同名
   文件仍参与签名；路径改用 Unix 原始字节，反斜杠不再被编码成 `/`。
 - 插件发现传入 `plugin_require_signature`；`Invalid`/`Unverifiable` 一律

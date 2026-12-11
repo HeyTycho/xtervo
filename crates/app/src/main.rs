@@ -19502,10 +19502,10 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             st.ui
                 .set_cfg_plugin_require_signature(st.cfg.borrow().plugin_require_signature);
             save_config_or_status(st);
-            eprintln!(
-                "[plugin-v3] plugin_require_signature={}",
-                st.cfg.borrow().plugin_require_signature
-            );
+            let required = st.cfg.borrow().plugin_require_signature;
+            st.plugins.borrow_mut().set_require_signature(required);
+            refresh_plugin_page(st);
+            eprintln!("[plugin-v3] plugin_require_signature={required}");
         });
     });
     let plugin_picker_weak = ui.as_weak();
@@ -19664,6 +19664,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             let themes_dir = ThemeRegistry::default_dir();
             let status = match std::fs::read_to_string(&path) {
                 Ok(text) => {
+                    let before_profiles = st.profiles.borrow().clone();
+                    let before_cfg = st.cfg.borrow().clone();
                     let imported = tabby_import::import_yaml(
                         &text,
                         &mut st.profiles.borrow_mut(),
@@ -19672,14 +19674,34 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     );
                     match imported {
                     Ok(report) => {
-                        st.profiles.borrow().save();
+                        let saved = st.profiles.borrow().save_checked();
+                        if let Err(e) = saved {
+                            *st.profiles.borrow_mut() = before_profiles;
+                            *st.cfg.borrow_mut() = before_cfg;
+                            apply_font_settings(st);
+                            refresh_profiles(st);
+                            let msg = format!("导入未写入（{e}）");
+                            eprintln!("[tabby] {msg}");
+                            st.ui.set_config_status(msg.as_str().into());
+                            return;
+                        }
                         refresh_profiles(st);
                         if let Some(fs) = report.font_size {
                             st.cfg.borrow_mut().font_size = fs.clamp(8.0, 40.0);
                             apply_font_settings(st);
                         }
                         if report.font_size.is_some() || report.hotkeys_added > 0 {
-                            save_config_or_status(st);
+                            let cfg_saved = st.cfg.borrow().save();
+                            if let Err(e) = cfg_saved {
+                                *st.profiles.borrow_mut() = before_profiles;
+                                *st.cfg.borrow_mut() = before_cfg;
+                                apply_font_settings(st);
+                                refresh_profiles(st);
+                                let msg = format!("导入未写入配置文件（{e}）");
+                                eprintln!("[tabby] {msg}");
+                                st.ui.set_config_status(msg.as_str().into());
+                                return;
+                            }
                         }
                         if report.hotkeys_added > 0 {
                             refresh_hotkeys(st);
@@ -19780,6 +19802,13 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     ui.on_config_export_tabby(move || {
         runtime::with_window(window_id, |st| {
             let path = Config::path().with_file_name("tabby-profiles.yaml");
+            let load_error = st.profiles.borrow().load_error.clone();
+            if let Some(e) = load_error {
+                let msg = format!("导出失败：Profile 库加载失败（{e}）");
+                eprintln!("[tabby] {msg}");
+                st.ui.set_config_status(msg.as_str().into());
+                return;
+            }
             let yaml = tabby_import::export_yaml(&st.profiles.borrow());
             let status = match std::fs::write(&path, yaml) {
                 Ok(()) => {
@@ -22177,7 +22206,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     cfg.font_size = fs.clamp(8.0, 40.0);
                 }
                 if report.font_size.is_some() || report.hotkeys_added > 0 {
-                    cfg.save();
+                    if let Err(e) = cfg.save() {
+                        eprintln!("[tabby] 配置保存失败: {e}");
+                        std::process::exit(1);
+                    }
                 }
                 println!(
                     "[tabby] 导入 {} 个 Profile（重命名 {}，跳过 {}）；\
