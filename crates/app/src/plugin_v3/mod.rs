@@ -1541,6 +1541,12 @@ impl PluginStore {
             .manifest
             .clone()
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
+        if manifest.id != key {
+            return Err(format!(
+                "插件目录的 id 已从 {key} 变为 {}；请重新发现后再启用",
+                manifest.id
+            ));
+        }
         let permissions = manifest.permission_fingerprint();
         if !self.state.approved_for(&manifest.id, &permissions) {
             return Ok(EnableDecision::NeedsApproval { permissions });
@@ -1566,6 +1572,12 @@ impl PluginStore {
             .manifest
             .clone()
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
+        if manifest.id != key {
+            return Err(format!(
+                "插件目录的 id 已从 {key} 变为 {}；确认期间载荷已变化，请重新 Enable",
+                manifest.id
+            ));
+        }
         let permissions = manifest.permission_fingerprint();
         // 必须匹配**发起确认的窗口**弹窗里展示的权限，而不是共享 store 的
         // 最近一次请求；多窗口各自展示不同权限时不会串批。

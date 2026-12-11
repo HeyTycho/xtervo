@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 插件确认弹窗期间目录 id 被替换时，`confirm_enable` 在授权前校验
+  `manifest.id == key`；同权限的另一个插件不会被旧弹窗批准（新增回归测试）。
+
+
+
+### Fixed
+
 - 插件 Enable 确认绑定**发起窗口**展示的权限快照：`confirm_enable` 接收该窗口
   的 permissions 并与实时清单比对；多窗口展示不同权限时不会串批。
 

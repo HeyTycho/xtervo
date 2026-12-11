@@ -578,6 +578,36 @@ fn discovery_classifies_v3_and_v1_v2_without_executing() {
 }
 
 #[test]
+fn confirm_rejects_plugin_id_changed_after_dialog() {
+    let root = tmpdir("approval-id-change");
+    let dir = install_plugin(
+        &root,
+        "plugin",
+        &manifest("dev.test.idold", "1.0.0", true, false, false),
+        0.0,
+    );
+    let state_path = root.join("state.toml");
+    let mut store = load(&root, &state_path, fast_options());
+    let permissions = match store.request_enable("dev.test.idold").unwrap() {
+        EnableDecision::NeedsApproval { permissions } => permissions,
+        EnableDecision::Approved => panic!("first enable must ask for confirmation"),
+    };
+    // 弹窗打开后，目录被换成同权限的另一个插件。
+    let body = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        body.replace("dev.test.idold", "dev.test.idnew"),
+    )
+    .unwrap();
+    let err = store
+        .confirm_enable("dev.test.idold", &permissions)
+        .expect_err("id 变化后旧确认不能批准新插件");
+    assert!(err.contains("id 已从"), "{err}");
+    assert!(!store.is_approved("dev.test.idnew"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn first_enable_requires_confirmation_and_persists_approval() {
     let root = tmpdir("approval");
     install_plugin(
