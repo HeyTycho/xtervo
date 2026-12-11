@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 右键菜单/SFTP/SSH fwd/关闭确认里 16 处硬编码文案改走 `Lang.t`（List、Target、
+  Mode、Chmod、Upload、Retry、New Dir、Queue…、Paste…、Always Allow、
+  Close xtervo?、L/R/D 等），中文模式不再混英文。
+
+
+
 ### Added
 
 - 设置页键盘快捷：Alt+↑/↓ 按侧栏顺序切分类、Alt+1..9 直达、Ctrl+F 聚焦搜索

@@ -142,7 +142,7 @@ close_settings() { "$XWIN" xtervo >/dev/null 2>&1 || true; "$XKEY" --key escape 
 click_nav() { click_rel 100 "$1"; sleep 0.55; }
 # Appearance 顶部 Language 分段：左 English / 右 中文。
 pick_lang() {  # en | zh（1080 宽；标签列 240 + 间距 20，分段紧跟在控件列）
-    if [ "$1" = zh ]; then click_rel 690 178; else click_rel 580 178; fi
+    if [ "$1" = zh ]; then click_rel 827 225; else click_rel 693 225; fi
     sleep 0.8
 }
 pick_lang_small() {  # en | zh（760 宽，sidebar=164/content-w=556）
@@ -245,33 +245,33 @@ shot 02_zh_appearance
     echo "en/zh 截图完全相同：语言切换没有生效" >&2; exit 2;
 }
 # 中文 Terminal
-click_nav 174
+click_nav 216
 shot 03_zh_terminal
 # 其余分类也截图，覆盖卡片标题/描述/字段 label/动态状态。
-click_nav 210; shot 03b_zh_window
-click_nav 280; shot 03c_zh_keys
-click_nav 316; shot 03d_zh_profiles
+click_nav 272; shot 03b_zh_window
+click_nav 338; shot 03c_zh_keys
+click_nav 391; shot 03d_zh_profiles
 # Profiles 面板/新建表单的静态文案由源码级 Lang.t 断言覆盖；行式布局后固定坐标
 # 很易漂移，点开模态还可能留下遮罩挡住后续切换，这里不再点开。
-click_nav 352; shot 03e_zh_plugins
-click_nav 420; shot 03f_zh_vault
-click_nav 456; shot 03g_zh_advanced
-click_nav 138
+click_nav 446; shot 03e_zh_plugins
+click_nav 598; shot 03f_zh_vault
+click_nav 648; shot 03g_zh_advanced
+click_nav 161
 # 主题下拉锚点（行式布局后 Color scheme 在「界面」卡片第二行，控件 x≈526..746）
-click_rel 640 218; sleep 0.9; shot 03h_zh_theme_dropdown
+click_rel 640 293; sleep 0.9; shot 03h_zh_theme_dropdown
 "$XWIN" xtervo >/dev/null 2>&1 || true
 "$XKEY" --key escape >/dev/null 2>&1 || true
 sleep 0.4
 # 切回英文
-click_nav 138
+click_nav 161
 pick_lang en
 assert_cfg_lang "$EN_CFG" en
 wait_log "[ui] language=en"
 shot 04_en_appearance_restored
-click_nav 174
+click_nav 216
 shot 05_en_terminal
 # 中文搜索（搜索索引/结果展示跟随语言）
-click_nav 138
+click_nav 161
 pick_lang zh
 open_search
 "$XKEY" sixel >/dev/null 2>&1 || true
@@ -293,7 +293,7 @@ sleep 0.3
 # ---------------------------------------------------------------- 右键菜单
 echo "== 终端右键菜单 en/zh =="
 pick_lang en
-click_nav 138
+click_nav 161
 close_settings
 menu_shot 08_en_context_menu 30 43
 "$XWIN" xtervo >/dev/null 2>&1 || true

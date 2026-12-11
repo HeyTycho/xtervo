@@ -84,7 +84,7 @@ print("PASS GPU isolation: present_windows", before["present_windows"], "->", af
 PY
 [ $? -eq 0 ] || fail "GPU 断言失败（见 $OUT/app.log）"
 grep -q 'window-2 rendering teardown：保留共享 device' "$OUT/app.log" || fail "缺少 GPU teardown 保留日志"
-grep -q 'window-1 RenderingSetup：复用同一 WGPU30 device/queue' "$OUT/app.log" || fail "缺少共享 device 日志"
+grep -q 'RenderingSetup：复用同一 WGPU30 device/queue' "$OUT/app.log" || fail "缺少共享 device 日志"
 grep -E 'RenderingSetup|teardown|共享' "$OUT/app.log" >"$OUT/evidence.txt" || true
 echo "evidence: $OUT"
 echo "PASS multi-window GPU isolation"

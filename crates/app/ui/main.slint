@@ -9021,7 +9021,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             ssh-exit-dismiss-hit := TouchArea { clicked => { root.ssh-exit-dismiss(); } }
             Text {
-                text: "Dismiss";
+                text: Lang.t("Dismiss", "关闭");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9131,7 +9131,7 @@ export component MainWindow inherits Window {
 
         FormRow {
             x: 16px; y: 72px; width: 448px; height: 26px;
-            label: "Remote"; text <=> root.sftp-remote;
+            label: Lang.t("Remote", "远程"); text <=> root.sftp-remote;
         }
 
         Rectangle {
@@ -9141,7 +9141,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-list-hit := TouchArea { clicked => { root.sftp-list(); } }
             Text {
-                text: "List";
+                text: Lang.t("List", "列表");
                 color: Palette.colors.text;
                 font-size: 12px;
                 horizontal-alignment: center;
@@ -9229,7 +9229,7 @@ export component MainWindow inherits Window {
 
         FormRow {
             x: 16px; y: 300px; width: 448px; height: 26px;
-            label: "Target"; text <=> root.sftp-target;
+            label: Lang.t("Target", "目标"); text <=> root.sftp-target;
         }
 
         FormRow {
@@ -9239,7 +9239,7 @@ export component MainWindow inherits Window {
 
         FormRow {
             x: 16px; y: 364px; width: 200px; height: 26px;
-            label: "Mode"; text <=> root.sftp-mode;
+            label: Lang.t("Mode", "模式"); text <=> root.sftp-mode;
         }
 
         Rectangle {
@@ -9249,7 +9249,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-chmod-hit := TouchArea { clicked => { root.sftp-chmod(); } }
             Text {
-                text: "Chmod";
+                text: Lang.t("Chmod", "权限");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9267,7 +9267,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-get-hit := TouchArea { clicked => { root.sftp-download(); } }
             Text {
-                text: "Download selected";
+                text: Lang.t("Download selected", "下载所选");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9284,7 +9284,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-put-hit := TouchArea { clicked => { root.sftp-upload(); } }
             Text {
-                text: "Upload";
+                text: Lang.t("Upload", "上传");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9301,7 +9301,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-retry-hit := TouchArea { clicked => { root.sftp-retry(); } }
             Text {
-                text: "Retry";
+                text: Lang.t("Retry", "重试");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9336,7 +9336,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-mkdir-hit := TouchArea { clicked => { root.sftp-mkdir(); } }
             Text {
-                text: "New Dir";
+                text: Lang.t("New Dir", "新建目录");
                 color: Palette.colors.text;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9370,7 +9370,7 @@ export component MainWindow inherits Window {
             border-color: Palette.colors.border;
             sftp-clearq-hit := TouchArea { clicked => { root.sftp-clear-queue(); } }
             Text {
-                text: "Clear queue";
+                text: Lang.t("Clear queue", "清空队列");
                 color: root.sftp-queue-count > 0 ? Palette.colors.text : Palette.colors.muted;
                 font-size: 11px;
                 horizontal-alignment: center;
@@ -9410,7 +9410,7 @@ export component MainWindow inherits Window {
                 spacing: 1px;
                 Text {
                     height: 15px;
-                    text: "Queue (\{root.sftp-queue-count}) · completed transfers leave this list";
+                    text: Lang.t("Queue (\{root.sftp-queue-count}) · completed transfers leave this list", "队列（\{root.sftp-queue-count}）· 完成的传输会离开此列表");
                     color: Palette.colors.subtext;
                     font-size: 10px;
                     vertical-alignment: center;
@@ -9433,7 +9433,7 @@ export component MainWindow inherits Window {
 
             Text {
                 x: 0; y: 0; width: 250px; height: 24px;
-                text: root.sftp-transfer-active ? root.sftp-transfer-name : "Remote operation";
+                text: root.sftp-transfer-active ? root.sftp-transfer-name : Lang.t("Remote operation", "远程操作");
                 color: Palette.colors.text;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -9807,23 +9807,23 @@ export component MainWindow inherits Window {
             spacing: 6px;
             ChoiceBtn {
                 width: 44px; height: 26px; font-size: 11px;
-                label: "L"; active: root.fwd-kind == 0;
+                label: Lang.t("L", "本地"); active: root.fwd-kind == 0;
                 clicked => { root.fwd-kind = 0; root.fwd-kind-select(0); }
             }
             ChoiceBtn {
                 width: 44px; height: 26px; font-size: 11px;
-                label: "R"; active: root.fwd-kind == 1;
+                label: Lang.t("R", "远程"); active: root.fwd-kind == 1;
                 clicked => { root.fwd-kind = 1; root.fwd-kind-select(1); }
             }
             ChoiceBtn {
                 width: 44px; height: 26px; font-size: 11px;
-                label: "D"; active: root.fwd-kind == 2;
+                label: Lang.t("D", "动态"); active: root.fwd-kind == 2;
                 clicked => { root.fwd-kind = 2; root.fwd-kind-select(2); }
             }
             FormRow {
                 width: 240px;
                 label-width: 32px;
-                label: "New";
+                label: Lang.t("New", "新建");
                 text <=> root.fwd-new;
             }
             ActionBtn {
@@ -10169,7 +10169,7 @@ export component MainWindow inherits Window {
             spacing: 10px;
 
             Text {
-                text: "Paste \{root.paste-lines} lines?";
+                text: Lang.t("Paste \{root.paste-lines} lines?", "粘贴 \{root.paste-lines} 行？");
                 color: Palette.colors.text;
                 font-size: 15px;
                 font-weight: 600;
@@ -10213,7 +10213,7 @@ export component MainWindow inherits Window {
                         clicked => { root.paste-open = false; root.paste-always(); }
                     }
                     Text {
-                        text: "Always Allow";
+                        text: Lang.t("Always Allow", "始终允许");
                         color: Palette.colors.text;
                         font-size: 12px;
                         horizontal-alignment: center;
@@ -10264,7 +10264,7 @@ export component MainWindow inherits Window {
             spacing: 10px;
 
             Text {
-                text: "Close xtervo?";
+                text: Lang.t("Close xtervo?", "关闭 xtervo？");
                 color: Palette.colors.text;
                 font-size: 15px;
                 font-weight: 600;
