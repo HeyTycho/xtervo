@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>xtervo — 终端，也可以是一件作品</title>
+  <meta name="description" content="xtervo 是一个从零构建的原生终端：Rust + Slint + wgpu，真实的多窗口、GPU 渲染、可签名插件与可验证的工程质量。">
+  <meta name="theme-color" content="#0b0b0c">
+  <meta property="og:title" content="xtervo — 终端，也可以是一件作品">
+  <meta property="og:description" content="从零构建的原生终端。GPU 渲染、真实多窗口、可签名插件。">
+  <meta property="og:image" content="assets/terminal.png">
+  <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+
+  <header class="nav" id="nav">
+    <a class="brand" href="#top" aria-label="xtervo 首页">
+      <img src="assets/icon.png" width="28" height="28" alt="">
+      <span class="brand-name">xtervo</span>
+      <span class="brand-version">0.6.1</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#why">为什么</a>
+      <a href="#render">渲染</a>
+      <a href="#interface">界面</a>
+      <a href="#start">上手</a>
+      <a href="#evidence">证据</a>
+    </nav>
+    <div class="nav-actions">
+      <span class="nav-status"><i></i> Linux · x86_64</span>
+      <a class="nav-github" href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub <span>↗</span></a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="wrap hero-grid">
+        <div class="hero-copy reveal">
+          <p class="eyebrow"><span class="dot"></span> Rust + Slint + wgpu <span class="slash">/</span> Native terminal</p>
+          <h1>终端，<br>也可以是<br><em>一件作品。</em></h1>
+          <p class="lede">从零写起的原生终端。真实的 GPU 帧、真正的多窗口，和一套你愿意每天打开的界面。没有 Electron，也没有藏在背后的浏览器。</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">下载 Linux 版 <span>↓</span></a>
+            <a class="btn btn-ghost" href="#render">看它如何工作 <span>↘</span></a>
+          </div>
+          <ul class="hero-meta" aria-label="产品信息">
+            <li>GPL-3.0</li>
+            <li>x86_64</li>
+            <li>0 Electron</li>
+          </ul>
+        </div>
+
+        <div class="hero-stage reveal">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <figure class="screen hero-screen">
+            <div class="screen-top">
+              <span class="screen-label">LIVE SESSION</span>
+              <span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="screen-label">1260 × 868</span>
+            </div>
+            <div class="screen-body">
+              <img src="assets/terminal.png" width="1260" height="868" alt="xtervo 终端运行真实 git 日志与 shell 会话的截图" fetchpriority="high">
+            </div>
+            <figcaption>真实运行 · Yaru Dark · 1× 截图</figcaption>
+          </figure>
+          <div class="rail" aria-hidden="true">
+            <div class="rail-item"><span>GPU</span><strong>NATIVE</strong></div>
+            <div class="rail-item"><span>PTY</span><strong>ALIVE</strong></div>
+            <div class="rail-item"><span>PLUGIN</span><strong>ED25519</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <span>GPU NATIVE</span><b>·</b><span>DAMAGE REDRAW</span><b>·</b><span>REAL MULTI-WINDOW</span><b>·</b><span>ED25519 PLUGINS</span><b>·</b><span>SSH / SFTP / SERIAL / TELNET</span><b>·</b><span>SIXEL &amp; IIP</span><b>·</b><span>MCP CONTROL</span><b>·</b>
+        <span>GPU NATIVE</span><b>·</b><span>DAMAGE REDRAW</span><b>·</b><span>REAL MULTI-WINDOW</span><b>·</b><span>ED25519 PLUGINS</span><b>·</b><span>SSH / SFTP / SERIAL / TELNET</span><b>·</b><span>SIXEL &amp; IIP</span><b>·</b><span>MCP CONTROL</span><b>·</b>
+      </div>
+    </div>
+
+    <section class="section section-why" id="why">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <span class="index">01 / WHY</span>
+          <span class="rule"></span>
+          <span class="kicker">A terminal, treated as software</span>
+        </div>
+        <div class="why-grid">
+          <div class="why-title reveal">
+            <h2>不是网页壳，<br><span>也不是又一个复刻。</span></h2>
+          </div>
+          <div class="why-copy reveal">
+            <p>xtervo 把终端当成一件完整的软件来做：渲染、窗口、连接、插件、设置，每一层都可以被解释，也可以被验证。</p>
+            <p class="muted">它从空白仓库开始，没有套壳，没有前端框架，也没有“差不多能用”的临时层。</p>
+          </div>
+        </div>
+
+        <div class="principles">
+          <article class="principle reveal">
+            <span class="p-num">01</span>
+            <h3>直接画</h3>
+            <p>Frame → Scene → wgpu。只重绘变化的单元格，字形图集常驻，不把每一帧浪费在整屏重画上。</p>
+            <span class="p-tag">damage-aware</span>
+          </article>
+          <article class="principle reveal" style="--delay:.08s">
+            <span class="p-num">02</span>
+            <h3>真的窗口</h3>
+            <p>多窗口共享进程，但每个窗口有自己的状态。Tab 可以拖出、拖入另一个窗口，PTY 不重启。</p>
+            <span class="p-tag">PTY stays alive</span>
+          </article>
+          <article class="principle reveal" style="--delay:.16s">
+            <span class="p-num">03</span>
+            <h3>写完就验</h3>
+            <p>800+ 单元测试、图形 e2e、15 分钟 soak。日志和截图留在仓库里，不靠形容词证明稳定。</p>
+            <span class="p-tag">evidence in-tree</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-render" id="render">
+      <div class="wrap feature-grid">
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">02 / RENDER</span><span class="rule"></span></div>
+          <h2>每一帧，<br><em>直接交给 GPU。</em></h2>
+          <p class="feature-lede">渲染链路短而透明：核心产生 Frame，Scene 只描述 damage，wgpu 把字形与图片合成到窗口。没有一层“为了跨平台”的中间浏览器。</p>
+          <ul class="checks">
+            <li><i>✓</i><span><strong>Damage-aware.</strong> 只重绘变化的单元格与图片区域。</span></li>
+            <li><i>✓</i><span><strong>Persistent glyph atlas.</strong> 字形只栅格化一次，按字号与样式复用。</span></li>
+            <li><i>✓</i><span><strong>CPU fallback.</strong> GPU 不可用时退回软件渲染，窗口不消失。</span></li>
+            <li><i>✓</i><span><strong>Sixel / iTerm2 IIP.</strong> 图片在终端里原生显示，不依赖外部查看器。</span></li>
+          </ul>
+          <div class="code-line" aria-label="渲染链路">Frame <span>→</span> Scene <span>→</span> WGPU <span class="comment">// damage in pixels</span></div>
+        </div>
+        <figure class="screen screen-crop feature-shot reveal">
+          <div class="screen-top"><span class="screen-label">RENDER / LIVE</span><span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="screen-label">GPU ON</span></div>
+          <div class="screen-body"><img src="assets/terminal.png" width="1260" height="868" alt="xtervo 在 GPU 路径下渲染的终端画面" loading="lazy"></div>
+          <figcaption>真实运行 · 字体、颜色与窗口边框都由 xtervo 自己绘制</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-interface" id="interface">
+      <div class="wrap feature-grid reverse">
+        <figure class="screen screen-settings reveal">
+          <div class="screen-top"><span class="screen-label">SETTINGS / APPEARANCE</span><span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="screen-label">YARU DARK</span></div>
+          <div class="screen-body"><img src="assets/settings.png" width="1260" height="868" alt="xtervo 设置页外观分类的截图" loading="lazy"></div>
+          <figcaption>真实截图 · 设置页的外观分类</figcaption>
+        </figure>
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">03 / INTERFACE</span><span class="rule"></span></div>
+          <h2>设置，<br><em>也值得<br>被认真设计。</em></h2>
+          <p class="feature-lede">不是把配置项堆进表单。分组、搜索、键盘焦点、主题色和图标都按同一套设计语言处理；搜索可以直接落到具体控件，而不只是打开一张卡片。</p>
+          <ul class="checks">
+            <li><i>✓</i><span><strong>搜索到控件.</strong> 光标颜色、Sixel 开关、主密码输入框都能直接聚焦。</span></li>
+            <li><i>✓</i><span><strong>全键盘.</strong> Tab / 方向键 / Alt+1..9；焦点环始终可见。</span></li>
+            <li><i>✓</i><span><strong>跟随主题.</strong> 卡片图标、强调色、焦点环与终端主题一致。</span></li>
+            <li><i>✓</i><span><strong>Labs.</strong> 实验能力收纳在独立分类里，默认不打扰。</span></li>
+          </ul>
+          <div class="code-line" aria-label="设置搜索焦点实现">SettingsFocus.target <span>=</span> "appearance.cursor.color"</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-windows" id="windows">
+      <div class="wrap windows-grid">
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">04 / WINDOWS</span><span class="rule"></span></div>
+          <h2>拖出去，<br><em>会话还在。</em></h2>
+          <p class="feature-lede">把 Tab 拖出窗口，或拖进另一个 xtervo 窗口：分屏树、PTY、滚动位置一起迁移，子进程不重启。窗口不是截图的容器，是工作现场。</p>
+          <div class="window-note">
+            <span class="note-label">PLATFORM NOTE</span>
+            <p>X11 支持拖出新建与拖入已有窗口。Wayland 受原生 DnD 限制，使用 <code>Move Tab to New Window</code> 命令完成同样的迁移。</p>
+          </div>
+        </div>
+        <div class="window-art reveal" aria-label="跨窗口迁移示意">
+          <div class="mini-window back">
+            <div class="mini-bar"><span>window 01</span><i></i><i></i></div>
+            <div class="mini-tabs"><b class="on">build</b><b>git</b><b>tests</b></div>
+            <div class="mini-body"><span class="line w70"></span><span class="line w45"></span><span class="line w60"></span><span class="cursor"></span></div>
+          </div>
+          <div class="drag-tab"><span>tests</span><em>PTY</em></div>
+          <div class="mini-window front">
+            <div class="mini-bar"><span>window 02</span><i></i><i></i></div>
+            <div class="mini-tabs"><b>logs</b><b class="on">tests</b></div>
+            <div class="mini-body"><span class="line w55"></span><span class="line w80"></span><span class="line w35"></span><span class="cursor"></span></div>
+          </div>
+          <div class="art-caption"><span>drag</span><b>→</b><span>drop</span><b>→</b><span>same PTY</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-light section-craft" id="craft">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">05 / CRAFT</span><span class="rule"></span><span class="kicker">Tools should feel like furniture</span></div>
+        <div class="craft-grid">
+          <blockquote class="reveal">“终端是每天待得最久的地方。它应该像一件工具，<em>也像一件家具。</em>”</blockquote>
+          <div class="craft-aside reveal">
+            <p>从字体渲染到设置页的 1px 焦点环，xtervo 的默认值都经过同一双眼睛。不是为了炫技，是为了让你少分心一次。</p>
+            <div class="swatches" aria-label="内置主题色">
+              <span style="--c:#e8873a" title="Yaru Dark"></span>
+              <span style="--c:#7aa2f7" title="Tokyo Night"></span>
+              <span style="--c:#d79921" title="Gruvbox"></span>
+              <span style="--c:#cba6f7" title="Catppuccin"></span>
+              <span style="--c:#88c0d0" title="Nord"></span>
+              <span style="--c:#dc8a78" title="Rosé Pine"></span>
+            </div>
+            <p class="tiny">16 套内置主题。也支持导入 Alacritty / iTerm2 / kitty / Windows Terminal 配色。</p>
+          </div>
+        </div>
+
+        <dl class="spec-grid">
+          <div><dt>Runtime</dt><dd>Rust</dd></div>
+          <div><dt>UI</dt><dd>Slint</dd></div>
+          <div><dt>Renderer</dt><dd>wgpu</dd></div>
+          <div><dt>PTY</dt><dd>alacritty_terminal</dd></div>
+          <div><dt>Plugins</dt><dd>Ed25519 + WASM</dd></div>
+          <div><dt>Control</dt><dd>MCP</dd></div>
+          <div><dt>License</dt><dd>GPL-3.0</dd></div>
+          <div><dt>Platform</dt><dd>Linux · x86_64</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section section-start" id="start">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">06 / START</span><span class="rule"></span><span class="kicker">Three steps, then it is yours</span></div>
+        <div class="start-head reveal">
+          <h2>三步，<br><em>开始每天用它。</em></h2>
+          <p>安装、连接、编排。没有账号，没有引导漏斗，没有“先登录才能用”。</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step reveal"><span class="step-num">01</span><div><h3>安装</h3><p>Linux x86_64。安装脚本、tar.gz 或 .deb，选你习惯的。</p></div></li>
+          <li class="step reveal" style="--delay:.08s"><span class="step-num">02</span><div><h3>连接</h3><p>SSH、SFTP、串口、Telnet。凭据进 Vault，主密码解锁。</p></div></li>
+          <li class="step reveal" style="--delay:.16s"><span class="step-num">03</span><div><h3>编排</h3><p>分屏、Tab、命令面板。把常用会话固定，把窗口拖到第二块屏。</p></div></li>
+        </ol>
+
+        <div class="install-grid">
+          <div class="install-panel reveal">
+            <div class="install-head"><span>INSTALL / LINUX</span><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh">复制</button></div>
+            <pre><code><span class="prompt">$</span> curl -fsSL \
+  https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh</code></pre>
+            <p class="install-note">默认安装到 <code>~/.local</code>；不修改 shell 配置。也可以直接从 GitHub Releases 下载。</p>
+            <div class="install-log" aria-label="安装结果示例">
+              <div><i>✓</i><span>binary</span><code>~/.local/bin/xtervo</code></div>
+              <div><i>✓</i><span>config</span><code>~/.config/xtervo</code></div>
+              <div><i>✓</i><span>state</span><code>~/.local/state/xtervo</code></div>
+              <div><i>✓</i><span>sudo</span><code>none</code></div>
+            </div>
+          </div>
+          <div class="shortcuts reveal">
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd><span>新建 Tab</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd><span>向右分屏</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd><span>向下分屏</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd><span>命令面板</span></div>
+            <div class="shortcut"><kbd>F2</kbd><span>重命名 Tab</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>N</kbd><span>移到新窗口</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-evidence" id="evidence">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">07 / EVIDENCE</span><span class="rule"></span><span class="kicker">Finished means reproducible</span></div>
+        <div class="evidence-grid">
+          <div class="evidence-copy reveal">
+            <h2>“完成”不是一种语气，<br><em>是一种可复现的状态。</em></h2>
+            <p>测试、e2e 截图、soak 报告都在仓库里。Codex PUA 的复审报告也在，已知限制同样在 README 里——不是藏在发布说明的脚注。</p>
+            <div class="evidence-links">
+              <a href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub <span>↗</span></a>
+              <a href="https://heytycho.github.io/xtervo/" target="_blank" rel="noopener">文档 <span>↗</span></a>
+              <a href="https://github.com/HeyTycho/xtervo#readme" target="_blank" rel="noopener">已知限制 <span>↗</span></a>
+            </div>
+          </div>
+          <div class="metrics reveal">
+            <div class="metric"><strong>800<span>+</span></strong><span>单元测试</span></div>
+            <div class="metric"><strong>15<span>m</span></strong><span>soak 压测</span></div>
+            <div class="metric"><strong>9.5<span>/10</span></strong><span>Codex PUA 复审</span></div>
+            <div class="metric"><strong>0</strong><span>Electron 运行时</span></div>
+          </div>
+        </div>
+        <p class="fine reveal">数字来自当前仓库与最近一次验证；9.5 为跨窗口改动前的全仓复审分数，最新复审记录在仓库。截图来自真实运行，不同主题、字体与合成器下外观会变化。</p>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap closing-inner reveal">
+        <img src="assets/icon.png" width="44" height="44" alt="">
+        <p class="closing-eyebrow">XTERVO 0.6.1 / LINUX</p>
+        <h2>把每天打开的那扇窗，<br><em>换成一件更好的工具。</em></h2>
+        <div class="actions center">
+          <a class="btn btn-primary" href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">下载 xtervo <span>↓</span></a>
+          <a class="btn btn-ghost" href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">查看源码 <span>↗</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#top"><img src="assets/icon.png" width="24" height="24" alt=""><span class="brand-name">xtervo</span></a>
+        <p>从零构建的原生终端。<br>Built in public.</p>
+      </div>
+      <div class="footer-col"><span>PRODUCT</span><a href="#why">为什么</a><a href="#render">渲染</a><a href="#interface">界面</a><a href="#start">上手</a></div>
+      <div class="footer-col"><span>PROJECT</span><a href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub ↗</a><a href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">Releases ↗</a><a href="https://github.com/HeyTycho/xtervo#readme" target="_blank" rel="noopener">README ↗</a></div>
+      <div class="footer-col"><span>DOCS</span><a href="https://heytycho.github.io/xtervo/" target="_blank" rel="noopener">文档站 ↗</a><a href="https://github.com/HeyTycho/xtervo/tree/main/docs" target="_blank" rel="noopener">架构与验证 ↗</a><a href="https://github.com/HeyTycho/xtervo/blob/main/README.md" target="_blank" rel="noopener">已知限制 ↗</a></div>
+    </div>
+    <div class="wrap footer-bottom">
+      <span>GPL-3.0 · © <span id="year">2026</span> xtervo</span>
+      <span class="mono">TERMINAL, BUT MAKE IT A CRAFT.</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
