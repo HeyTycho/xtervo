@@ -6,6 +6,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Added
 
+- X11 跨窗口拖入已有窗口：拖拽释放时按 X11 指针下窗口映射目标 WindowId，
+  复用迁移事务但不清空目标原有 Tab；修复目标 default tab 的 pane id 撞车
+  （现按目标现有 pane/tab 分配唯一 id）。新增 `e2e_tab_drop_window.sh`。
+  原生 Wayland DnD 仍未实现，命令/右键移动可用。
+
+
+
+### Added
+
 - X11 Tab **拖出窗口 tear-off**：拖到标签栏左右边界外松手，复用 Move Tab 的
   迁移事务新建窗口，PTY/runtime 不重启；新增 `scripts/e2e_tab_tearoff.sh`。
   拖入已有窗口/原生 Wayland DnD 仍未实现。

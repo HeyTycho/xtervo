@@ -639,6 +639,25 @@ pub fn active_window() -> Option<u32> {
     reply.value32().and_then(|mut it| it.next())
 }
 
+/// 指针下最深的 X11 窗口（用于 xtervo 内部跨窗口 Tab 拖拽命中）。
+/// 从 root 开始逐层 QueryPointer.child；装饰器 frame 会继续下钻到 client。
+pub fn window_under_pointer() -> Option<u32> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (conn, screen_num) = connect().ok()?;
+    let root = conn.setup().roots[screen_num].root;
+    let mut win = root;
+    for _ in 0..8 {
+        let reply = conn.query_pointer(win).ok()?.reply().ok()?;
+        if reply.child == 0 {
+            return (win != root).then_some(win);
+        }
+        win = reply.child;
+    }
+    (win != root).then_some(win)
+}
+
 /// 指针在 root 上的坐标，诊断用。
 pub fn pointer_position() -> Option<(i32, i32)> {
     use x11rb::connection::Connection;

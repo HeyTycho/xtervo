@@ -5814,7 +5814,7 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
         PENDING.store(false, Ordering::Release);
         match secondary::create_inproc_window() {
             Ok(target) => {
-                if let Err(error) = move_tab_to_window(source, target, tab_key) {
+                if let Err(error) = move_tab_to_window(source, target, tab_key, true) {
                     eprintln!("[ui] move tab to new window failed: {error}");
                 }
             }
@@ -5827,6 +5827,28 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
             eprintln!("[ui] move-tab-new-window unavailable: {error}");
         }
     }
+}
+
+/// 指针下的 xtervo 原生窗口 → WindowId（仅 X11/in-process）。
+fn window_id_for_xid(xid: u32) -> Option<WindowId> {
+    let registry = runtime::registry()?;
+    let runtimes = registry.borrow().runtimes();
+    for rt in runtimes {
+        let native = rt.ui.window().with_winit_window(winit_window_x11_id).flatten();
+        if native == Some(xid) {
+            return Some(rt.id);
+        }
+    }
+    None
+}
+
+/// 拖入已有窗口：延后到当前 `with_window` 借用退出后执行迁移。
+fn move_tab_to_existing_window(source: WindowId, target: WindowId, tab_key: i32) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Err(error) = move_tab_to_window(source, target, tab_key, false) {
+            eprintln!("[ui] move tab to existing window failed: {error}");
+        }
+    });
 }
 
 fn move_active_tab_to_new_window(st: &mut AppState) {
@@ -5849,6 +5871,7 @@ fn move_tab_to_window(
     source: WindowId,
     target: WindowId,
     tab_key: i32,
+    clear_target: bool,
 ) -> Result<(), String> {
     let moved = runtime::with_window(source, |st| -> Result<_, String> {
         let index = st
@@ -5882,18 +5905,33 @@ fn move_tab_to_window(
 
     let (mut tab, runtimes) = moved;
     runtime::with_window(target, |tst| -> Result<(), String> {
-        // 新窗口创建时自带一个默认 Tab/PTY；先丢弃它。
-        let default_ids: Vec<PaneId> = tst.panes.keys().copied().collect();
-        for id in default_ids {
-            forget_pane_reconnect(tst, id);
+        if clear_target {
+            // 新窗口创建时自带一个默认 Tab/PTY；先丢弃它。拖入已有窗口时保留。
+            let default_ids: Vec<PaneId> = tst.panes.keys().copied().collect();
+            for id in default_ids {
+                forget_pane_reconnect(tst, id);
+            }
+            tst.panes.clear();
+            tst.ws.tabs.clear();
         }
-        tst.panes.clear();
-        tst.ws.tabs.clear();
-        tst.ws.active = 0;
-
         let mut map = std::collections::HashMap::new();
         for (old, _) in &runtimes {
-            map.insert(*old, tst.ws.alloc_id());
+            // 目标窗口的 default tab 可能使用了 workspace 尚未记录在 next_id 的
+            // pane id；分配时必须避开 target 现有 pane/tab，否则两个 Tab 会
+            // 指向同一个 PaneRuntime（截图正常但切换后串内容）。
+            let new_id = loop {
+                let candidate = tst.ws.alloc_id();
+                let used = tst.panes.contains_key(&candidate)
+                    || tst
+                        .ws
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.panes().contains(&candidate));
+                if !used {
+                    break candidate;
+                }
+            };
+            map.insert(*old, new_id);
         }
         tab.remap_pane_ids(&map);
         tab.tab_key = tst.ws.alloc_tab_key();
@@ -5901,12 +5939,22 @@ fn move_tab_to_window(
             let new_id = map[&old];
             tst.panes.insert(new_id, rt);
         }
+        let moved_active = tst.ws.tabs.len();
         tst.ws.tabs.push(tab);
-        tst.ws.active = 0;
+        tst.ws.active = moved_active;
         refresh_views(tst);
         rebuild_tabs(tst);
         redraw_visible(tst);
-        eprintln!("[ui] moved tab into window={target} panes={}", tst.panes.len());
+        let tab_panes: Vec<(String, usize)> = tst
+            .ws
+            .tabs
+            .iter()
+            .map(|tab| (tab.title.clone(), tab.panes().len()))
+            .collect();
+        eprintln!(
+            "[ui] moved tab into window={target} panes={} tabs={tab_panes:?}",
+            tst.panes.len()
+        );
         Ok(())
     })
     .ok_or_else(|| "target window unavailable".to_string())??;
@@ -21204,10 +21252,20 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 let tab_key = st.ws.tabs.get(from).map(|tab| tab.tab_key);
                 let source = st.window_id;
                 if let Some(tab_key) = tab_key {
-                    eprintln!(
-                        "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
-                    );
-                    move_tab_to_new_window(source, tab_key);
+                    if let Some(target) = xconn::window_under_pointer()
+                        .and_then(window_id_for_xid)
+                        .filter(|target| *target != source)
+                    {
+                        eprintln!(
+                            "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
+                        );
+                        move_tab_to_existing_window(source, target, tab_key);
+                    } else {
+                        eprintln!(
+                            "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
+                        );
+                        move_tab_to_new_window(source, tab_key);
+                    }
                 }
                 return;
             }

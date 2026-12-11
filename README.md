@@ -260,9 +260,10 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   （CJK/italic/多字号）时会清空重建并重试当前帧；单帧字形多到一张图集放不下
   仍会回退，后续做多页 atlas。
 - 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
-  最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口
-  （PTY/runtime 迁移）；拖入已有窗口、原生 Wayland 的跨窗口 DnD 仍未实现。
-  Wayland 可用 Tab 右键「移到新窗口」或命令面板 `Move Tab to New Window`。
+  最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口，
+  也支持拖到另一个 xtervo 窗口内松手（PTY/runtime 迁移，目标已有 Tab 保留）。
+  原生 Wayland 的跨窗口 DnD 仍未实现；Wayland 可用 Tab 右键「移到新窗口」
+  或命令面板 `Move Tab to New Window`。
 - 字体可选本机等宽字体（内置 JetBrains Mono / DejaVu 回退），中文自动回退
   WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）；暂不支持连字/shaping，
