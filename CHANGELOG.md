@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Security
+
+- Release workflow 增加发布门禁：tag 必须等于 `v<Cargo.toml version>` 且指向
+  当前 `GITHUB_SHA`，并在同一 SHA 上跑 `cargo test --locked`；打包使用
+  `cargo build --locked`，任一门禁失败不会上传产物。
+
+
+
 ### Added
 
 - 设置页自定义控件可聚焦：Segmented / Stepper / ControlSelect 增加 FocusScope

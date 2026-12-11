@@ -53,6 +53,21 @@ jobs:
           git status --porcelain=v1 --untracked-files=normal
           git describe --tags --always
 
+      - name: Release gate (tag == version == HEAD)
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          echo "tag=$GITHUB_REF_NAME version=$version sha=$GITHUB_SHA"
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME does not match workspace version v$version" >&2
+            exit 1
+          }
+          test "$(git rev-list -n1 "$GITHUB_REF_NAME")" = "$GITHUB_SHA" || {
+            echo "tag does not point at GITHUB_SHA" >&2
+            exit 1
+          }
+          cargo test --locked -p xtervo-app --bin xtervo -- --test-threads=1
+
       - name: Build and package
         # scripts/package.sh 默认把 CARGO_HOME 指到仓库内；显式使用
         # runner 的 ~/.cargo，复用 rust-cache 缓存，并保持 checkout 干净。

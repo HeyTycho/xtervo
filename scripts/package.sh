@@ -149,7 +149,7 @@ printf '  source date %s\n' "$SOURCE_DATE_EPOCH"
 # ---- 构建 ----------------------------------------------------------------
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
     echo "== 构建 release（保留符号，供 perf/flamegraph）=="
-    cargo build --release -p xtervo-app --bin xtervo
+    cargo build --locked --release -p xtervo-app --bin xtervo
 fi
 [[ -x "$BIN" ]] || die "找不到 $BIN；先 cargo build --release -p xtervo"
 

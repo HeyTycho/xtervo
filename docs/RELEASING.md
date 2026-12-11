@@ -101,7 +101,10 @@ v0.7.0-rc.1
 git tag -a v0.6.0 -m "xtervo 0.6.0"
 ```
 
-- tag 必须指向**实际构建产物的 commit**（release commit）。
+- tag 必须指向**实际构建产物的 commit**（release commit）；release workflow
+  在打包前校验 `v<Cargo.toml version> == tag` 且 `tag commit == GITHUB_SHA`，
+  并在同 SHA 上跑 `cargo test --locked -p xtervo-app --bin xtervo`。任一项
+  失败都不会上传产物。
 - tag 一旦推送，**不可移动、不可覆盖、不可删除后重打**。
 - 一个版本只对应一个 tag；hotfix 升 PATCH 重新打 tag。
 - 不再新增 `final-YYYY-MM-DD`、`stable-*`、`release-*` 这类日期/阶段 tag。
