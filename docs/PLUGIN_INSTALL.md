@@ -285,7 +285,9 @@ cd /path/to && zip -r plugin.zip plugin
 | 无 | 无 | 否 | 允许，状态 `unsigned` |
 | 无 | 有 | 否 | 允许，状态 `unsigned` |
 | 无 | 任意 | 是 | 拒绝 |
-| 有且有效 | 有 | 任意 | 允许，状态 `verified` |
+| 有且有效 v2 | 有 | 任意 | 允许，状态 `verified · payload` |
+| 有且有效 v1 | 有 | 否 | 允许，状态 `verified · manifest only`（只证明清单） |
+| 有且有效 v1 | 有 | 是 | 拒绝（要求整包签名） |
 | 有但无效/被篡改 | 有 | 任意 | 拒绝（坏签名不会被“可选”绕过） |
 | 有 | 无 | 任意 | 拒绝（无法验证的签名不能当通过） |
 
@@ -294,10 +296,12 @@ cd /path/to && zip -r plugin.zip plugin
 
 ### 5.5 签名边界
 
-- 只证明“持有对应私钥的人签过这份 `plugin.toml` 的原始字节”。
+- v2 证明“持有对应私钥的人签过这棵安装树”：覆盖除 `plugin.toml.sig` /
+  `.xtervo-install.toml` 外的所有文件路径与内容；安装/发现/回滚重新计算，
+  任何增删改都会拒绝。
+- v1 只证明 `plugin.toml` 原始字节；非强制模式下仍接受，UI 明确标记
+  `verified · manifest only`。要求签名的开关只接受 v2。
 - 不证明作者身份、不提供撤销、过期、key 轮换或信任链。
-- 不覆盖 entry 二进制、主题文件等其他资源；如需完整性，发布方应把摘要写进
-  manifest 或对整个包做外部校验。
 - `.xtervo-install.toml` 来源展示只是本地记录，不是签名证据。
 - 公钥来源完全由本机用户决定；安装器不会联网获取 key。
 
@@ -351,7 +355,8 @@ xtervo plugins list
 
 ## 8. 已知限制
 
-- 不校验插件文件（entry/资源）的签名或哈希，只签 `plugin.toml`。
+- v1 签名只覆盖 `plugin.toml`；强制签名模式要求 v2 整包签名。非强制模式
+  下 v1 包仍可安装，但会显示 `manifest only`。
 - 不做版本排序：`update` 不阻止降级；同版本会重装备份。
 - 归档只支持 zip store/deflate、tar/tar.gz；非 UTF-8 条目名直接拒绝。
 - zip 未保留 Unix 执行位时，entry 会因不可执行而拒绝；发布方需保留 0755。

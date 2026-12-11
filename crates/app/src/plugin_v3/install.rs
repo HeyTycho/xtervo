@@ -290,7 +290,7 @@ fn install_inner(
     )?;
     let manifest = parse_and_validate_manifest(&manifest_bytes)?;
     // entry 必须是插件目录内的可执行普通文件；这里只查元数据，不执行。
-    manifest::resolve_entry(&staging, &manifest.entry)?;
+    resolve_entry_for(&staging, &manifest)?;
 
     let sig_path = staging.join(signature::SIG_FILE_NAME);
     let sig_bytes = if sig_path.is_file() {
@@ -476,7 +476,7 @@ pub fn inspect_package(
         manifest::MAX_MANIFEST_BYTES as u64,
     )?;
     let manifest = parse_and_validate_manifest(&manifest_bytes)?;
-    manifest::resolve_entry(&staging, &manifest.entry)?;
+    resolve_entry_for(&staging, &manifest)?;
     let sig_path = staging.join(signature::SIG_FILE_NAME);
     let sig_bytes = if sig_path.is_file() {
         Some(signature::read_limited_file(
@@ -682,7 +682,7 @@ fn validate_installed_dir(
         manifest::MAX_MANIFEST_BYTES as u64,
     )?;
     let manifest = parse_and_validate_manifest(&manifest_bytes)?;
-    manifest::resolve_entry(dir, &manifest.entry)?;
+    resolve_entry_for(dir, &manifest)?;
     let sig_path = dir.join(signature::SIG_FILE_NAME);
     let sig_bytes = if sig_path.is_file() {
         Some(signature::read_limited_file(
@@ -694,6 +694,15 @@ fn validate_installed_dir(
     };
     signature_config.verify_package(dir, &manifest_bytes, sig_bytes.as_deref())?;
     Ok(manifest)
+}
+
+/// process 与 wasm 的入口规则不同：发现路径已分流，安装/校验/回滚必须一致。
+fn resolve_entry_for(dir: &Path, manifest: &Manifest) -> Result<PathBuf, String> {
+    if manifest.is_wasm() {
+        manifest::resolve_wasm_entry(dir, &manifest.entry)
+    } else {
+        manifest::resolve_entry(dir, &manifest.entry)
+    }
 }
 
 fn parse_and_validate_manifest(bytes: &[u8]) -> Result<Manifest, String> {
