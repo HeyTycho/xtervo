@@ -60,6 +60,28 @@ export global Control {
     out property <length> label-gap: 24px;
 }
 
+/// 设置搜索的“控件级焦点”通道。
+///
+/// Rust 选中一条搜索结果时先写 `target`（稳定的 catalog token），再自增 `seq`。
+/// 各控件 / 设置行 / 分组卡片在 `changed seq` 时用 `matches(token)` 判断自己
+/// 是否命中：命中就 focus 真正的控件（没有可聚焦子控件的行/卡片只做高亮），
+/// 并把窗口绝对 Y 写到 `scroll-y`、自增 `scroll-seq`；当前分类的
+/// `SettingsPageFlickable` 收到后把行滚到视口内。
+///
+/// 用独立 `seq` 而不是直接监听 `target`：同一条结果重复点击（值相同）也要
+/// 能再次聚焦/滚动；`target` 清空则所有高亮自动消失。
+export global SettingsFocus {
+    in-out property <string> target: "";
+    in-out property <int> seq: 0;
+    /// 命中控件/行/卡片的窗口绝对 Y，由命中者写入。
+    in-out property <length> scroll-y: 0px;
+    /// 每次请求滚动自增；只有当前分类的 Flickable 实例存在并响应。
+    in-out property <int> scroll-seq: 0;
+    pure public function matches(token: string) -> bool {
+        return token != "" && token == target;
+    }
+}
+
 export struct ThemeChoice {
     id: string,
     label: string,
@@ -415,6 +437,9 @@ component ActionBtn inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
     in property <length> font-size: Control.button-font-size;
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback clicked();
 
     height: Control.button-height;
@@ -426,6 +451,14 @@ component ActionBtn inherits Rectangle {
     border-color: fs.has-focus
         ? Palette.colors.accent
         : (root.danger ? Palette.colors.danger : Palette.colors.border);
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            fs.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     fs := FocusScope {
         width: 100%;
@@ -987,6 +1020,9 @@ component SettingsIconView inherits Rectangle {
 /// 设置项开关（右侧，整行点击也可切换）。
 component SettingsSwitch inherits Rectangle {
     in property <bool> on: false;
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback toggled();
 
     width: Control.switch-width;
@@ -998,6 +1034,14 @@ component SettingsSwitch inherits Rectangle {
         ? Palette.colors.accent
         : (root.on ? Palette.colors.accent : Palette.colors.border);
     animate background, border-color { duration: 120ms; easing: ease-out; }
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            fs.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     fs := FocusScope {
         width: 100%;
@@ -1030,16 +1074,27 @@ component SettingsSwitch inherits Rectangle {
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> description: "";
+    /// 设置搜索跳转用的稳定 token（行内控件不可聚焦时退化为行高亮 + 滚动）。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
+    out property <bool> focus-target: SettingsFocus.matches(root.focus-token);
     spacing: Control.label-gap;
     alignment: start;
     cross-axis-alignment: center;
+
+    changed focus-seq => {
+        if (root.focus-target) {
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     VerticalLayout {
         width: Control.label-width;
         spacing: 5px;
         Text {
             text: root.label;
-            color: Palette.colors.text;
+            color: root.focus-target ? Palette.colors.accent : Palette.colors.text;
             font-size: 14px;
             font-weight: 500;
             wrap: word-wrap;
@@ -1065,17 +1120,28 @@ component SettingField inherits HorizontalLayout {
     in property <string> label;
     in property <string> description: "";
     in property <length> control-width: 280px;
+    /// 设置搜索跳转用的稳定 token（滑杆等不可聚焦控件退化为行高亮 + 滚动）。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
+    out property <bool> focus-target: SettingsFocus.matches(root.focus-token);
     width: 100%;
     spacing: Control.label-gap;
     alignment: start;
     cross-axis-alignment: center;
+
+    changed focus-seq => {
+        if (root.focus-target) {
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     VerticalLayout {
         width: Control.label-width;
         spacing: 5px;
         Text {
             text: root.label;
-            color: Palette.colors.text;
+            color: root.focus-target ? Palette.colors.accent : Palette.colors.text;
             font-size: 14px;
             font-weight: 500;
             wrap: word-wrap;
@@ -1109,13 +1175,26 @@ component SettingsCard inherits Rectangle {
     in property <string> description: "";
     in property <bool> highlighted: false;
     in property <SettingsIconKind> icon: SettingsIconKind.gear;
+    /// 静态信息分组（帮助/插件列表等）没有可聚焦控件时，用卡片级 token 兜底：
+    /// 命中后卡片高亮并滚到顶部。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
+    out property <bool> focus-target: SettingsFocus.matches(root.focus-token);
+    out property <bool> active: highlighted || focus-target;
 
     height: card-layout.preferred-height;
     border-radius: 12px;
-    background: root.highlighted ? Palette.colors.hover : Palette.colors.surface;
+    background: root.active ? Palette.colors.hover : Palette.colors.surface;
     border-width: 1px;
-    border-color: root.highlighted ? Palette.colors.accent : Palette.colors.border;
+    border-color: root.active ? Palette.colors.accent : Palette.colors.border;
     animate background, border-color { duration: 160ms; easing: ease-out; }
+
+    changed focus-seq => {
+        if (root.focus-target) {
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     card-layout := VerticalLayout {
         width: 100%;
@@ -1126,11 +1205,11 @@ component SettingsCard inherits Rectangle {
             spacing: 8px;
             SettingsIconView {
                 kind: root.icon;
-                tint: root.highlighted ? Palette.colors.accent : Palette.colors.accent.with-alpha(0.85);
+                tint: root.active ? Palette.colors.accent : Palette.colors.accent.with-alpha(0.85);
             }
             Text {
                 text: root.title;
-                color: root.highlighted ? Palette.colors.accent : Palette.colors.text;
+                color: root.active ? Palette.colors.accent : Palette.colors.text;
                 font-size: 15px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -1138,7 +1217,7 @@ component SettingsCard inherits Rectangle {
             Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
             // 高亮的小圆点：搜索跳转后明确指向当前分组。
             Rectangle {
-                visible: root.highlighted;
+                visible: root.active;
                 width: 6px; height: 6px;
                 border-radius: 3px;
                 background: Palette.colors.accent;
@@ -1153,6 +1232,22 @@ component SettingsCard inherits Rectangle {
         }
 
         @children
+    }
+}
+
+/// 设置分类页滚动容器：在原有 Flickable 行为上增加“把搜索结果命中的
+/// 控件/行滚进视口”。只有当前分类的实例存在，所以全局 scroll-seq 不会串页。
+component SettingsPageFlickable inherits Flickable {
+    property <int> focus-scroll-token: SettingsFocus.scroll-seq;
+
+    changed focus-scroll-token => {
+        // scroll-y 是命中控件的窗口绝对 Y；换算成相对视口顶部的位置，
+        // 让控件滚到视口上方留 8px。内容不足一屏时由 min-y 夹住。
+        let min-y = -Math.max(0px, self.content-height - self.height);
+        // top = 命中控件相对视口顶部的位置（已经包含当前 content-y）。
+        let top = SettingsFocus.scroll-y - self.absolute-position.y;
+        // 目标：让控件落在视口顶部 8px 处 => new-content-y = content-y - top + 8。
+        self.content-y = Math.max(min-y, Math.min(0px, self.content-y - top + 8px));
     }
 }
 
@@ -1209,6 +1304,9 @@ component Segmented inherits Rectangle {
     in property <[string]> options: [];
     in property <[string]> values: [];
     in property <string> value: "";
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback picked(string);
 
     width: 100%;
@@ -1217,6 +1315,14 @@ component Segmented inherits Rectangle {
     background: Palette.colors.bg;
     border-width: fs.has-focus ? 2px : 1px;
     border-color: fs.has-focus ? Palette.colors.accent : Palette.colors.border;
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            fs.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     fs := FocusScope {
         width: 100%;
@@ -1263,6 +1369,9 @@ component Segmented inherits Rectangle {
 /// 数值步进器：− / 当前值 / +（字号、回滚行数等）。
 component Stepper inherits Rectangle {
     in property <string> text: "";
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback minus();
     callback plus();
 
@@ -1272,6 +1381,14 @@ component Stepper inherits Rectangle {
     background: Palette.colors.bg;
     border-width: fs.has-focus ? 2px : 1px;
     border-color: fs.has-focus ? Palette.colors.accent : Palette.colors.border;
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            fs.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     fs := FocusScope {
         width: 100%;
@@ -1348,6 +1465,9 @@ component SettingsTextField inherits Rectangle {
     in property <bool> clearable: false;
     /// 失焦提交（仅背景图路径等需要校验的字段）：旧 modal 的 changed has-focus 行为。
     in property <bool> commit-on-blur: false;
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback edited(string);
     callback accepted(string);
     callback cleared();
@@ -1357,8 +1477,18 @@ component SettingsTextField inherits Rectangle {
     height: Control.height;
     border-radius: Control.radius;
     background: Palette.colors.bg;
-    border-width: 1px;
-    border-color: root.error ? Palette.colors.danger : Palette.colors.border;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: root.error
+        ? Palette.colors.danger
+        : (input.has-focus ? Palette.colors.accent : Palette.colors.border);
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            input.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     Text {
         x: Control.pad-x;
@@ -1372,7 +1502,7 @@ component SettingsTextField inherits Rectangle {
         overflow: elide;
     }
 
-    TextInput {
+    input := TextInput {
         x: Control.pad-x;
         width: parent.width - (root.clearable && root.text != "" ? 42px : 2 * Control.pad-x);
         height: parent.height;
@@ -1421,6 +1551,9 @@ component SettingsTextField inherits Rectangle {
 component ControlSelect inherits Rectangle {
     in property <string> text: "";
     in property <bool> open: false;
+    /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
+    in property <string> focus-token: "";
+    in property <int> focus-seq: SettingsFocus.seq;
     callback clicked(length, length, length);
 
     width: 100%;
@@ -1429,6 +1562,14 @@ component ControlSelect inherits Rectangle {
     background: Palette.colors.bg;
     border-width: fs.has-focus ? 2px : 1px;
     border-color: fs.has-focus || root.open ? Palette.colors.accent : Palette.colors.border;
+
+    changed focus-seq => {
+        if (SettingsFocus.matches(root.focus-token)) {
+            fs.focus();
+            SettingsFocus.scroll-y = self.absolute-position.y;
+            SettingsFocus.scroll-seq = SettingsFocus.scroll-seq + 1;
+        }
+    }
 
     fs := FocusScope {
         width: 100%;
@@ -2600,6 +2741,8 @@ export component MainWindow inherits Window {
             root.settings-query = "";
             root.settings-theme-open = false;
             root.settings-focus = "";
+            // 关闭设置后不再保留搜索命中的控件高亮。
+            SettingsFocus.target = "";
             root.settings-toggled(false);
         }
     }
@@ -2607,6 +2750,14 @@ export component MainWindow inherits Window {
     changed settings-open => {
         if (root.settings-open) {
             root.settings-tab-open = true;
+        }
+    }
+
+    // 清空卡片锚点（切分类 / 关闭 / 打开设置）时同步清掉控件级焦点 token，
+    // 避免旧结果的 accent 行高亮残留。
+    changed settings-focus => {
+        if (root.settings-focus == "") {
+            SettingsFocus.target = "";
         }
     }
 
@@ -5379,6 +5530,7 @@ export component MainWindow inherits Window {
                         edited => {
                             root.settings-theme-open = false;
                             root.settings-result-selected = 0;
+                            SettingsFocus.target = "";
                             root.settings-filter(self.text);
                         }
                         accepted => {
@@ -5433,6 +5585,7 @@ export component MainWindow inherits Window {
                         settings-search-clear := TouchArea {
                             clicked => {
                                 root.settings-query = "";
+                                SettingsFocus.target = "";
                                 root.settings-filter("");
                             }
                         }
@@ -5668,7 +5821,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Appearance ----------------
-                if root.settings-category == 0 : Flickable {
+                if root.settings-category == 0 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -5680,13 +5833,13 @@ export component MainWindow inherits Window {
 
                     changed jump-token => {
                         let min-y = -Math.max(0px, self.content-height - self.height);
-                        if (root.settings-focus == "theme") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "theme") {
                             self.content-y = Math.max(min-y, Math.min(0px, -theme-card.y + 8px));
-                        } else if (root.settings-focus == "background") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "background") {
                             self.content-y = Math.max(min-y, Math.min(0px, -background-card.y + 8px));
-                        } else if (root.settings-focus == "cursor") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "cursor") {
                             self.content-y = Math.max(min-y, Math.min(0px, -cursor-card.y + 8px));
-                        } else if (root.settings-focus == "bold") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "bold") {
                             self.content-y = Math.max(min-y, Math.min(0px, -bold-card.y + 8px));
                         }
                     }
@@ -5720,6 +5873,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Color scheme", "配色方案");
                                 control-width: 240px;
                                 ControlSelect {
+                                    focus-token: "appearance.theme.scheme";
                                     text: root.theme-display;
                                     open: root.settings-theme-open;
                                     clicked(x, y, w) => {
@@ -5762,6 +5916,7 @@ export component MainWindow inherits Window {
                                         background: transparent;
                                         SettingsTextField {
                                             width: 100%;
+                                            focus-token: "appearance.background.image";
                                             text <=> root.background-image-path;
                                             placeholder: "/home/you/Pictures/wallpaper.png";
                                             error: root.background-image-error != "";
@@ -5795,6 +5950,7 @@ export component MainWindow inherits Window {
                             }
 
                             SettingField {
+                                focus-token: "appearance.background.dim";
                                 label: Lang.t("Dim", "暗化");
                                 description: Lang.t("Darkens only the image (default 60%).", "仅压暗图片（默认 60%）。");
                                 HorizontalLayout {
@@ -5826,6 +5982,7 @@ export component MainWindow inherits Window {
                             }
 
                             SettingField {
+                                focus-token: "appearance.background.opacity";
                                 label: Lang.t("Terminal opacity", "终端不透明度");
                                 description: !root.has-background-image
                                     ? Lang.t("0% makes the terminal background transparent; 100% keeps the theme color.", "0% 让终端背景透明；100% 保持主题色。")
@@ -5868,6 +6025,7 @@ export component MainWindow inherits Window {
                             SettingField {
                                 label: Lang.t("Shape", "形状");
                                 Segmented {
+                                    focus-token: "appearance.cursor.shape";
                                     options: [Lang.t("Block", "块状"), Lang.t("Underline", "下划线"), Lang.t("I-beam", "竖线")];
                                     values: ["block", "underline", "ibeam"];
                                     value: root.cfg-cursor-shape;
@@ -5877,6 +6035,7 @@ export component MainWindow inherits Window {
                             SettingField {
                                 label: Lang.t("Blink", "闪烁");
                                 Segmented {
+                                    focus-token: "appearance.cursor.blink";
                                     options: [Lang.t("Follow system", "跟随系统"), Lang.t("On", "开"), Lang.t("Off", "关")];
                                     values: ["system", "on", "off"];
                                     value: root.cfg-cursor-blink;
@@ -5887,6 +6046,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Cursor color", "光标颜色");
                                 description: Lang.t("Empty = theme cursor color (#rrggbb).", "留空 = 主题光标色（#rrggbb）。");
                                 SettingsTextField {
+                                    focus-token: "appearance.cursor.color";
                                     text <=> root.cfg-cursor-color;
                                     placeholder: Lang.t("theme default", "主题默认");
                                     clearable: true;
@@ -5916,6 +6076,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Bold is bright", "粗体使用亮色");
                                 description: Lang.t("ANSI 0–7 bold text uses the bright palette.", "ANSI 0–7 的粗体使用亮色调色板。");
                                 SettingsSwitch {
+                                    focus-token: "appearance.bold.is-bright";
                                     on: root.cfg-bold-is-bright;
                                     toggled => { root.toggle-bold-is-bright(); }
                                 }
@@ -5932,6 +6093,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Bold color", "粗体颜色");
                                 description: Lang.t("Empty = normal foreground; explicit ANSI colors are unaffected.", "留空 = 普通前景色；显式 ANSI 颜色不受影响。");
                                 SettingsTextField {
+                                    focus-token: "appearance.bold.color";
                                     text <=> root.cfg-bold-color;
                                     placeholder: Lang.t("use foreground", "使用前景色");
                                     clearable: true;
@@ -5944,7 +6106,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Terminal ----------------
-                if root.settings-category == 1 : Flickable {
+                if root.settings-category == 1 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -5956,21 +6118,21 @@ export component MainWindow inherits Window {
 
                     changed jump-token => {
                         let min-y = -Math.max(0px, self.content-height - self.height);
-                        if (root.settings-focus == "text") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "text") {
                             self.content-y = Math.max(min-y, Math.min(0px, -text-card.y + 8px));
-                        } else if (root.settings-focus == "scrollback") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "scrollback") {
                             self.content-y = Math.max(min-y, Math.min(0px, -scrollback-card.y + 8px));
-                        } else if (root.settings-focus == "behavior") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "behavior") {
                             self.content-y = Math.max(min-y, Math.min(0px, -behavior-card.y + 8px));
-                        } else if (root.settings-focus == "bell") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "bell") {
                             self.content-y = Math.max(min-y, Math.min(0px, -bell-card.y + 8px));
-                        } else if (root.settings-focus == "scroll") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "scroll") {
                             self.content-y = Math.max(min-y, Math.min(0px, -scrollback-card.y + 8px));
-                        } else if (root.settings-focus == "scrollbar") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "scrollbar") {
                             self.content-y = Math.max(min-y, Math.min(0px, -scrollback-card.y + 8px));
-                        } else if (root.settings-focus == "images") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "images") {
                             self.content-y = Math.max(min-y, Math.min(0px, -images-card.y + 8px));
-                        } else if (root.settings-focus == "keys") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "keys") {
                             self.content-y = Math.max(min-y, Math.min(0px, -keybind-card.y + 8px));
                         }
                     }
@@ -5990,6 +6152,7 @@ export component MainWindow inherits Window {
                                 control-width: 200px;
                                 description: Lang.t("Applies immediately to existing panes.", "立即应用到已有窗格。");
                                 Stepper {
+                                    focus-token: "terminal.text.font-size";
                                     text: "\{root.font-size} px";
                                     minus => { root.bump-font-size(-1); }
                                     plus => { root.bump-font-size(1); }
@@ -6060,6 +6223,7 @@ export component MainWindow inherits Window {
                                     ? Lang.t("Unlimited mode (safe cap 100,000 lines; new panes only).", "无限模式（安全上限 100,000 行；仅新窗格）。")
                                     : Lang.t("Lines kept per pane (new panes only).", "每个窗格保留的行数（仅新窗格）。");
                                 Stepper {
+                                    focus-token: "terminal.scrollback.lines";
                                     text: root.cfg-scrollback-unlimited
                                         ? Lang.t("Unlimited", "无限")
                                         : Lang.t("\{root.scrollback} lines", "\{root.scrollback} 行");
@@ -6071,6 +6235,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Unlimited scrollback", "无限回滚");
                                 description: Lang.t("Safe cap 100,000 lines; preallocated memory per new pane.", "安全上限 100,000 行；每个新窗格预分配内存。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.scrollback.unlimited";
                                     on: root.cfg-scrollback-unlimited;
                                     toggled => { root.toggle-scrollback-unlimited(); }
                                 }
@@ -6088,6 +6253,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Scroll on output", "输出时滚动");
                                 description: Lang.t("Any output pulls the viewport back to the newest line.", "任何输出都把视口拉回最新行。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.scroll.on-output";
                                     on: root.cfg-scroll-output;
                                     toggled => { root.toggle-scroll-output(); }
                                 }
@@ -6096,6 +6262,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Scroll on keystroke", "按键时滚动");
                                 description: Lang.t("Jump to the bottom before sending a key (GNOME default).", "发送按键前先跳到最底部（GNOME 默认）。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.scroll.on-keystroke";
                                     on: root.cfg-scroll-keystroke;
                                     toggled => { root.toggle-scroll-keystroke(); }
                                 }
@@ -6104,6 +6271,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Scrollbar", "滚动条");
                                 description: Lang.t("Right-edge overlay scrollbar policy.", "右侧叠加滚动条策略。");
                                 Segmented {
+                                    focus-token: "terminal.scrollbar.policy";
                                     options: [Lang.t("Always", "始终"), Lang.t("Auto", "自动"), Lang.t("Never", "从不")];
                                     values: ["always", "auto", "never"];
                                     value: root.cfg-scrollbar-policy;
@@ -6120,6 +6288,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Copy on select", "选中即复制");
                                 description: Lang.t("Copy the selection to the clipboard automatically.", "自动把选区复制到剪贴板。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.copy-on-select";
                                     on: root.cfg-copy-on-select;
                                     toggled => { root.toggle-copy-on-select(); }
                                 }
@@ -6128,6 +6297,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Confirm closing multiple sessions", "关闭多个会话前确认");
                                 description: Lang.t("Ask before closing a window with several tabs/panes.", "关闭含多个标签/窗格的窗口前询问。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.confirm-close";
                                     on: root.cfg-confirm-close;
                                     toggled => { root.toggle-confirm-close(); }
                                 }
@@ -6136,6 +6306,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("When closing a tab", "关闭标签时会话");
                                 description: Lang.t("End the shell, or keep it in Background Sessions for reattach.", "结束 shell，或保留到后台会话列表等待重连。");
                                 Segmented {
+                                    focus-token: "terminal.behavior.close-action";
                                     options: [Lang.t("End session", "结束会话"), Lang.t("Keep in background", "后台保留")];
                                     values: ["end", "background"];
                                     value: root.cfg-close-action;
@@ -6146,6 +6317,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Restore session on startup", "启动时恢复会话");
                                 description: Lang.t("Reopen tabs, splits and cwd from the last clean exit (off by default).", "按上次正常退出重新打开标签、分屏与工作目录（默认关闭）。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-session";
                                     on: root.cfg-restore-session;
                                     toggled => { root.toggle-restore-session(); }
                                 }
@@ -6170,6 +6342,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Confirm multi-line paste", "多行粘贴前确认");
                                 description: Lang.t("Show a preview before pasting text with newlines.", "粘贴含换行文本前显示预览。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.confirm-paste";
                                     on: root.cfg-confirm-paste;
                                     toggled => { root.toggle-confirm-paste(); }
                                 }
@@ -6178,6 +6351,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Right click", "右键");
                                 description: Lang.t("Short press acts immediately; long press (250ms) opens the menu.", "短按立即执行；长按（250ms）打开菜单。");
                                 Segmented {
+                                    focus-token: "terminal.behavior.right-click";
                                     options: [Lang.t("Menu", "菜单"), Lang.t("Paste", "粘贴"), Lang.t("Clipboard", "剪贴板"), Lang.t("Off", "关")];
                                     values: ["menu", "paste", "clipboard", "off"];
                                     value: root.cfg-right-click;
@@ -6187,6 +6361,7 @@ export component MainWindow inherits Window {
                             SettingRow {
                                 label: Lang.t("Paste on middle-click", "中键粘贴");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.paste-middle";
                                     on: root.cfg-paste-middle;
                                     toggled => { root.toggle-paste-middle(); }
                                 }
@@ -6195,6 +6370,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Desktop notifications", "桌面通知");
                                 description: Lang.t("notify-send when an inactive tab emits OSC 9 / 777 / BEL.", "非活动标签收到 OSC 9 / 777 / BEL 时调用 notify-send。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.behavior.desktop-notifications";
                                     on: root.cfg-desktop-notifications;
                                     toggled => { root.toggle-desktop-notifications(); }
                                 }
@@ -6208,6 +6384,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Visual bell", "视觉铃");
                                 description: Lang.t("Flash a 1–2px accent border when the active pane receives BEL.", "活动窗格收到 BEL 时闪烁 1–2px 强调边框。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.bell.visual";
                                     on: root.cfg-visual-bell;
                                     toggled => { root.toggle-visual-bell(); }
                                 }
@@ -6216,6 +6393,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Audible bell", "声音铃");
                                 description: Lang.t("Ring the system bell via X11 (falls back to the terminal BEL).", "通过 X11 响系统铃（失败时回退终端 BEL）。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.bell.audible";
                                     on: root.cfg-audible-bell;
                                     toggled => { root.toggle-audible-bell(); }
                                 }
@@ -6230,6 +6408,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Sixel inline images", "Sixel 内联图片");
                                 description: Lang.t("Primary DA advertises parameter 4; 25 MB per image, 16 MP cap.", "主 DA 宣告参数 4；单图上限 25 MB、16 MP。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.images.sixel";
                                     on: root.cfg-sixel;
                                     toggled => { root.toggle-sixel(); }
                                 }
@@ -6238,6 +6417,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("iTerm2 IIP images", "iTerm2 IIP 图片");
                                 description: Lang.t("OSC 1337 File (PNG/JPEG); 20 MB per file, 16 MP cap. Independent of Sixel.", "OSC 1337 File（PNG/JPEG）；单文件上限 20 MB、16 MP。与 Sixel 独立。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.images.iip";
                                     on: root.cfg-iip;
                                     toggled => { root.toggle-iip(); }
                                 }
@@ -6254,6 +6434,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Render HUD", "渲染 HUD");
                                 description: Lang.t("Show FPS, frame time, renderer, GPU-native frames/draw calls, atlas and stage-0 uploads.", "显示 FPS、帧耗时、renderer、GPU-native 帧数/draw calls、atlas 和 stage0 上传量。");
                                 SettingsSwitch {
+                                    focus-token: "terminal.images.render-hud";
                                     on: root.cfg-render-hud;
                                     toggled => { root.toggle-render-hud(); }
                                 }
@@ -6267,6 +6448,7 @@ export component MainWindow inherits Window {
                             SettingField {
                                 label: Lang.t("Backspace", "退格键");
                                 Segmented {
+                                    focus-token: "terminal.keys.backspace";
                                     options: [Lang.t("ASCII DEL (0x7F)", "ASCII DEL（0x7F）"), Lang.t("Control-H (0x08)", "Control-H（0x08）")];
                                     values: ["ascii-delete", "control-h"];
                                     value: root.cfg-backspace-binding;
@@ -6293,7 +6475,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Window ----------------
-                if root.settings-category == 2 : Flickable {
+                if root.settings-category == 2 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -6304,7 +6486,7 @@ export component MainWindow inherits Window {
                     content-height: window-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "window") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "window") {
                             self.content-y = 0px;
                         }
                     }
@@ -6329,6 +6511,7 @@ export component MainWindow inherits Window {
                                     }
                                     ActionBtn {
                                         width: 48px;
+                                        focus-token: "window.tabbar.position-bottom";
                                         label: Lang.t("Bottom", "底部");
                                         clicked => { root.tabbar-position-set("bottom"); }
                                     }
@@ -6348,6 +6531,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Quake mode (F12)", "Quake 模式（F12）");
                                 description: Lang.t("Global drop-down terminal: 70% screen width, 50% height (X11).", "全局下拉终端：屏宽 70%、高 50%（X11）。");
                                 SettingsSwitch {
+                                    focus-token: "window.quake.enabled";
                                     on: root.cfg-quake;
                                     toggled => { root.toggle-quake(); }
                                 }
@@ -6377,7 +6561,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Advanced ----------------
-                if root.settings-category == 3 : Flickable {
+                if root.settings-category == 3 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -6388,7 +6572,7 @@ export component MainWindow inherits Window {
                     content-height: advanced-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "config") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "config") {
                             self.content-y = 0px;
                         }
                     }
@@ -6402,6 +6586,7 @@ export component MainWindow inherits Window {
                             icon: SettingsIconKind.gear;
                             highlighted: root.settings-focus == "config";
                             SettingField {
+                                focus-token: "advanced.config.path";
                                 label: Lang.t("Path", "路径");
                                 Text {
                                     text: root.settings-path;
@@ -6439,6 +6624,7 @@ export component MainWindow inherits Window {
                                 }
                                 ActionBtn {
                                     width: 108px;
+                                    focus-token: "advanced.config.import";
                                     label: Lang.t("Import Config", "导入配置");
                                     font-size: 10px;
                                     clicked => { root.config-import(); }
@@ -6540,7 +6726,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Keys ----------------
-                if root.settings-category == 4 : Flickable {
+                if root.settings-category == 4 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -6551,7 +6737,7 @@ export component MainWindow inherits Window {
                     content-height: hotkeys-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "hotkeys") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "hotkeys") {
                             self.content-y = 0px;
                         }
                     }
@@ -6561,6 +6747,7 @@ export component MainWindow inherits Window {
                         spacing: 10px;
 
                         SettingsCard {
+                            focus-token: "keys.hotkeys.list";
                             title: Lang.t("Keyboard shortcuts", "键盘快捷键");
                             icon: SettingsIconKind.keys;
                             description: Lang.t("Click Edit, then press a chord. Turn on 2-chord to record two chords (Enter saves one). Esc cancels; Backspace restores the default.", "点击“编辑”后按组合键。开启“两段”可录两段（Enter 保存单段）。Esc 取消；退格键恢复默认。");
@@ -6708,7 +6895,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Profiles ----------------
-                if root.settings-category == 7 : Flickable {
+                if root.settings-category == 7 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -6719,7 +6906,7 @@ export component MainWindow inherits Window {
                     content-height: profiles-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "profiles") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "profiles") {
                             self.content-y = 0px;
                         }
                     }
@@ -6851,6 +7038,7 @@ export component MainWindow inherits Window {
                                 }
                                 ActionBtn {
                                     width: 148px;
+                                    focus-token: "profiles.manage";
                                     label: Lang.t("Manage Profiles…", "管理配置…");
                                     font-size: 10px;
                                     clicked => { root.settings-manage-profiles(); }
@@ -7012,7 +7200,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Plugins (API v3) ----------------
-                if root.settings-category == 5 : Flickable {
+                if root.settings-category == 5 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -7023,7 +7211,7 @@ export component MainWindow inherits Window {
                     content-height: plugins-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "plugins") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "plugins") {
                             self.content-y = 0px;
                         }
                     }
@@ -7116,6 +7304,7 @@ export component MainWindow inherits Window {
                         }
 
                         SettingsCard {
+                            focus-token: "plugins.installed";
                             title: Lang.t("Installed plugins", "已安装插件");
 
                             if root.plugin-rows.length == 0 : Text {
@@ -7483,7 +7672,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Vault ----------------
-                if root.settings-category == 6 : Flickable {
+                if root.settings-category == 6 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -7494,7 +7683,7 @@ export component MainWindow inherits Window {
                     content-height: vault-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "vault") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "vault") {
                             self.content-y = 0px;
                         }
                     }
@@ -7528,6 +7717,7 @@ export component MainWindow inherits Window {
                             SettingField {
                                 label: Lang.t("Master password", "主密码");
                                 SettingsTextField {
+                                    focus-token: "vault.master-password";
                                     text <=> root.vault-password;
                                     placeholder: Lang.t("Master password", "主密码");
                                     masked: true;
@@ -7591,7 +7781,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Help ----------------
-                if root.settings-category == 8 : Flickable {
+                if root.settings-category == 8 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -7603,13 +7793,13 @@ export component MainWindow inherits Window {
 
                     changed jump-token => {
                         let min-y = -Math.max(0px, self.content-height - self.height);
-                        if (root.settings-focus == "quickstart") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "quickstart") {
                             self.content-y = 0px;
-                        } else if (root.settings-focus == "paths") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "paths") {
                             self.content-y = Math.max(min-y, Math.min(0px, -help-paths-card.y + 8px));
-                        } else if (root.settings-focus == "version") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "version") {
                             self.content-y = Math.max(min-y, Math.min(0px, -help-version-card.y + 8px));
-                        } else if (root.settings-focus == "limits") {
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "limits") {
                             self.content-y = Math.max(min-y, Math.min(0px, -help-limits-card.y + 8px));
                         }
                     }
@@ -7619,6 +7809,7 @@ export component MainWindow inherits Window {
                         spacing: 10px;
 
                         help-quickstart-card := SettingsCard {
+                            focus-token: "help.quickstart";
                             title: Lang.t("Quick start / Keyboard shortcuts", "快速开始 / 快捷键");
                             description: Lang.t("Default bindings; edit them in Keys. Settings lives in the tab bar gear.", "默认绑定；可在“快捷键”分类中修改。设置入口在标签栏齿轮。");
                             highlighted: root.settings-focus == "quickstart";
@@ -7648,6 +7839,7 @@ export component MainWindow inherits Window {
                             SettingActions {
                                 ActionBtn {
                                     width: 132px;
+                                    focus-token: "help.paths.open";
                                     label: Lang.t("Open Config Folder", "打开配置目录");
                                     font-size: 10px;
                                     clicked => { root.settings-help-open("config"); }
@@ -7706,6 +7898,7 @@ export component MainWindow inherits Window {
                         }
 
                         help-version-card := SettingsCard {
+                            focus-token: "help.version";
                             title: Lang.t("Version information", "版本信息");
                             description: Lang.t("Injected at build time from Cargo and git.", "构建时从 Cargo 与 git 注入。");
                             highlighted: root.settings-focus == "version";
@@ -7717,6 +7910,7 @@ export component MainWindow inherits Window {
                             SettingActions {
                                 ActionBtn {
                                     width: 160px;
+                                    focus-token: "help.doctor";
                                     label: Lang.t("Run Doctor", "运行 Doctor");
                                     clicked => { root.run-doctor(); }
                                 }
@@ -7730,6 +7924,7 @@ export component MainWindow inherits Window {
                         }
 
                         help-limits-card := SettingsCard {
+                            focus-token: "help.limits";
                             title: Lang.t("Known limitations / Documentation", "已知限制 / 更多文档");
                             description: Lang.t("Short list of current boundaries; details live in the repository docs.", "当前边界摘要；细节见仓库文档。");
                             highlighted: root.settings-focus == "limits";
@@ -7775,7 +7970,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Privacy / MCP ----------------
-                if root.settings-category == 9 : Flickable {
+                if root.settings-category == 9 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -7786,7 +7981,7 @@ export component MainWindow inherits Window {
                     content-height: privacy-layout.preferred-height + 10px;
 
                     changed jump-token => {
-                        if (root.settings-focus == "mcp") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "mcp") {
                             self.content-y = 0px;
                         }
                     }
@@ -7804,6 +7999,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Enable MCP", "启用 MCP");
                                 description: Lang.t("Off = no live socket is created and no live tools are exposed. Offline diag tools still work.", "关闭 = 不创建 live socket，也不暴露 live 工具；离线诊断工具仍可用。");
                                 SettingsSwitch {
+                                    focus-token: "privacy.mcp.enabled";
                                     on: root.cfg-mcp-enabled;
                                     toggled => { root.toggle-mcp-enabled(); }
                                 }
@@ -7812,6 +8008,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Read", "读取");
                                 description: Lang.t("Read live_capabilities, live_snapshot, live_list and live_output.", "读取 live_capabilities、live_snapshot、live_list、live_output。");
                                 SettingsSwitch {
+                                    focus-token: "privacy.mcp.read";
                                     on: root.cfg-mcp-read;
                                     toggled => { root.toggle-mcp-read(); }
                                 }
@@ -7820,6 +8017,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Input", "输入");
                                 description: Lang.t("Send text, keys or a command line: live_send_text, live_send_key, live_run.", "写入文本、按键或命令行：live_send_text、live_send_key、live_run。");
                                 SettingsSwitch {
+                                    focus-token: "privacy.mcp.input";
                                     on: root.cfg-mcp-input;
                                     toggled => { root.toggle-mcp-input(); }
                                 }
@@ -7828,6 +8026,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Tabs & focus", "标签与焦点");
                                 description: Lang.t("Create/split/focus/scroll panes: live_new_tab, live_split, live_focus, live_scroll.", "新建、分屏、聚焦、滚动：live_new_tab、live_split、live_focus、live_scroll。");
                                 SettingsSwitch {
+                                    focus-token: "privacy.mcp.tabs";
                                     on: root.cfg-mcp-tabs;
                                     toggled => { root.toggle-mcp-tabs(); }
                                 }
@@ -7836,12 +8035,14 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Destructive", "破坏性操作");
                                 description: Lang.t("close_pane / close_tab / kill. Also requires Tabs (close) or Input (kill).", "close_pane / close_tab / kill；还需要标签分组（关闭）或输入分组（终止）。");
                                 SettingsSwitch {
+                                    focus-token: "privacy.mcp.destructive";
                                     on: root.cfg-mcp-destructive;
                                     toggled => { root.toggle-mcp-destructive(); }
                                 }
                             }
 
                             SettingField {
+                                focus-token: "privacy.mcp.socket";
                                 label: Lang.t("Live socket", "Live socket 路径");
                                 Text {
                                     text: root.mcp-socket-path;
@@ -7883,7 +8084,7 @@ export component MainWindow inherits Window {
                 }
 
                 // ---------------- Labs ----------------
-                if root.settings-category == 10 : Flickable {
+                if root.settings-category == 10 : SettingsPageFlickable {
                     x: settings-body.content-x;
                     y: settings-body.content-y;
                     width: settings-body.content-w;
@@ -7893,7 +8094,7 @@ export component MainWindow inherits Window {
                     content-height: labs-layout.preferred-height + 10px;
                     property <int> jump-token: root.settings-jump-token;
                     changed jump-token => {
-                        if (root.settings-focus == "labs") {
+                        if (SettingsFocus.target == "" && root.settings-focus == "labs") {
                             self.content-y = 0px;
                         }
                     }
@@ -7912,6 +8113,7 @@ export component MainWindow inherits Window {
                                 label: Lang.t("Persistent auto-reconnect", "持续自动重连");
                                 description: Lang.t("Raise the total retry cap to 20 (including normal attempts) and reuse the last backoff step. A reconnect limit of 0 still disables retries. Useful for flaky links; disable if the host keeps rejecting auth.", "把重试总上限提高到 20 次（包含正常次数），并复用最后一档退避；重连次数设为 0 时仍保持关闭。适合不稳定链路；主机持续拒绝认证时请关闭。");
                                 SettingsSwitch {
+                                    focus-token: "labs.persistent-reconnect";
                                     on: root.labs-persistent-reconnect;
                                     toggled => {
                                         root.labs-persistent-reconnect = !root.labs-persistent-reconnect;
