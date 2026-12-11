@@ -2061,6 +2061,19 @@ fn ui_text<'a>(lang: &str, en: &'a str, zh: &'a str) -> &'a str {
     }
 }
 
+/// 设置侧栏的视觉顺序（与 Slint NavItem 顺序一致）。
+const SETTINGS_CATEGORIES: [i32; 10] = [0, 1, 2, 4, 7, 5, 6, 3, 8, 9];
+
+/// 在侧栏顺序里移动 `delta` 个分类，夹在两端的第一个/最后一个。
+fn settings_category_step(current: i32, delta: i32) -> i32 {
+    let index = SETTINGS_CATEGORIES
+        .iter()
+        .position(|c| *c == current)
+        .unwrap_or(0) as i32;
+    let next = (index + delta).clamp(0, SETTINGS_CATEGORIES.len() as i32 - 1) as usize;
+    SETTINGS_CATEGORIES[next]
+}
+
 /// 设置分类显示名；下标就是 Slint 侧的 `settings-category`。
 /// 0=Appearance 1=Terminal 2=Window 3=Advanced 4=Keys 5=Plugins 6=Vault 7=Profiles 8=Help 9=Privacy。
 const SETTINGS_CATS_EN: [&str; 10] = [
@@ -16469,6 +16482,37 @@ fn handle_input(
         }
     }
 
+    // 设置页键盘：Alt+↑/↓ 切分类、Alt+1..9 直达、Ctrl+F 聚焦搜索。
+    if st.ui.get_settings_open() {
+        if alt && !ctrl && !meta {
+            let current = st.ui.get_settings_category();
+            let target = match text {
+                "\u{F700}" => Some(settings_category_step(current, -1)),
+                "\u{F701}" => Some(settings_category_step(current, 1)),
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                    let n = text.parse::<usize>().unwrap_or(1);
+                    Some(SETTINGS_CATEGORIES[(n - 1).min(SETTINGS_CATEGORIES.len() - 1)])
+                }
+                "0" => Some(SETTINGS_CATEGORIES[SETTINGS_CATEGORIES.len() - 1]),
+                _ => None,
+            };
+            if let Some(target) = target {
+                st.ui.set_settings_category(target);
+                st.ui.set_settings_focus("".into());
+                st.ui.set_settings_theme_open(false);
+                st.ui.invoke_settings_category_changed(target);
+                eprintln!("[settings] keyboard category={target}");
+                return;
+            }
+        }
+        if ctrl && !alt && !meta && text.eq_ignore_ascii_case("f") {
+            let token = st.ui.get_settings_search_focus_token().wrapping_add(1);
+            st.ui.set_settings_search_focus_token(token);
+            eprintln!("[settings] keyboard focus search");
+            return;
+        }
+    }
+
     // multi-chord：第一段已在等第二段（`Registry::multi_chord_prefix`）。
     // 2s 内按到完整序列就执行；超时/不匹配就丢弃第一段，当前键继续正常分发。
     // 第一段绝不会被“吞掉后无事发生”——只有存在两段绑定且它本身不是任何
@@ -24142,6 +24186,17 @@ mod tests {
                 "query={query:?} 应命中 {label}: {hits:?}"
             );
         }
+    }
+
+    #[test]
+    fn settings_category_keyboard_step_follows_sidebar_order() {
+        assert_eq!(settings_category_step(0, 1), 1);
+        assert_eq!(settings_category_step(1, 1), 2);
+        assert_eq!(settings_category_step(2, 1), 4);
+        assert_eq!(settings_category_step(4, -1), 2);
+        assert_eq!(settings_category_step(9, 1), 9, "末项夹住");
+        assert_eq!(settings_category_step(0, -1), 0, "首项夹住");
+        assert_eq!(settings_category_step(99, 0), 0, "未知分类回到首项");
     }
 
     #[test]

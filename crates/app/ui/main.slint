@@ -2353,6 +2353,7 @@ export component MainWindow inherits Window {
     callback create-feedback();
     in-out property <string> settings-query: "";
     in property <[string]> settings-results: [];
+    in-out property <int> settings-search-focus-token: 0;
     in-out property <int> settings-result-selected: 0;
     /// 搜索结果点击后要滚动/高亮的卡片锚点（theme/background/cursor/...）。
     in-out property <string> settings-focus: "";
@@ -5199,6 +5200,12 @@ export component MainWindow inherits Window {
                 property <int> refocus-token: root.settings-refocus-token;
                 changed refocus-token => { self.focus(); }
 
+                property <int> search-focus-token: root.settings-search-focus-token;
+                changed search-focus-token => {
+                    settings-search-input.focus();
+                    settings-search-input.select-all();
+                }
+
                 property <length> sidebar-w: Math.max(180px,
                     Math.min(300px, self.width * 0.24));
                 // 不设固定上限：设置页必须跟整个窗口一起放大；只保留最小宽度。
@@ -5278,7 +5285,7 @@ export component MainWindow inherits Window {
                         overflow: elide;
                     }
 
-                    TextInput {
+                    settings-search-input := TextInput {
                         x: 36px;
                         width: parent.width - (root.settings-query == "" ? 46px : 70px);
                         height: parent.height;
