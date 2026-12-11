@@ -14,10 +14,11 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
-- 设置页视觉层级：卡片标题 13px/700 + 线性微图标、说明文字 11px/subtext、
-  卡片 padding 16/spacing 14、圆角 12；字段标题 12.5/500、说明 11px、标签列 270px；
-  侧栏项 36px、active 3px 竖条 + 8% accent 半透明、分组标题 10px/1px 字距；
-  Stepper 数值使用 JetBrains Mono。
+- 设置页视觉层级按参考图放大：卡片标题 15px/700 + 20px Lucide 微图标、
+  说明 12px/subtext、padding 24/spacing 18、卡片间距 20；字段标题 14/500、
+  说明 12px、标签列 300px、控件 44px 高（Stepper 44/36）；侧栏 244–300px、
+  导航 44px、active 3px 竖条 + 8% accent、分组标题 12px/1.2px 字距；
+  设置标题 20px、搜索框 40px；Stepper 数值使用 JetBrains Mono。
 
 
 
