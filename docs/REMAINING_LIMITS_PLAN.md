@@ -1,0 +1,88 @@
+# 剩余已知限制落地计划
+
+更新时间：2026-12-11（目标轮 12）
+范围：README「已知限制」中剩余的 7 条。Codex 审核项（重连 timer/稳定清零/复用
+pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
+
+## 顺序
+
+1. 设置控件级焦点（M，纯 UI，可当天验证）
+2. 滚动历史/屏幕恢复（M，core + session）
+3. 连字/shaping + COLR/SVG（L，渲染核心）
+4. 多页 atlas（L，render-wgpu）
+5. 跨窗口 Tab（L，X11 DnD；Wayland 上游）
+6. IME 矩阵（验证，需真机）
+7. 打包发布/签名/自动更新/Flatpak（M/L，部分需账号/密钥）
+
+## 1. 设置控件级焦点
+
+- 现状：Alt+↑/↓、Alt+1..9、Ctrl+F、搜索 ↑/↓/Enter 已做；跳转仍到卡片。
+- 方案：
+  - `SettingsHit` 增加 `control: &'static str`；catalog 48 条逐条映射。
+  - `SettingField`/`SettingRow` 增加 `focus-token`/`focus-token` 高亮与 `focus()`；
+    TextInput/Stepper/Segmented 用 `focus-token` 变化触发 focus。
+  - `settings-open-result` 设置 `settings-control-focus`；Slint 按 token 聚焦并
+    滚到该行（`absolute-y` 回传或每张卡内 `Flickable.viewport-y`）。
+  - Tab/Shift+Tab 在可见控件间循环；Esc 回搜索/关闭。
+- 验收：e2e 搜索 “cursor color” → 聚焦颜色输入；Tab 循环不进入隐藏控件；
+  中英文结果都落到同一控件。
+
+## 2. 滚动历史/屏幕恢复
+
+- 现状：session v2 只存布局/几何/标题/cwd/Profile/pinned；不存 scrollback/屏幕。
+- 方案：
+  - core 增加 `Term::snapshot_lines(limit)` / `restore_lines(&[LineSnapshot])`，
+    只导出可见属性（文本、样式、宽字符），不导出图片/超链接位置。
+  - session v3 每 Tab 存有界 scrollback（默认 ≤2000 行/窗格，受内存预算限制）；
+    `.bak` 兼容 v2。
+  - 恢复时在 shell 启动前灌入历史（不经 PTY），再接真实输出；进程不恢复。
+  - 上限/裁剪策略写进文档；损坏快照跳过该 Tab 历史而不是整份失败。
+- 验收：单测 roundtrip；e2e 输出 100 行 → 关闭 → 重启 → 能滚回；
+  session 文件尺寸/恢复耗时门禁；2m soak。
+
+## 3. 连字/shaping + COLR/SVG
+
+- 现状：fontdue 逐字形，无 shaping；COLR/SVG 回落单色/占位。
+- 方案：
+  - `rustybuzz` 做 run shaping，按 cell 宽度处理 ligature（默认关，字体支持才开）。
+  - `swash` 或 `skrifa` 读 COLR v0/v1；SVG 走 `resvg` 预栅格化进 glyph atlas。
+  - 新增渲染缓存 key（run text + font + size + features），避免每帧 shape。
+- 验收：Fira Code `->`/`=>` 连字截图；CJK/emoji 宽度不回归；关闭开关零行为变化；
+  e2e_image_display/render_damage + 2m soak。
+
+## 4. 多页 atlas
+
+- 现状：单张 `ATLAS_W` 纹理，满时 reset 重试；单帧超量回退 CPU。
+- 方案：
+  - `xtermo-render-wgpu` 的 atlas 改为 `texture_2d_array`（2–4 页），glyph 记录
+    page+uv；shader 用 `textureSample` 数组；batch 按页拆 draw call。
+  - 页满才 reset；统计 `atlas_pages/evictions`；保留单页快路径。
+- 验收：CJK+italic+多字号混合帧不触发 CPU 回退；GPU snapshot 像素对比；
+  显存上限门禁；e2e_gpu_native + 2m soak。
+
+## 5. 跨窗口 Tab
+
+- 现状：同窗口拖拽/pin 跨组已完成；跨窗口移动未实现。
+- 方案：
+  - X11：XDND source/target（tab MIME + profile/pane 描述），目标窗口接收后
+    迁移 pane runtime（PTY 句柄、尺寸、滚动位置），源窗口删除 Tab。
+  - Wayland：等 winit/Slint DnD 或合成器 data-control；应用内不做假实现。
+  - 先做 “Move tab to new window” 命令作为可测路径，再补拖拽。
+- 验收：两窗口 X11 e2e 迁移后输出/尺寸/焦点正确；源窗口 Tab 关闭；
+  失败回滚不丢 PTY。
+
+## 6. IME 矩阵
+
+- 需真机：GNOME/KDE/sway + fcitx5/ibus + pinyin/RIME；记录
+  preedit/commit/disabled、候选窗位置、Ctrl/Alt 不吞键。
+- 无代码改动前，不用 Xvfb/XIM 宣称验收。
+
+## 7. 打包发布
+
+- 已有 tar.gz/.deb/AppImage 脚本、AUR/Homebrew 文件。
+- 待做：
+  - AppImage 上传 release + sha256；AUR/Homebrew 实际发布（账号）。
+  - 发布签名（minisign/GPG）与 `install-release.sh` 验签。
+  - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
+  - Flatpak manifest（runtime 依赖）与 CI；Snap/APT 仓库后置。
+- 验收：干净容器安装/升级/回滚；签名失败拒绝安装；文档同步 packaging/README。
