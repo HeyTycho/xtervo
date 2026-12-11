@@ -5816,6 +5816,8 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
             Ok(target) => {
                 if let Err(error) = move_tab_to_window(source, target, tab_key, true) {
                     eprintln!("[ui] move tab to new window failed: {error}");
+                    // 空初始化窗口没有用户会话；迁移被拒绝时不要留下空窗/timer。
+                    close_window_now(target, "move-rejected");
                 }
             }
             Err(error) => eprintln!("[ui] in-process new window failed: {error}"),
@@ -5927,6 +5929,9 @@ fn move_tab_to_window(
         }
         // 目标窗口不能已有同 id（正常全局分配不会，但防御损坏/测试布局）。
         runtime::with_window(target, |tst| -> Result<(), String> {
+            if tst.pending_close_window.is_some() {
+                return Err("目标窗口正在关闭确认，先取消或确认再移动".to_string());
+            }
             for id in &ids {
                 if tst.panes.contains_key(id)
                     || tst.ws.tabs.iter().any(|tab| tab.panes().contains(id))
@@ -5953,7 +5958,6 @@ fn move_tab_to_window(
         refresh_views(st);
         rebuild_tabs(st);
         redraw_visible(st);
-        st.ui.invoke_focus_terminal();
         Ok((tab, runtimes))
     })
     .ok_or_else(|| "source window unavailable".to_string())??;
@@ -5978,7 +5982,6 @@ fn move_tab_to_window(
         refresh_views(tst);
         rebuild_tabs(tst);
         redraw_visible(tst);
-        tst.ui.invoke_focus_terminal();
         let tab_panes: Vec<(String, usize)> = tst
             .ws
             .tabs

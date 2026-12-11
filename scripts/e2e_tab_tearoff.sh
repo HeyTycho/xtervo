@@ -33,7 +33,7 @@ for _ in $(seq 1 100); do DISPLAY=$D xdpyinfo >/dev/null 2>&1 && break; sleep .0
 OB=$ROOT/.perf/openbox/usr/bin/openbox
 if [ -x "$OB" ]; then LD_LIBRARY_PATH=$ROOT/.perf/openbox/usr/lib/x86_64-linux-gnu "$OB" >"$OUT/openbox.log" 2>&1 & OP=$!; else OP=""; fi
 sleep .4
-"$BIN" --cols 118 --rows 34 --shell /bin/sh -- -c 'echo TEAR_FIRST; sleep 900' >"$OUT/app.log" 2>&1 & AP=$!
+"$BIN" --cols 118 --rows 34 --shell /bin/sh -- -c 'echo TEAR_FIRST; exec /bin/sh' >"$OUT/app.log" 2>&1 & AP=$!
 cleanup(){ kill "$AP" ${OP:-} "$XP" 2>/dev/null || true; }; trap cleanup EXIT
 W=""
 for _ in $(seq 1 200); do W=$(xwininfo -root -tree 2>/dev/null | grep -i '"xtervo"' | head -1 | awk '{print $1}' || true); [ -n "$W" ] && break; sleep .05; done
@@ -44,6 +44,9 @@ for _ in $(seq 1 100); do [ -S "$OUT/live.sock" ] && break; sleep .05; done
 mcp "$OUT/live.sock" t new_tab '{"window_id":1}'
 sleep .5
 grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" || { echo "未创建第二个 Tab" >&2; exit 2; }
+LIST_BEFORE=$(mcp "$OUT/live.sock" t list '{}')
+MOVE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] for p in w["panes"]); print(ps[-1])' <<<"$LIST_BEFORE")
+SOURCE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] for p in w["panes"]); print(ps[0])' <<<"$LIST_BEFORE")
 # 第二个 Tab 标签中心约 (237,36)；拖到窗口左外侧 (5,36) 松手。
 XCLICK_HOLD_MS=1200 "$XCLICK" 237 36 drag 5 36 >/dev/null 2>&1 & DP=$!
 sleep .7
@@ -54,5 +57,13 @@ COUNT=$(xwininfo -root -tree | grep -ci '"xtervo"' || true)
 [ "$COUNT" -ge 2 ] || { echo "拖出后未新建窗口（count=$COUNT）" >&2; tail -30 "$OUT/app.log" >&2; exit 2; }
 grep -q '\[ui\] tab tear-off from=1' "$OUT/app.log" || { echo "未触发 tear-off" >&2; exit 2; }
 grep -q '\[ui\] moved tab into window=.* panes=1' "$OUT/app.log" || { echo "PTY 未迁移" >&2; exit 2; }
-echo "PASS: Tab tear-off（窗口数=$COUNT，PTY 迁移，输出保留）"
+LIST_AFTER=$(mcp "$OUT/live.sock" t list '{}')
+python3 -c 'import json,sys; d=json.load(sys.stdin); pid=int(sys.argv[1]); assert any(p["pane_id"]==pid for w in d["data"]["windows"] if w["window_id"]==2 for p in w["panes"]), d' "$MOVE_ID" <<<"$LIST_AFTER" || { echo "迁移 pane id 不在新窗口" >&2; exit 2; }
+mcp "$OUT/live.sock" t run "{\"window_id\":2,\"pane_id\":$MOVE_ID,\"command\":\"echo AFTER_TEAR_\$\$\"}" >/dev/null
+sleep .5
+OUT_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":2,\"pane_id\":$MOVE_ID}")
+python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "AFTER_TEAR" in t, t[-500:]' <<<"$OUT_TEXT" || { echo "tear-off 后 PTY 无新输出" >&2; exit 2; }
+SRC_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":1,\"pane_id\":$SOURCE_ID}")
+python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "TEAR_FIRST" in t, t[-500:]' <<<"$SRC_TEXT" || { echo "源剩余 pane 内容丢失" >&2; exit 2; }
+echo "PASS: Tab tear-off（窗口数=$COUNT，同一 PaneId 新输出，源内容保留）"
 echo "shots=$OUT/shots"

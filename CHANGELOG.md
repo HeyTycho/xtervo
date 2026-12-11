@@ -4,6 +4,12 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 跨窗口迁移不再无条件把键盘焦点切到终端，避免目标窗口的口令框失去输入；
+  目标处于关闭确认时拒绝投递；新窗口迁移被拒时立即关闭空窗口，不残留 timer。
+  tear-off/drop e2e 增加同一 PaneId 迁移后新输出与源内容保留断言。
+
+
+
 ### Fixed
 
 - 跨窗口 Tab 迁移改为保留**进程级全局 PaneId**（不再重映射），PTY 唤醒/重绘
