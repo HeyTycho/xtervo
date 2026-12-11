@@ -572,14 +572,24 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
         file.write_all(&json)?;
         file.sync_all()?;
     }
-    // 保留上一代。备份是 best-effort：失败不能阻止新快照提交；成功时
-    // fsync 备份，避免 rename 后崩溃留下只存在于页缓存的上一代。
-    if path.is_file() {
+    // 保留上一代。只在主快照**可解析**时轮换，避免“从 .bak 恢复后第一次保存
+    // 把坏主文件复制到好备份”；备份先写同目录临时文件再原子替换，失败不动旧备份。
+    if path.is_file() && parse_snapshot(path).is_some() {
         let backup = backup_path(path);
-        if std::fs::copy(path, &backup).is_ok() {
-            if let Ok(file) = std::fs::File::open(&backup) {
+        let backup_tmp = backup.with_file_name(format!(
+            "{}.tmp",
+            backup.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let copied = std::fs::copy(path, &backup_tmp).is_ok();
+        if copied {
+            if let Ok(file) = std::fs::File::open(&backup_tmp) {
                 let _ = file.sync_all();
             }
+            if std::fs::rename(&backup_tmp, &backup).is_err() {
+                let _ = std::fs::remove_file(&backup_tmp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&backup_tmp);
         }
     }
     if let Err(error) = std::fs::rename(&tmp, path) {
@@ -1386,6 +1396,42 @@ mod tests {
         std::fs::remove_file(backup_path(&path)).unwrap();
         std::fs::write(&path, b"{corrupt").unwrap();
         assert!(load_v2_from(&path).is_none());
+    }
+
+    #[test]
+    fn corrupt_primary_does_not_overwrite_good_backup_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let first = v2(vec![window(
+            1,
+            geometry(10, 20, 800, 600),
+            false,
+            0,
+            vec![tab("first", 0, false, leaf(Some("/tmp"), None))],
+        )]);
+        let third = v2(vec![window(
+            3,
+            geometry(50, 60, 1000, 700),
+            false,
+            0,
+            vec![tab("third", 0, false, leaf(Some("/tmp"), None))],
+        )]);
+        save_v2_to(&path, &first).unwrap();
+        // 第二次保存才生成上一代备份。
+        save_v2_to(&path, &first).unwrap();
+        let good_backup = std::fs::read(backup_path(&path)).unwrap();
+        std::fs::write(&path, b"{corrupt").unwrap();
+        save_v2_to(&path, &third).unwrap();
+        assert_eq!(
+            load_v2_from(&path),
+            Some(third),
+            "新主快照应正常写入"
+        );
+        assert_eq!(
+            std::fs::read(backup_path(&path)).unwrap(),
+            good_backup,
+            "坏主文件不能覆盖好备份"
+        );
     }
 
     #[test]

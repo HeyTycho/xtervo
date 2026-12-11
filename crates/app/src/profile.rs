@@ -904,6 +904,9 @@ pub struct ProfileStore {
     pub profiles: Vec<Profile>,
     /// 下一个可用 ID（持久化，避免重启后复用已删除的 ID）。
     pub next_id: u64,
+    /// 加载失败（损坏/未来版本/读错误）时记录；此状态禁止覆盖原文件。
+    #[serde(skip)]
+    pub load_error: Option<String>,
 }
 
 impl Default for ProfileStore {
@@ -912,6 +915,7 @@ impl Default for ProfileStore {
             version: VERSION,
             profiles: Vec::new(),
             next_id: 1,
+            load_error: None,
         }
     }
 }
@@ -943,25 +947,40 @@ impl ProfileStore {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                let msg = format!("读取 {} 失败: {e}", path.display());
+                eprintln!("[profile] {msg}；本次空列表，保存被拒绝以保护原文件");
+                return Self {
+                    load_error: Some(msg),
+                    ..Self::default()
+                };
+            }
         };
         let mut store: ProfileStore = match toml::from_str(&text) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!(
-                    "[profile] {} 解析失败，本次用空列表（原文件未改）: {e}",
-                    path.display()
-                );
-                return Self::default();
+                let msg = format!("解析 {} 失败: {e}", path.display());
+                eprintln!("[profile] {msg}；本次空列表，保存被拒绝以保护原文件");
+                return Self {
+                    load_error: Some(msg),
+                    ..Self::default()
+                };
             }
         };
         if store.version > VERSION {
-            eprintln!(
-                "[profile] 文件版本 v{} 比程序新（v{VERSION}），忽略",
+            let msg = format!(
+                "{} 版本 v{} 比程序新（v{VERSION}）",
+                path.display(),
                 store.version
             );
-            return Self::default();
+            eprintln!("[profile] {msg}；忽略并拒绝覆盖");
+            return Self {
+                load_error: Some(msg),
+                ..Self::default()
+            };
         }
         if store.version < VERSION {
             let from = store.version;
@@ -1019,6 +1038,11 @@ impl ProfileStore {
     }
 
     pub fn save_to_checked(&self, path: &Path) -> Result<(), String> {
+        if let Some(error) = &self.load_error {
+            return Err(format!(
+                "Profile 库加载失败，拒绝覆盖原文件（{error}）；请先修复或移走原文件"
+            ));
+        }
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)
@@ -1435,6 +1459,33 @@ auth = "agent"
         assert!(s.add(sample("work")).is_err(), "同名要拒绝");
         assert!(s.add(sample("   ")).is_err(), "空名要拒绝");
         assert_eq!(s.profiles.len(), 2);
+    }
+
+    #[test]
+    fn corrupt_store_is_read_only_and_keeps_original_bytes() {
+        let dir = tmpdir("profile-corrupt-readonly");
+        let path = dir.join("profiles.toml");
+        std::fs::write(&path, b"this is not toml \xff\n").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = ProfileStore::load_from(&path);
+        assert!(store.load_error.is_some(), "损坏文件必须进入只读状态");
+        let err = store.save_to_checked(&path).unwrap_err();
+        assert!(err.contains("拒绝覆盖"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "原文件不能被覆盖");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_store_is_read_only() {
+        let dir = tmpdir("profile-future-readonly");
+        let path = dir.join("profiles.toml");
+        std::fs::write(&path, format!("version = {}\nprofiles = []\nnext_id = 1\n", VERSION + 1)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = ProfileStore::load_from(&path);
+        assert!(store.load_error.is_some());
+        assert!(store.save_to_checked(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

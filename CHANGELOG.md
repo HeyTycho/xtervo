@@ -6,6 +6,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- Profile 库损坏/未来版本/读失败时进入**只读保护**：保留错误状态，`save_checked`
+  拒绝覆盖原文件（新增损坏/未来版本单测），避免空库覆盖真实配置。
+- session 备份轮换只复制**可解析**的主快照，并先写同目录临时文件再原子替换；
+  从 `.bak` 恢复后保存坏主文件不再污染好备份（新增测试）。
+
+
+
+### Fixed
+
 - 自动重连状态改为 **per-pane**（attempts/timer/稳定 timer 都以 pane 为键）：
   同一 Profile 的两个 pane 不再互相取消重试；关闭/转后台/重开 pane 会清理
   自己的 timer，避免到点又开新 Tab。
