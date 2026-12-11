@@ -8093,6 +8093,8 @@ dependencies = [
  "parking_lot",
  "png",
  "portable-pty",
+ "serde",
+ "serde_json",
  "tokio",
  "unicode-segmentation",
  "unicode-width",

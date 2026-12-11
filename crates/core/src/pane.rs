@@ -66,6 +66,10 @@ use crate::mouse::{self, MouseAction, MouseEvent};
 use crate::osc::OscScanner;
 use crate::palette::Palette;
 use crate::recording::{Recorder, RecorderHandle, RecordingExport, RecordingStatus};
+use crate::scrollback::{
+    capture_scrollback, restore_scrollback, RestoreError, RestoreReport, ScrollbackSnapshot,
+    SnapshotError,
+};
 use crate::sixel::{rewrite_da1, SixelEvent, SixelFilter, SixelImage};
 
 const READ_CHUNK: usize = 32 * 1024;
@@ -96,6 +100,8 @@ const MOUSE_RELEASE_RESERVE_CHUNKS: usize = 1;
 const PULL_TIMEOUT: Duration = Duration::from_millis(100);
 /// copy/search/contents 这类同步问 actor 的调用上限；超时返回空结果而不是卡 UI。
 const CTRL_REPLY_TIMEOUT: Duration = Duration::from_millis(200);
+/// 快照导出/恢复可能复制上万行，给 actor 更宽裕的同步回复窗口（仍然有界）。
+const SNAPSHOT_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// ctrl 通道投递上限：actor 忙时 UI 最多等这么久，超时丢弃并计数（不无限阻塞）。
 const CTRL_SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -668,6 +674,16 @@ enum Ctrl {
     SearchClear,
     /// 取全部内容（回滚 + 视口），保存到文件用。
     Contents(Sender<Option<String>>),
+    /// 导出有界回滚/屏幕快照（session v3 恢复用；不经过 UI 帧）。
+    ExportScrollback {
+        history_limit: usize,
+        reply: Sender<ScrollbackSnapshot>,
+    },
+    /// 把快照恢复到**空 Term**；必须在真实输出之前投递。
+    RestoreScrollback {
+        snapshot: Box<ScrollbackSnapshot>,
+        reply: Sender<Result<RestoreReport, RestoreError>>,
+    },
     /// UI 拉帧：请求 ID 用于丢弃“上一帧超时后才回来”的迟到响应。
     Pull {
         id: u64,
@@ -1241,6 +1257,70 @@ impl PaneHandle {
                     CTRL_REPLY_TIMEOUT.as_millis()
                 );
                 None
+            }
+        }
+    }
+
+    /// 导出回滚 + 可见屏的有界快照（最多等 actor 2s；超时返回错误）。
+    ///
+    /// `history_limit` 只限制历史行；可见屏始终完整。硬上限见
+    /// [`crate::scrollback::MAX_SNAPSHOT_HISTORY_LIMIT`] /
+    /// [`crate::scrollback::MAX_SNAPSHOT_CELLS`]。
+    pub fn export_scrollback(
+        &self,
+        history_limit: usize,
+    ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        let (tx, rx) = bounded(1);
+        if !self.send_ctrl(Ctrl::ExportScrollback {
+            history_limit,
+            reply: tx,
+        }) {
+            return Err(SnapshotError::PaneUnavailable);
+        }
+        match rx.recv_timeout(SNAPSHOT_REPLY_TIMEOUT) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(_) => {
+                self.stats
+                    .ctrl_reply_timeouts
+                    .fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "[pty] export_scrollback 回复超时（{}ms）",
+                    SNAPSHOT_REPLY_TIMEOUT.as_millis()
+                );
+                Err(SnapshotError::PaneUnavailable)
+            }
+        }
+    }
+
+    /// 把快照恢复到 pane 的**空** `Term`，返回截断/损坏单元格统计。
+    ///
+    /// **顺序契约**：必须在 shell/transport 产生任何真实输出之前调用。
+    /// actor 会校验 Term 仍然全新；已有输出时返回
+    /// [`RestoreError::TermNotEmpty`] 且不覆盖现有内容。本地 PTY spawn 后 shell
+    /// 可能立刻输出 prompt，因此 session v3 接线时需要“暂停后端输出 → restore →
+    /// 放行输出”的顺序（或先构造空 Term 再启动后端）。
+    pub fn restore_scrollback(
+        &self,
+        snapshot: ScrollbackSnapshot,
+    ) -> Result<RestoreReport, RestoreError> {
+        let (tx, rx) = bounded(1);
+        if !self.send_ctrl(Ctrl::RestoreScrollback {
+            snapshot: Box::new(snapshot),
+            reply: tx,
+        }) {
+            return Err(RestoreError::PaneUnavailable);
+        }
+        match rx.recv_timeout(SNAPSHOT_REPLY_TIMEOUT) {
+            Ok(result) => result,
+            Err(_) => {
+                self.stats
+                    .ctrl_reply_timeouts
+                    .fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "[pty] restore_scrollback 回复超时（{}ms）",
+                    SNAPSHOT_REPLY_TIMEOUT.as_millis()
+                );
+                Err(RestoreError::PaneUnavailable)
             }
         }
     }
@@ -4413,6 +4493,29 @@ impl Actor {
             }
             Ctrl::Contents(reply) => {
                 let _ = reply.send(Some(self.contents()));
+                true
+            }
+            Ctrl::ExportScrollback {
+                history_limit,
+                reply,
+            } => {
+                // 纯读 grid，不消费 damage；导出本身不改变任何终端状态。
+                let _ = reply.send(capture_scrollback(&self.term, history_limit));
+                true
+            }
+            Ctrl::RestoreScrollback { snapshot, reply } => {
+                let result = restore_scrollback(&mut self.term, &snapshot);
+                if result.is_ok() {
+                    // grid 是恢复函数直接写的，actor 必须强制下一次整屏重取；
+                    // 同时刷新所有无锁快照，避免 UI 短暂读到旧光标/历史行数。
+                    self.force_full = true;
+                    self.search_span = None;
+                    self.store_cursor();
+                    self.store_grid_lines();
+                    self.sync_scroll();
+                    self.wake.notify();
+                }
+                let _ = reply.send(result);
                 true
             }
             Ctrl::SetTheme(palette) => {

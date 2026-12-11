@@ -18,6 +18,7 @@ pub mod osc;
 pub mod palette;
 pub mod pane;
 pub mod recording;
+pub mod scrollback;
 pub mod sixel;
 pub mod transport;
 
@@ -41,4 +42,10 @@ pub use pane::{
     PaneHandle, ScrollPosition, SearchHit, SearchOptions, MAX_OUTPUT_FILTER_BYTES,
 };
 pub use recording::{Recorder, RecordingExport, RecordingStatus, DEFAULT_RECORDING_CAPACITY_BYTES};
+pub use scrollback::{
+    capture_scrollback, restore_scrollback, CellSnapshot, CursorSnapshot, LineSnapshot,
+    RestoreError, RestoreReport, ScrollbackSnapshot, SnapshotColor, SnapshotError,
+    ZeroWidthSnapshot, DEFAULT_SNAPSHOT_HISTORY_LIMIT, MAX_SNAPSHOT_CELLS,
+    MAX_SNAPSHOT_HISTORY_LIMIT, SNAPSHOT_VERSION,
+};
 pub use sixel::{SixelEvent, SixelFilter, SixelImage};
