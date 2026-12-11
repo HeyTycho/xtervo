@@ -275,7 +275,7 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - Tab pin 是“固定到左侧 pinned 区”，不是窗口置顶；pinned 组内顺序仍可拖动，但不能跨到
   unpinned 组。
 - Profile 外观覆盖是 per-pane 的“pin”：Profile 显式设置后，全局字号/主题/光标改动不会
-  刷新该 pane；清空 Profile 对应字段后新开 Tab 即回到继承。
+  刷新该 pane；表单提供“跟随全局”一键清空覆盖，新开 Tab 即回到继承。
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；但 **AUR/Homebrew 尚未发布，
   AppImage 尚未上传 release**。自动更新、崩溃报告、Flatpak/Snap、发布签名与

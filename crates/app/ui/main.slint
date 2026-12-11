@@ -8685,12 +8685,36 @@ export component MainWindow inherits Window {
             visible: root.form-kind != 2
                 || (116px + serial-body-h + 8px + 110px <= form-h - 82px);
 
-            Text {
-                height: 14px;
-                text: Lang.t("Appearance · empty = inherit global", "外观 · 留空 = 继承全局");
-                color: Palette.colors.subtext;
-                font-size: 11px;
-                vertical-alignment: center;
+            HorizontalLayout {
+                height: 16px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Lang.t("Appearance · empty = inherit global", "外观 · 留空 = 继承全局");
+                    color: Palette.colors.subtext;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                follow-hit := TouchArea {
+                    width: 76px;
+                    height: 100%;
+                    clicked => {
+                        root.form-font-size = "";
+                        root.form-scrollback = "";
+                        root.form-cursor-shape = "";
+                        root.form-cursor-blink = "";
+                        root.form-theme = "";
+                    }
+                }
+                Text {
+                    width: 76px;
+                    text: Lang.t("Follow global", "跟随全局");
+                    color: follow-hit.has-hover ? Palette.colors.accent : Palette.colors.subtext;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
             }
             HorizontalLayout {
                 height: 26px;

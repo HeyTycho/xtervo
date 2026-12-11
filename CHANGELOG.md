@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- Profile 表单的外观覆盖区新增 **跟随全局**：一键清空字号/历史/光标/闪烁/主题
+  覆盖，保存后新开 Tab 即继承全局外观。
+
+
+
+### Changed
+
 - 视觉铃跟随系统 **reduced motion**：GNOME/GTK `enable-animations=false` 时
   不再闪烁（`gsettings` 不可用时按正常动画处理）。
 - README 已知限制只保留应用内可执行项；Wayland 定位/剪贴板/DnD、进程恢复等
