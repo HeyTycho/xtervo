@@ -426,6 +426,46 @@ impl Workspace {
         true
     }
 
+    /// 拖拽落点移动到任意 gap（0..=len），跨 pinned 边界时自动切换 pin：
+    /// - pinned 拖到 unpinned 区 → unpin；unpinned 拖到 pinned 区 → pin；
+    /// - gap 正好在边界（pinned_count）时按源组处理，用于组内排到末尾/开头。
+    pub fn move_tab_to_gap(&mut self, from: usize, gap: usize) -> bool {
+        let n = self.tabs.len();
+        if from >= n || gap > n {
+            return false;
+        }
+        let pinned_count = self.pinned_count();
+        let from_pinned = self.tabs[from].pinned;
+        let target_pinned = if from_pinned {
+            gap <= pinned_count
+        } else {
+            gap < pinned_count
+        };
+        let mut tab = self.tabs.remove(from);
+        let boundary = self.pinned_count();
+        let mut to = if gap > from { gap - 1 } else { gap };
+        if target_pinned != from_pinned {
+            tab.pinned = target_pinned;
+            if target_pinned {
+                to = to.min(boundary);
+            } else {
+                to = to.max(boundary);
+            }
+        }
+        to = to.min(self.tabs.len());
+        if !target_pinned {
+            to = to.max(boundary).min(self.tabs.len());
+        }
+        if from == to && target_pinned == from_pinned {
+            // 放回原位：把 Tab 插回去并视为无变化。
+            self.tabs.insert(from, tab);
+            return false;
+        }
+        self.tabs.insert(to, tab);
+        self.track_active_after_move(from, to);
+        true
+    }
+
     /// 根据 remove+insert 的位置修正 active 下标（调用前已修改 tabs）。
     fn track_active_after_move(&mut self, from: usize, to: usize) {
         if self.active == from {
@@ -838,6 +878,41 @@ mod tests {
         assert!(!ws.move_tab(2, 0));
         assert!(ws.move_tab(3, 2));
         assert_eq!(titles(&ws), vec!["c", "a", "d", "b"]);
+    }
+
+    #[test]
+    fn drag_gap_crosses_pin_boundary_and_toggles_pin() {
+        let mut ws = Workspace::new();
+        let mut a = Tab::single(1, "a");
+        let b = Tab::single(2, "b");
+        let c = Tab::single(3, "c");
+        let d = Tab::single(4, "d");
+        a.pinned = true;
+        let mut b = b;
+        b.pinned = true;
+        ws.tabs = vec![a, b, c, d];
+        ws.active = 0;
+
+        // a（pinned）拖到 c 后：离开 pinned 区 → unpin，active 跟着 a。
+        assert!(ws.move_tab_to_gap(0, 3));
+        assert_eq!(titles(&ws), vec!["b", "c", "a", "d"]);
+        assert!(!ws.tabs[2].pinned);
+        assert_eq!(ws.tabs[ws.active].title, "a");
+
+        // a（unpinned）拖到 pinned 区最前：pin。
+        assert!(ws.move_tab_to_gap(2, 0));
+        assert_eq!(titles(&ws), vec!["a", "b", "c", "d"]);
+        assert!(ws.tabs[0].pinned);
+        assert_eq!(ws.tabs[ws.active].title, "a");
+
+        // 放回原位（gap=from / from+1）不算移动。
+        assert!(!ws.move_tab_to_gap(1, 1));
+        assert!(!ws.move_tab_to_gap(1, 2));
+
+        // d（unpinned）拖到最前：pin 到 pinned 区开头。
+        assert!(ws.move_tab_to_gap(3, 0));
+        assert_eq!(titles(&ws), vec!["d", "a", "b", "c"]);
+        assert!(ws.tabs[0].pinned);
     }
 
     #[test]

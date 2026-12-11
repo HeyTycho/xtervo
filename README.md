@@ -272,8 +272,6 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史和
   屏幕内容。`restore_session_on_startup=true` 时每 2s autosave；异常退出通过
   running marker 检测并恢复。
-- Tab pin 是“固定到左侧 pinned 区”，不是窗口置顶；pinned 组内顺序仍可拖动，但不能跨到
-  unpinned 组。
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；但 **AUR/Homebrew 尚未发布，
   AppImage 尚未上传 release**。自动更新、崩溃报告、Flatpak/Snap、发布签名与

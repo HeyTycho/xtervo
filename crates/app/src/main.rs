@@ -11232,28 +11232,6 @@ fn drag_target(drag_x: f32, strip_w: f32, n: usize) -> usize {
     idx.min(n - 1)
 }
 
-/// 组内落点：pinned 只能落在 pinned 区，unpinned 只能落在 unpinned 区。
-/// 返回最终 workspace 下标；落在另一组、原地或越界返回 None（不移动/不亮插入线）。
-fn drag_target_in_group(
-    drag_x: f32,
-    strip_w: f32,
-    n: usize,
-    pinned_count: usize,
-    from: usize,
-) -> Option<usize> {
-    if n == 0 || from >= n {
-        return None;
-    }
-    let pinned_count = pinned_count.min(n);
-    let target = drag_target(drag_x, strip_w, n);
-    let (lo, hi) = if from < pinned_count {
-        (0, pinned_count)
-    } else {
-        (pinned_count, n)
-    };
-    (target >= lo && target < hi && target != from).then_some(target)
-}
-
 /// 最终下标 → 视觉插入边界（0..=n）：插在目标 Tab 前/后。
 fn drag_gap_index(from: usize, target: usize) -> usize {
     if target < from {
@@ -20966,13 +20944,15 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             if from >= n {
                 return;
             }
-            let target = drag_target_in_group(drag_x, strip_w, n, st.ws.pinned_count(), from);
+            let target =
+                Some(drag_target(drag_x, strip_w, n)).filter(|target| *target != from);
             let Some(target) = target else {
-                eprintln!("[ui] tab drop blocked from={from} x={drag_x:.1} strip={strip_w:.1}");
+                eprintln!("[ui] tab drop ignored from={from} x={drag_x:.1} strip={strip_w:.1}");
                 return;
             };
-            if st.ws.move_tab(from, target) {
-                eprintln!("[ws] reorder tab {from} → {target}");
+            let gap = drag_gap_index(from, target);
+            if st.ws.move_tab_to_gap(from, gap) {
+                eprintln!("[ws] reorder tab {from} → gap {gap} (target {target})");
                 rebuild_tabs(st);
             }
         });
@@ -20989,8 +20969,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 return;
             }
             let from = from as usize;
-            let target =
-                drag_target_in_group(drag_x, strip_w, n, st.ws.pinned_count(), from);
+            let target = Some(drag_target(drag_x, strip_w, n))
+                .filter(|target| *target != from);
             let gap: i32 = target
                 .map(|t| drag_gap_index(from, t) as i32)
                 .unwrap_or(-1);
@@ -24626,36 +24606,6 @@ mod tests {
         assert_eq!(drag_target(5000.0, strip, 3), 2);
         // 单 Tab 永远 0
         assert_eq!(drag_target(100.0, 100.0, 1), 0);
-    }
-
-    #[test]
-    fn drag_target_respects_pinned_groups() {
-        // 5 Tab（2 pinned + 3 unpinned），每槽 100px + 4px spacing + 8px padding。
-        let strip = 5.0 * 100.0 + 4.0 * 4.0 + 8.0;
-        let slot = strip / 5.0;
-        let x_at = |slot_index: usize| slot_index as f32 * slot + 2.0;
-
-        // pinned 拖动：只能落在 0..pinned_count-1；原地/跨组/越界都 None。
-        assert_eq!(drag_target_in_group(x_at(0), strip, 5, 2, 0), None);
-        assert_eq!(drag_target_in_group(x_at(1), strip, 5, 2, 0), Some(1));
-        assert_eq!(drag_target_in_group(x_at(2), strip, 5, 2, 0), None);
-        assert_eq!(drag_target_in_group(x_at(4), strip, 5, 2, 0), None);
-        assert_eq!(drag_target_in_group(x_at(0), strip, 5, 2, 1), Some(0));
-        assert_eq!(drag_target_in_group(x_at(2), strip, 5, 2, 1), None);
-
-        // unpinned 拖动：只能落在 pinned_count..n-1。
-        assert_eq!(drag_target_in_group(x_at(0), strip, 5, 2, 4), None);
-        assert_eq!(drag_target_in_group(x_at(1), strip, 5, 2, 4), None);
-        assert_eq!(drag_target_in_group(x_at(2), strip, 5, 2, 4), Some(2));
-        assert_eq!(drag_target_in_group(x_at(3), strip, 5, 2, 4), Some(3));
-        assert_eq!(drag_target_in_group(x_at(4), strip, 5, 2, 4), None);
-        assert_eq!(drag_target_in_group(x_at(3), strip, 5, 2, 3), None);
-
-        // 全 unpinned / 非法输入。
-        assert_eq!(drag_target_in_group(x_at(3), strip, 5, 0, 0), Some(3));
-        assert_eq!(drag_target_in_group(x_at(0), strip, 5, 5, 4), Some(0));
-        assert_eq!(drag_target_in_group(x_at(0), strip, 0, 0, 0), None);
-        assert_eq!(drag_target_in_group(x_at(0), strip, 5, 2, 9), None);
     }
 
     #[test]

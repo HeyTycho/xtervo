@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Added
+
+- Tab 拖拽支持跨 pinned/unpinned 组：pinned 拖到 unpinned 区自动 unpin，
+  反向拖进 pinned 区自动 pin，落点 gap 精确插入；新增 Workspace 单测并更新
+  `e2e_tab_pin_drag.sh`（跨组不再 blocked）。
+
+
+
 ### Changed
 
 - Profile 表单的外观覆盖区新增 **跟随全局**：一键清空字号/历史/光标/闪烁/主题

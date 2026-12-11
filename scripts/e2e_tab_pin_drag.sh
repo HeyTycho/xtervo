@@ -7,7 +7,7 @@
 #   2. Unpin Tab → 回到第一个 unpinned 前；截图可见 pin 角标与分组顺序；
 #   3. 正常关闭写 session.json（pinned 字段 additive），重启恢复 pinned 顺序；
 #   4. 拖拽中间态截图：半透明 ghost + 2px accent 插入线；松手后排序；
-#   5. pinned 拖到 unpinned / 反向拖动：不亮线、不移动；
+#   5. pinned 拖到 unpinned 会 unpin 并移动；反向拖动会 pin；
 #   6. 拖拽中按 Esc：取消并复位，松手不排序。
 #
 # 用法：
@@ -257,7 +257,7 @@ wait "$DRAG_PID" || true
 sleep 0.7
 shot 08-drag-reordered
 grep -q 'tab drag from=3 .*target=2' "$OUT/app_B.log" || { echo "拖拽未实时算出 target=2" >&2; tail -120 "$OUT/app_B.log" >&2; exit 2; }
-grep -q '\[ws\] reorder tab 3 → 2' "$OUT/app_B.log" || { echo "拖拽松手未排序" >&2; exit 2; }
+grep -q '\[ws\] reorder tab 3 → gap 2' "$OUT/app_B.log" || { echo "拖拽松手未排序" >&2; exit 2; }
 AFTER=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
 [ "$AFTER" -eq $((BEFORE + 1)) ] || { echo "合法拖拽 reorder 次数异常 $BEFORE→$AFTER" >&2; exit 2; }
 
@@ -284,29 +284,29 @@ assert cb >= ca + 16, f"未见 2px accent 插入线: {ca} -> {cb}"
 print(f"  visual ok: diff_pixels={changed} accent={ca}->{cb}")
 PY
 
-echo "== 5. pinned 跨组：T3(pinned) 拖到 T2(unpinned) 不移动/不亮线 =="
+echo "== 5. pinned 跨组：T3(pinned) 拖到 T2(unpinned) → unpin 并移动 =="
 BEFORE=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
 XCLICK_HOLD_MS=900 "$XCLICK" "$(tab_x 0)" "$tab_y" drag "$(tab_x 3)" "$tab_y" >/dev/null 2>&1 &
 DRAG_PID=$!
 sleep 0.45
-shot 09-pinned-cross-blocked
+shot 09-pinned-cross-unpin
 wait "$DRAG_PID" || true
 sleep 0.5
-grep -q 'tab drag from=0 .*target=blocked' "$OUT/app_B.log" || { echo "pinned 跨组未判 blocked" >&2; exit 2; }
+grep -q '\[ws\] reorder tab 0 → gap 4' "$OUT/app_B.log" || { echo "pinned 跨组未 unpin 移动" >&2; exit 2; }
 AFTER=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
-[ "$AFTER" -eq "$BEFORE" ] || { echo "pinned 跨组被错误排序" >&2; exit 2; }
+[ "$AFTER" -eq $((BEFORE + 1)) ] || { echo "pinned 跨组未只排序一次" >&2; exit 2; }
 
-echo "== 6. unpinned 拖进 pinned 区：同样 blocked，不移动 =="
+echo "== 6. unpinned 拖进 pinned 区：T3 拖到 T4 前 → pin =="
 BEFORE=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
 XCLICK_HOLD_MS=900 "$XCLICK" "$(tab_x 3)" "$tab_y" drag "$(tab_x 0)" "$tab_y" >/dev/null 2>&1 &
 DRAG_PID=$!
 sleep 0.45
-shot 10-unpinned-cross-blocked
+shot 10-unpinned-cross-pin
 wait "$DRAG_PID" || true
 sleep 0.5
-grep -q 'tab drag from=3 .*target=blocked' "$OUT/app_B.log" || { echo "unpinned 跨组未判 blocked" >&2; exit 2; }
+grep -q '\[ws\] reorder tab 3 → gap 0' "$OUT/app_B.log" || { echo "unpinned 跨组未 pin 移动" >&2; exit 2; }
 AFTER=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
-[ "$AFTER" -eq "$BEFORE" ] || { echo "unpinned 跨组被错误排序" >&2; exit 2; }
+[ "$AFTER" -eq $((BEFORE + 1)) ] || { echo "unpinned 跨组未只排序一次" >&2; exit 2; }
 
 echo "== 7. 拖拽中 Esc：取消并复位，松手不排序 =="
 BEFORE=$(grep -c '\[ws\] reorder tab' "$OUT/app_B.log" || true)
@@ -345,7 +345,7 @@ import json, sys
 snap = json.load(open(sys.argv[1]))
 rows = snap["windows"][0]["tabs"] if snap.get("windows") else snap["tabs"]
 tabs = [(t["title"], bool(t.get("pinned", False))) for t in rows]
-# 合法拖拽后：T3,T4(pinned) + T1,T2；两次跨组与 Esc 均不应改变它。
+# 跨组 unpin 后再 pin 回原位，Esc 取消不改变：T3,T4(pinned) + T1,T2。
 assert tabs == [("T3", True), ("T4", True), ("T1", False), ("T2", False)], tabs
 print("  final session ok:", tabs)
 PY
