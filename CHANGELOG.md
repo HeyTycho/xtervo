@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Added
 
+- 设置搜索支持键盘导航：↑/↓ 选择结果、Enter 打开选中项；结果行高亮并自动
+  滚动到可见位置。跳转目标仍是设置卡片（控件级焦点待补）。
+
+
+
+### Added
+
 - Tab 拖拽支持跨 pinned/unpinned 组：pinned 拖到 unpinned 区自动 unpin，
   反向拖进 pinned 区自动 pin，落点 gap 精确插入；新增 Workspace 单测并更新
   `e2e_tab_pin_drag.sh`（跨组不再 blocked）。

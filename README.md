@@ -267,8 +267,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   COLR/SVG 彩色 emoji 仍会回落单色/占位。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3，
   GNOME 46 + fcitx5（pinyin）已实测提交中文；其他合成器/输入法仍需矩阵验证。
-- 设置页的搜索跳转仍定位到设置卡片而不是单个控件，键盘焦点遍历（Tab/方向键）
-  仍以鼠标点击/搜索为主。
+- 设置页搜索支持 ↑/↓ 选择结果、Enter 打开，但跳转仍定位到设置卡片而不是单个
+  控件；控件间的 Tab 焦点链仍未完成。
 - 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史和
   屏幕内容。`restore_session_on_startup=true` 时每 2s autosave；异常退出通过
   running marker 检测并恢复。

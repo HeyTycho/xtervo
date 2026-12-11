@@ -2353,6 +2353,7 @@ export component MainWindow inherits Window {
     callback create-feedback();
     in-out property <string> settings-query: "";
     in property <[string]> settings-results: [];
+    in-out property <int> settings-result-selected: 0;
     /// 搜索结果点击后要滚动/高亮的卡片锚点（theme/background/cursor/...）。
     in-out property <string> settings-focus: "";
     /// Rust 每次跳转自增；Slint 在 changed 里把 Flickable 滚到锚点。
@@ -5288,21 +5289,36 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                         edited => {
                             root.settings-theme-open = false;
+                            root.settings-result-selected = 0;
                             root.settings-filter(self.text);
                         }
                         accepted => {
                             if (root.settings-results.length > 0) {
-                                root.settings-open-result(0);
+                                root.settings-open-result(
+                                    Math.min(root.settings-result-selected,
+                                             root.settings-results.length - 1));
                             }
                         }
                         key-pressed(event) => {
                             if (event.text == "\u{1b}") {
                                 if (root.settings-query != "") {
                                     root.settings-query = "";
+                                    root.settings-result-selected = 0;
                                     root.settings-filter("");
                                 } else {
                                     root.close-settings();
                                 }
+                                return EventResult.accept;
+                            }
+                            if (event.text == "\u{F701}" && root.settings-results.length > 0) {
+                                root.settings-result-selected = Math.min(
+                                    root.settings-result-selected + 1,
+                                    root.settings-results.length - 1);
+                                return EventResult.accept;
+                            }
+                            if (event.text == "\u{F700}" && root.settings-results.length > 0) {
+                                root.settings-result-selected = Math.max(
+                                    0, root.settings-result-selected - 1);
                                 return EventResult.accept;
                             }
                             EventResult.reject
@@ -7790,8 +7806,8 @@ export component MainWindow inherits Window {
                             text: root.settings-results.length == 0
                                 ? Lang.t("No matches", "无匹配")
                                 : (root.settings-results.length == 1
-                                    ? Lang.t("1 match — click to jump", "1 个结果 — 点击跳转")
-                                    : Lang.t("\{root.settings-results.length} matches — click to jump", "\{root.settings-results.length} 个结果 — 点击跳转"));
+                                    ? Lang.t("1 match — ↑/↓ then Enter", "1 个结果 — ↑/↓ 选择后 Enter")
+                                    : Lang.t("\{root.settings-results.length} matches — ↑/↓ then Enter", "\{root.settings-results.length} 个结果 — ↑/↓ 选择后 Enter"));
                             color: Palette.colors.muted;
                             font-size: 10px;
                             vertical-alignment: center;
@@ -7803,6 +7819,8 @@ export component MainWindow inherits Window {
                             interactive: true;
                             content-width: self.width;
                             content-height: root.settings-results.length * 30px;
+                            viewport-y: Math.max(0px,
+                                (root.settings-result-selected + 1) * 30px - self.height);
 
                             VerticalLayout {
                                 width: 100%;
@@ -7810,21 +7828,27 @@ export component MainWindow inherits Window {
                                 for item[i] in root.settings-results : Rectangle {
                                     height: 30px;
                                     border-radius: 5px;
-                                    background: search-result-hit.has-hover
-                                        ? Palette.colors.hover
-                                        : transparent;
+                                    property <bool> selected: i == root.settings-result-selected;
+                                    background: selected
+                                        ? Palette.colors.accent.with-alpha(0.16)
+                                        : (search-result-hit.has-hover
+                                            ? Palette.colors.hover
+                                            : transparent);
                                     Text {
                                         x: 8px;
                                         width: parent.width - 16px;
                                         height: parent.height;
                                         text: item;
-                                        color: Palette.colors.text;
+                                        color: selected ? Palette.colors.accent : Palette.colors.text;
                                         font-size: 11px;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
                                     search-result-hit := TouchArea {
-                                        clicked => { root.settings-open-result(i); }
+                                        clicked => {
+                                            root.settings-result-selected = i;
+                                            root.settings-open-result(i);
+                                        }
                                     }
                                 }
                             }
