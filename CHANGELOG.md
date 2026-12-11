@@ -6,6 +6,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
+- 视觉铃跟随系统 **reduced motion**：GNOME/GTK `enable-animations=false` 时
+  不再闪烁（`gsettings` 不可用时按正常动画处理）。
+- README 已知限制只保留应用内可执行项；Wayland 定位/剪贴板/DnD、进程恢复等
+  平台或不可行项不再列入。
+
+
+
+### Changed
+
 - 设置页/侧栏图标最终采用 **Tabler Icons**（MIT，1.6px 圆角描边、20px 渲染、跟随主题），
   粗体用花体 `ℬ`，光标/下拉箭头用 Lucide；卡片标题图标为 85% accent，
   随主题自动变色。归属见 `docs/LICENSING.md`。

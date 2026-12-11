@@ -17445,7 +17445,32 @@ fn poll_events_for(state: Rc<RefCell<AppState>>) {
 ///
 /// 只更新视图属性，不重新拉帧/不 overlay 终端内容；重绘由 Slint 的
 /// border/opacity 动画驱动。
+/// 系统是否开启了 reduced motion（GNOME/GTK：关闭动画）。
+/// gsettings 不可用时按“正常动画”处理。
+fn reduced_motion_from_output(output: &str) -> bool {
+    output.trim().eq_ignore_ascii_case("false")
+}
+
+fn system_reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| {
+        let output = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                reduced_motion_from_output(&String::from_utf8_lossy(&out.stdout))
+            }
+            _ => false,
+        }
+    })
+}
+
 fn flash_bell(st: &mut AppState, id: PaneId) {
+    // 系统关闭动画（reduced motion）时不做闪烁，避免视觉不适。
+    if system_reduced_motion() {
+        return;
+    }
     if !st.cfg.borrow().visual_bell {
         return;
     }
@@ -23483,6 +23508,15 @@ mod tests {
         let status = mcp_status_text("zh", &read_only, true, true, None, false, false);
         assert!(status.contains("读取"), "{status}");
         assert!(status.contains("socket 已就绪"), "{status}");
+    }
+
+    #[test]
+    fn reduced_motion_parses_gsettings_bool() {
+        assert!(reduced_motion_from_output("false\n"));
+        assert!(reduced_motion_from_output(" FALSE "));
+        assert!(!reduced_motion_from_output("true\n"));
+        assert!(!reduced_motion_from_output(""));
+        assert!(!reduced_motion_from_output("garbage"));
     }
 
     #[test]
