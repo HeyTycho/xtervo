@@ -13,10 +13,21 @@ D=${E2E_DISPLAY:-:290}
 if DISPLAY=$D xdpyinfo >/dev/null 2>&1; then echo "display $D 被占用" >&2; exit 2; fi
 mkdir -p /tmp/.X11-unix
 rm -rf "$OUT"; mkdir -p "$OUT"/{runtime,home,config,logs,shots}; chmod 700 "$OUT/runtime"
+cat >"$OUT/cfg.toml" <<'EOF'
+version = 1
+mcp_enabled = true
+mcp_read = true
+mcp_tabs = true
+EOF
 export DISPLAY=$D HOME=$OUT/home XDG_RUNTIME_DIR=$OUT/runtime XDG_CONFIG_HOME=$OUT/config
 export XTERVO_CONFIG=$OUT/cfg.toml XTERVO_LOG_DIR=$OUT/logs XTERVO_INSTANCE_DIR=$OUT/inst
+export XTERVO_DIAG_SOCKET=$OUT/live.sock XTERVO_DIAG_TOKEN=t XTERVO_DIAG_ALLOW_WRITE=1 XTERVO_DIAG_ALLOW_DESTRUCTIVE=1
 export XTERVO_SINGLE_INSTANCE=0 XTERVO_SESSION=$OUT/session.json XTERVO_PROFILES=$OUT/profiles.toml
 export SLINT_BACKEND=winit-software XMODIFIERS=@im=none
+mcp() { python3 -c 'import json,socket,sys
+s=socket.socket(socket.AF_UNIX); s.settimeout(4); s.connect(sys.argv[1])
+s.sendall((json.dumps({"id":1,"token":sys.argv[2],"cmd":sys.argv[3],"args":json.loads(sys.argv[4])})+"\n").encode())
+print(s.makefile().readline().strip()); s.close()' "$@"; }
 "$XVFB" $D -screen 0 1280x800x24 -ac -nolisten tcp >"$OUT/xvfb.log" 2>&1 & XP=$!
 for _ in $(seq 1 100); do DISPLAY=$D xdpyinfo >/dev/null 2>&1 && break; sleep .05; done
 OB=$ROOT/.perf/openbox/usr/bin/openbox
@@ -28,11 +39,10 @@ W=""
 for _ in $(seq 1 200); do W=$(xwininfo -root -tree 2>/dev/null | grep -i '"xtervo"' | head -1 | awk '{print $1}' || true); [ -n "$W" ] && break; sleep .05; done
 [ -n "$W" ] || { echo "窗口未就绪" >&2; exit 2; }
 "$XWIN" xtervo 20 20 >/dev/null 2>&1 || true; sleep .8
-"$XCLICK" 520 320 >/dev/null 2>&1; sleep .3
-for _ in 1 2 3; do
-    "$XKEY" t --ctrl --shift >/dev/null 2>&1; sleep .8
-    grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" && break
-done
+# 用 live control 建第二个 Tab
+for _ in $(seq 1 100); do [ -S "$OUT/live.sock" ] && break; sleep .05; done
+mcp "$OUT/live.sock" t new_tab '{"window_id":1}'
+sleep .5
 grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" || { echo "未创建第二个 Tab" >&2; exit 2; }
 # 第二个 Tab 标签中心约 (237,36)；拖到窗口左外侧 (5,36) 松手。
 XCLICK_HOLD_MS=1200 "$XCLICK" 237 36 drag 5 36 >/dev/null 2>&1 & DP=$!

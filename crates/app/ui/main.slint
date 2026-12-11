@@ -5210,14 +5210,14 @@ export component MainWindow inherits Window {
                 label: Lang.t("Rename", "重命名");
                 picked => { root.tabctx-open = false; root.tab-menu-action(root.tabctx-index, 3); }
             }
-            MenuRow {
-                label: Lang.t("Move to New Window", "移到新窗口");
-                picked => { root.tabctx-open = false; root.tab-menu-action(root.tabctx-index, 7); }
-            }
             // action 6：additive，label 按当前 Tab 的 pinned 状态切换。
             MenuRow {
                 label: root.tabctx-pinned ? Lang.t("Unpin Tab", "取消固定") : Lang.t("Pin Tab", "固定标签页");
                 picked => { root.tabctx-open = false; root.tab-menu-action(root.tabctx-index, 6); }
+            }
+            MenuRow {
+                label: Lang.t("Move to New Window", "移到新窗口");
+                picked => { root.tabctx-open = false; root.tab-menu-action(root.tabctx-index, 7); }
             }
         }
     }

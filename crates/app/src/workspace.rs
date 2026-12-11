@@ -126,19 +126,6 @@ impl Node {
         }
     }
 
-    /// 把叶子 pane id 按映射重写；未出现的 id 保持不变（调用方保证全覆盖）。
-    pub fn remapped(&self, map: &std::collections::HashMap<PaneId, PaneId>) -> Node {
-        match self {
-            Node::Leaf(id) => Node::Leaf(map.get(id).copied().unwrap_or(*id)),
-            Node::Split { dir, ratio, a, b } => Node::Split {
-                dir: *dir,
-                ratio: *ratio,
-                a: Box::new(a.remapped(map)),
-                b: Box::new(b.remapped(map)),
-            },
-        }
-    }
-
     pub fn panes(&self) -> Vec<PaneId> {
         let mut out = Vec::new();
         self.collect(&mut out);
@@ -306,21 +293,6 @@ impl Tab {
             pinned: false,
             prev_title: None,
             title_locked: false,
-        }
-    }
-
-    /// 跨窗口迁移：把分屏树、grid 尺寸、焦点里的 pane id 重映射到目标窗口。
-    pub fn remap_pane_ids(&mut self, map: &std::collections::HashMap<PaneId, PaneId>) {
-        self.root = self.root.as_ref().map(|root| root.remapped(map));
-        let mut grid = std::collections::HashMap::new();
-        for (id, size) in self.grid.drain() {
-            if let Some(new_id) = map.get(&id) {
-                grid.insert(*new_id, size);
-            }
-        }
-        self.grid = grid;
-        if let Some(new_id) = map.get(&self.focused) {
-            self.focused = *new_id;
         }
     }
 
@@ -789,21 +761,6 @@ mod tests {
         assert!(!ws.move_tab(1, 1));
         assert!(!ws.move_tab(0, 9));
         assert_eq!(ws.tabs.len(), 4);
-    }
-
-    #[test]
-    fn tab_remaps_pane_ids_for_cross_window_move() {
-        let mut tab = Tab::single(1, "moved");
-        tab.split(1, Dir::Row, 2);
-        tab.grid.insert(1, (80, 24));
-        tab.grid.insert(2, (40, 24));
-        tab.focused = 2;
-        let map = std::collections::HashMap::from([(1, 10), (2, 20)]);
-        tab.remap_pane_ids(&map);
-        assert_eq!(tab.root.as_ref().unwrap().panes(), vec![10, 20]);
-        assert_eq!(tab.focused, 20);
-        assert_eq!(tab.grid.get(&10), Some(&(80, 24)));
-        assert_eq!(tab.grid.get(&20), Some(&(40, 24)));
     }
 
     #[test]

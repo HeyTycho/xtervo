@@ -4,6 +4,18 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 跨窗口 Tab 迁移改为保留**进程级全局 PaneId**（不再重映射），PTY 唤醒/重绘
+  路由保持一致；新窗口使用空初始化，不再先启动默认 shell/Profile 或 SSH 预检。
+- 迁移前校验目标窗口仍存在、每个 leaf runtime 存在、目标无同 id pane，并拒绝
+  仍在自动重连或有未处理退出通知的 pane；目标已有 Tab 用 `insert_tab` 保持
+  pinned 前缀。
+- 跨窗口拖拽改用 X11 指针下真实窗口判定，不再用标签内容宽度当窗口边界；
+  Pin 菜单仍在原位置，Move 放到最后，避免旧坐标误触。
+
+
+
 ### Added
 
 - X11 跨窗口拖入已有窗口：拖拽释放时按 X11 指针下窗口映射目标 WindowId，
@@ -25,8 +37,7 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 - Tab 右键/命令面板新增 **Move Tab to New Window**：把 Tab 连同分屏树、PTY、
   PaneRuntime 迁移到新窗口（pane id 重映射，不重启子进程；Wayland 也不依赖
-  DnD）。新增 `scripts/e2e_tab_move_window.sh` 验证源 Tab 保留、目标收到
-  同一 PTY 输出。
+  DnD）。新增 tear-off / drop-existing e2e 验证源 Tab 保留与目标 PTY。
 
 
 

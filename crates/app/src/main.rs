@@ -5812,7 +5812,7 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
     }
     match slint::invoke_from_event_loop(move || {
         PENDING.store(false, Ordering::Release);
-        match secondary::create_inproc_window() {
+        match secondary::create_inproc_window_empty() {
             Ok(target) => {
                 if let Err(error) = move_tab_to_window(source, target, tab_key, true) {
                     eprintln!("[ui] move tab to new window failed: {error}");
@@ -5827,6 +5827,16 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
             eprintln!("[ui] move-tab-new-window unavailable: {error}");
         }
     }
+}
+
+fn window_x11_id_for(id: WindowId) -> Option<u32> {
+    let registry = runtime::registry()?;
+    let runtime = registry.borrow().get(id)?;
+    runtime
+        .ui
+        .window()
+        .with_winit_window(winit_window_x11_id)
+        .flatten()
 }
 
 /// 指针下的 xtervo 原生窗口 → WindowId（仅 X11/in-process）。
@@ -5865,14 +5875,25 @@ fn move_active_tab_to_new_window(st: &mut AppState) {
     move_tab_to_new_window(source, tab_key);
 }
 
-/// 事务式迁移：先从源窗口摘出 Tab/runtime，再在目标窗口重映射 pane id 并插入。
-/// 目标窗口先清掉自己的默认 Tab；失败只记录，不会把 PTY 复制/重启。
+/// 事务式迁移：PaneId 是进程级全局 id，迁移时**原样保留**，只重新分配目标
+/// 窗口的 tab_key。任何前置校验失败都在摘源之前返回；目标窗口注销/leaf 缺失
+/// 不会把 runtime 丢在半路。
 fn move_tab_to_window(
     source: WindowId,
     target: WindowId,
     tab_key: i32,
     clear_target: bool,
 ) -> Result<(), String> {
+    if source == target {
+        return Err("source and target are the same window".to_string());
+    }
+    let target_exists = runtime::registry()
+        .and_then(|registry| registry.borrow().get(target))
+        .is_some();
+    if !target_exists {
+        return Err("target window closed before migration".to_string());
+    }
+
     let moved = runtime::with_window(source, |st| -> Result<_, String> {
         let index = st
             .ws
@@ -5883,10 +5904,43 @@ fn move_tab_to_window(
         if st.ws.tabs.len() < 2 {
             return Err("最后一个 Tab 不能移出窗口".to_string());
         }
+        let ids = st.ws.tabs[index].panes();
+        if ids.is_empty() {
+            return Err("Tab 没有 pane，拒绝迁移".to_string());
+        }
+        // 正在重连/已有退出横幅的 pane 迁移会丢掉 timer/notice，先拒绝。
+        for id in &ids {
+            if st.reconnect_attempts.contains_key(id)
+                || st.reconnect_timers.contains_key(id)
+                || st.stable_connection_timers.contains_key(id)
+            {
+                return Err(format!("pane {id} 正在自动重连，稍后再移动"));
+            }
+            if !st.panes.contains_key(id) {
+                return Err(format!("pane {id} runtime 缺失，拒绝迁移"));
+            }
+        }
+        if let Some(pane) = st.ssh_exit.as_ref().and_then(|notice| notice.pane) {
+            if ids.contains(&pane) {
+                return Err("Pane 有未处理的退出通知，先关闭/重试再移动".to_string());
+            }
+        }
+        // 目标窗口不能已有同 id（正常全局分配不会，但防御损坏/测试布局）。
+        runtime::with_window(target, |tst| -> Result<(), String> {
+            for id in &ids {
+                if tst.panes.contains_key(id)
+                    || tst.ws.tabs.iter().any(|tab| tab.panes().contains(id))
+                {
+                    return Err(format!("目标窗口已存在 pane {id}，拒绝迁移"));
+                }
+            }
+            Ok(())
+        })
+        .ok_or_else(|| "target window unavailable".to_string())??;
+
         let tab = st.ws.tabs.remove(index);
         let mut runtimes = Vec::new();
-        for id in tab.panes() {
-            forget_pane_reconnect(st, id);
+        for id in ids {
             if let Some(rt) = st.panes.remove(&id) {
                 runtimes.push((id, rt));
             }
@@ -5899,6 +5953,7 @@ fn move_tab_to_window(
         refresh_views(st);
         rebuild_tabs(st);
         redraw_visible(st);
+        st.ui.invoke_focus_terminal();
         Ok((tab, runtimes))
     })
     .ok_or_else(|| "source window unavailable".to_string())??;
@@ -5906,7 +5961,7 @@ fn move_tab_to_window(
     let (mut tab, runtimes) = moved;
     runtime::with_window(target, |tst| -> Result<(), String> {
         if clear_target {
-            // 新窗口创建时自带一个默认 Tab/PTY；先丢弃它。拖入已有窗口时保留。
+            // 新窗口空初始化路径通常没有 Tab；防御性清掉任何默认内容。
             let default_ids: Vec<PaneId> = tst.panes.keys().copied().collect();
             for id in default_ids {
                 forget_pane_reconnect(tst, id);
@@ -5914,37 +5969,16 @@ fn move_tab_to_window(
             tst.panes.clear();
             tst.ws.tabs.clear();
         }
-        let mut map = std::collections::HashMap::new();
-        for (old, _) in &runtimes {
-            // 目标窗口的 default tab 可能使用了 workspace 尚未记录在 next_id 的
-            // pane id；分配时必须避开 target 现有 pane/tab，否则两个 Tab 会
-            // 指向同一个 PaneRuntime（截图正常但切换后串内容）。
-            let new_id = loop {
-                let candidate = tst.ws.alloc_id();
-                let used = tst.panes.contains_key(&candidate)
-                    || tst
-                        .ws
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.panes().contains(&candidate));
-                if !used {
-                    break candidate;
-                }
-            };
-            map.insert(*old, new_id);
-        }
-        tab.remap_pane_ids(&map);
         tab.tab_key = tst.ws.alloc_tab_key();
-        for (old, rt) in runtimes {
-            let new_id = map[&old];
-            tst.panes.insert(new_id, rt);
+        for (id, rt) in runtimes {
+            tst.panes.insert(id, rt);
         }
-        let moved_active = tst.ws.tabs.len();
-        tst.ws.tabs.push(tab);
+        let moved_active = tst.ws.insert_tab(tab);
         tst.ws.active = moved_active;
         refresh_views(tst);
         rebuild_tabs(tst);
         redraw_visible(tst);
+        tst.ui.invoke_focus_terminal();
         let tab_panes: Vec<(String, usize)> = tst
             .ws
             .tabs
@@ -21247,27 +21281,31 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             if from >= n {
                 return;
             }
-            // 拖出标签栏左右边界 = tear-off：松手后把该 Tab 迁到新窗口。
-            if drag_x < -24.0 || drag_x > strip_w + 24.0 {
-                let tab_key = st.ws.tabs.get(from).map(|tab| tab.tab_key);
-                let source = st.window_id;
-                if let Some(tab_key) = tab_key {
-                    if let Some(target) = xconn::window_under_pointer()
-                        .and_then(window_id_for_xid)
-                        .filter(|target| *target != source)
-                    {
+            // 跨窗口使用 X11 指针下的真实窗口判定，而不是标签内容宽度：
+            // 拖到源窗口右侧空白处仍应排序；拖到另一窗口/窗口外才迁移。
+            let source = st.window_id;
+            if let Some(source_xid) = window_x11_id_for(source) {
+                let under = xconn::window_under_pointer();
+                if let Some(target) = under.and_then(window_id_for_xid).filter(|t| *t != source) {
+                    if st.ws.tabs.len() >= 2 {
+                        let tab_key = st.ws.tabs[from].tab_key;
                         eprintln!(
                             "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
                         );
                         move_tab_to_existing_window(source, target, tab_key);
-                    } else {
+                    }
+                    return;
+                }
+                if under != Some(source_xid) {
+                    if st.ws.tabs.len() >= 2 {
+                        let tab_key = st.ws.tabs[from].tab_key;
                         eprintln!(
                             "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
                         );
                         move_tab_to_new_window(source, tab_key);
                     }
+                    return;
                 }
-                return;
             }
             let target =
                 Some(drag_target(drag_x, strip_w, n)).filter(|target| *target != from);
@@ -21294,12 +21332,6 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 return;
             }
             let from = from as usize;
-            if drag_x < -24.0 || drag_x > strip_w + 24.0 {
-                st.ui.set_drop_index(-1);
-                st.ui.set_drop_gap(-1);
-                st.ui.set_drop_valid(false);
-                return;
-            }
             let target = Some(drag_target(drag_x, strip_w, n))
                 .filter(|target| *target != from);
             let gap: i32 = target
@@ -21350,7 +21382,9 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 // 6 = Pin/Unpin 切换（additive；旧 ID 0..5 不变）
                 6 => toggle_tab_pin(st, index),
                 7 => {
-                    if let Some(tab) = st.ws.tabs.get(index) {
+                    if st.ws.tabs.len() < 2 {
+                        eprintln!("[ui] 最后一个 Tab 不能移出窗口");
+                    } else if let Some(tab) = st.ws.tabs.get(index) {
                         let key = tab.tab_key;
                         let source = st.window_id;
                         move_tab_to_new_window(source, key);

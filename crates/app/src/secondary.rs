@@ -56,7 +56,7 @@ fn env_falsey(value: &str) -> bool {
 /// 在当前 UI 线程创建第二窗口；必须由事件循环回调调用（不能在
 /// `with_app` 借用期间调用）。默认新建一个 Tab。
 pub fn create_inproc_window() -> Result<WindowId, String> {
-    create_inproc_window_impl(None, OpenWindowRequest::new())
+    create_inproc_window_impl(None, OpenWindowRequest::new(), false)
 }
 
 /// 在当前 UI 线程按 primary 转发来的请求创建窗口；必须由事件循环回调调用
@@ -70,7 +70,7 @@ pub fn create_inproc_window_for(request: OpenWindowRequest) -> Result<WindowId, 
     if request.profile.is_some() {
         return Err("open_window profile selection is not supported yet".into());
     }
-    create_inproc_window_impl(None, request)
+    create_inproc_window_impl(None, request, false)
 }
 
 /// 按 v2 快照恢复一个窗口（geometry/maximized/tabs/splits/focus）。
@@ -81,7 +81,7 @@ pub fn create_inproc_window_for(request: OpenWindowRequest) -> Result<WindowId, 
 pub fn create_inproc_window_restored(
     window: &crate::session::WindowSnapshot,
 ) -> Result<WindowId, String> {
-    create_inproc_window_impl(Some(window), OpenWindowRequest::new())
+    create_inproc_window_impl(Some(window), OpenWindowRequest::new(), false)
 }
 
 /// 去掉历史累积的 `— <数字>` 后缀，得到窗口的基础标题。
@@ -100,9 +100,16 @@ fn base_window_title(title: &str) -> &str {
     current
 }
 
+/// 供跨窗口 Tab 迁移使用：窗口先以空布局创建，不启动默认 shell/Profile，
+/// 避免迁移完成后留下已经执行过的默认会话或主机密钥预检。
+pub fn create_inproc_window_empty() -> Result<WindowId, String> {
+    create_inproc_window_impl(None, OpenWindowRequest::new(), true)
+}
+
 fn create_inproc_window_impl(
     restore: Option<&crate::session::WindowSnapshot>,
     request: OpenWindowRequest,
+    empty: bool,
 ) -> Result<WindowId, String> {
     let registry = runtime::registry().ok_or_else(|| "window registry unavailable".to_string())?;
     let (shared, window_id) = {
@@ -209,7 +216,7 @@ fn create_inproc_window_impl(
         })
         .unwrap_or(false);
     let _ = runtime::with_state(&state, |st| {
-        if !restored {
+        if !restored && !empty {
             crate::new_tab_with_default_or_cwd(st, request_cwd);
         }
         crate::rebuild_tabs(st);

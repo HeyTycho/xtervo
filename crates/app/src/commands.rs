@@ -1090,11 +1090,11 @@ pub fn builtin() -> Registry {
             Some("ctrl+shift+l"),
         ),
         bind("tab.duplicate", "Duplicate Tab", Category::Workspace, None),
-        bind(
+        global_bind(
             "tab.move-new-window",
             "Move Tab to New Window",
             Category::Workspace,
-            None,
+            Some("ctrl+alt+shift+n"),
         ),
         bind(
             "tab.reopen-closed",
