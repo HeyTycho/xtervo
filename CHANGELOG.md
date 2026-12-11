@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Added
+
+- 设置页自定义控件可聚焦：Segmented / Stepper / ControlSelect 增加 FocusScope
+  与 accent 焦点环；Stepper 支持 +/-/上下键，ControlSelect 支持 Enter/Space 打开。
+  Tab 焦点链覆盖按钮、开关、分段、步进、下拉与文本输入；搜索跳转仍到卡片。
+
+
+
 ### Fixed
 
 - 插件确认弹窗期间目录 id 被替换时，`confirm_enable` 在授权前校验

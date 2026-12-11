@@ -1215,8 +1215,13 @@ component Segmented inherits Rectangle {
     height: Control.height;
     border-radius: Control.radius;
     background: Palette.colors.bg;
-    border-width: 1px;
-    border-color: Palette.colors.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Palette.colors.accent : Palette.colors.border;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -1234,6 +1239,7 @@ component Segmented inherits Rectangle {
 
             seg-hit := TouchArea {
                 clicked => {
+                    fs.focus();
                     if (i < root.values.length) {
                         root.picked(root.values[i]);
                     }
@@ -1264,8 +1270,24 @@ component Stepper inherits Rectangle {
     height: 44px;
     border-radius: 9px;
     background: Palette.colors.bg;
-    border-width: 1px;
-    border-color: Palette.colors.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Palette.colors.accent : Palette.colors.border;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == "-" || event.text == "\u{F702}") {
+                root.minus();
+                return EventResult.accept;
+            }
+            if (event.text == "+" || event.text == "=" || event.text == "\u{F703}") {
+                root.plus();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -1285,7 +1307,7 @@ component Stepper inherits Rectangle {
                 width: 100%;
                 height: 100%;
             }
-            step-minus := TouchArea { clicked => { root.minus(); } }
+            step-minus := TouchArea { clicked => { fs.focus(); root.minus(); } }
         }
 
         Text {
@@ -1312,7 +1334,7 @@ component Stepper inherits Rectangle {
                 width: 100%;
                 height: 100%;
             }
-            step-plus := TouchArea { clicked => { root.plus(); } }
+            step-plus := TouchArea { clicked => { fs.focus(); root.plus(); } }
         }
     }
 }
@@ -1405,8 +1427,20 @@ component ControlSelect inherits Rectangle {
     height: Control.height;
     border-radius: Control.radius;
     background: Palette.colors.bg;
-    border-width: 1px;
-    border-color: root.open ? Palette.colors.accent : Palette.colors.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus || root.open ? Palette.colors.accent : Palette.colors.border;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == "\u{20}" || event.text == "\u{d}") {
+                root.clicked(root.absolute-position.x, root.absolute-position.y, root.width);
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
 
     Text {
         x: Control.pad-x;
@@ -1428,6 +1462,7 @@ component ControlSelect inherits Rectangle {
         width: 100%;
         height: 100%;
         clicked => {
+            fs.focus();
             root.clicked(self.absolute-position.x, self.absolute-position.y, root.width);
         }
     }
