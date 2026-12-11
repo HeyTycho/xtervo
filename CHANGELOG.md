@@ -6,15 +6,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Changed
 
-- 设置页/侧栏图标改为 **Lucide** 线性图标（SVG path 内嵌 Slint `Path`，24 viewBox、
-  1.7 描边、18px 渲染、跟随主题 tint），替换原先手绘的矩形/文字近似；
-  ISC 归属见 `docs/LICENSING.md`。
+- 设置页/侧栏图标最终采用 **Tabler Icons**（MIT，1.6px 圆角描边、20px 渲染、跟随主题），
+  粗体用花体 `ℬ`，光标/下拉箭头用 Lucide；卡片标题图标为 85% accent，
+  随主题自动变色。归属见 `docs/LICENSING.md`。
 
 
 
 ### Changed
 
-- 设置页视觉层级按参考图放大：卡片标题 15px/700 + 20px Lucide 微图标、
+- 设置页视觉层级按参考图放大：卡片标题 15px/700 + 20px 线性微图标、
   说明 12px/subtext、padding 24/spacing 18、卡片间距 20；字段标题 14/500、
   说明 12px、标签列 300px、控件 44px 高（Stepper 44/36）；侧栏 244–300px、
   导航 44px、active 3px 竖条 + 8% accent、分组标题 12px/1.2px 字距；
