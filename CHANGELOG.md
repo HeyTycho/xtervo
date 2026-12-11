@@ -4,75 +4,19 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
-### Fixed
-
-- 自动重连复用原 pane：timer 到点优先 `restart_exited_pane`，断网重试不再每次
-  新开一列失败 Tab；只有原 pane 已被关闭才回退新开。
-
-
-
-### Fixed
-
-- GPU 图片纹理缓存改为保留**所有 pane 的并集**：此前每个 pane 渲染时只保留
-  自己的 source，会把其它 pane 正在用的图片淘汰，来回切 pane 反复重传。
-  新增并集单测；关闭 pane 时同步清理。
-
-
-
-### Fixed
-
-- GPU 启动补帧只执行一次：180/800/1500/2100ms 的 timer 谁先看到 GPU 就绪谁
-  `redraw_all()`，其余跳过；不再在首帧后重复整窗重绘。
-
-
-
-### Fixed
-
-- Profile 表单保存改为先落盘：`ProfileStore::save_checked` 返回错误时回滚内存、
-  保留表单并显示原因，不再出现“界面已保存、重启后消失”或新建重试重复 Profile。
-  新增写入失败单测。
-
-
-
-### Fixed
-
-- 自动重连计数不再在“首段输出”时清零（SSH 密码提示/错误输出也会触发），改为
-  保持连接 5s 后清零；断线未恢复则继续累计退避与上限。
-
-
-
-### Fixed
-
-- 自动重连改成 **每个 Profile 独立 timer**（`reconnect_timers: HashMap`），第二个
-  连接断线不会再取消第一个的待重连；连接成功/手动打开/耗尽时清理对应 timer。
-
-
-
 ### Changed
 
 - Profile 表单的外观覆盖区新增 **跟随全局**：一键清空字号/历史/光标/闪烁/主题
   覆盖，保存后新开 Tab 即继承全局外观。
-
-
-
-### Changed
 
 - 视觉铃跟随系统 **reduced motion**：GNOME/GTK `enable-animations=false` 时
   不再闪烁（`gsettings` 不可用时按正常动画处理）。
 - README 已知限制只保留应用内可执行项；Wayland 定位/剪贴板/DnD、进程恢复等
   平台或不可行项不再列入。
 
-
-
-### Changed
-
 - 设置页/侧栏图标最终采用 **Tabler Icons**（MIT，1.6px 圆角描边、20px 渲染、跟随主题），
   粗体用花体 `ℬ`，光标/下拉箭头用 Lucide；卡片标题图标为 85% accent，
   随主题自动变色。归属见 `docs/LICENSING.md`。
-
-
-
-### Changed
 
 - 设置页视觉层级按参考图放大：卡片标题 15px/700 + 20px 线性微图标、
   说明 12px/subtext、padding 24/spacing 18、卡片间距 20；字段标题 14/500、
@@ -80,122 +24,12 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   导航 44px、active 3px 竖条 + 8% accent、分组标题 12px/1.2px 字距；
   设置标题 20px、搜索框 40px；Stepper 数值使用 JetBrains Mono。
 
-
-
-### Fixed
-
-- 中文模式下搜索界面混入英文：标签搜索占位 “Search tabs”、空态
-  “No matching tabs”、查找栏占位 “Search…” 改为 `Lang.t`（搜索标签 /
-  没有匹配的标签 / 搜索…）。
-
-
-
-### Changed
-
 - 渲染管线收口：glyph atlas 与 GPU instance buffer 已是持久资源；stage0 纹理本就按
   脏行 `write_texture`。本次补上 native 文本的 **damage-aware batch**：只把与脏区
   相交的 cell 送进 prepare，配合已有 scissor 保留其余像素，实例构建/上传量与脏区
   成正比。redraw 已合并到最多 60fps。
   注：`set_rendering_notifier` 是获取 Slint WGPU30 device/queue 的唯一入口，不能移除；
   Skia 的 partial-render 限制不适用于当前 `actual_renderer=wgpu30`。
-
-
-
-### Fixed
-
-- 串口打开后 CPU 暴涨的真正原因：每个数据块都触发一次 redraw，隐藏 Tab 的
-  pane 也参与；实测两个串口时 WGPU 渲染到 **389fps**。现在隐藏 pane 在 UI 层
-  直接跳过渲染（core actor 仍处理数据，切回时补帧），可见 pane 合并到最多 60fps。
-
-
-
-### Added
-
-- 发布素材：12 秒演示 GIF（`docs/images/demo.gif`，彩色输出/htop/分屏/命令面板/
-  右键菜单）、社交预览图 `docs/images/demo-poster.png`；文档站补 `og:image` /
-  `twitter:card` 元信息（中英两站共用主站绝对 URL，不复制 4.4 MB GIF）。
-- 发布素材补充：动态操作 GIF（拖拽标签重排 / 左右上下分屏 / 拖分隔条调比例 /
-  双击 pane 手柄最大化 / 拖拽手柄换 pane）放入中英 README 与文档站；README 增加
-  “性能（2026-12-04 实测）”表：启动 56–81 ms、空闲 RSS 56 MB、滚屏 40 万行后
-  66 MB、线程/FD 14/22、PTY 回显 p50 198 µs（软件渲染 Xvfb，GPU 路径未复测）。
-  测量方法与复现命令补进 `docs/PERFORMANCE.md`。
-- README 增加“四个不一样的地方”亮点块、查找（高亮/逐条跳转）与内联图片
-  （Sixel/Kitty/iTerm2 → GPU Scene）两支演示 GIF，以及“与常见终端做法的差异”
-  对照表（图片/连接/输入法/自动化/可验证性/运行时）。
-- 安装渠道：`scripts/install-release.sh`（`curl | sh`，下载最新 release → 校验
-  sha256 → 复用包内 install.sh，支持 `--prefix`/`--version`/`--uninstall`）；
-  `packaging/appimage/build-appimage.sh`（AppDir → 单文件 AppImage，本地实测
-  23 MB 且 `--version` 通过）；`packaging/aur/{PKGBUILD,.SRCINFO}`（`xtervo-bin`，
-  用真实 `makepkg --printsrcinfo` 校验）；`packaging/homebrew/xtervo.rb`。
-  AUR/Homebrew 尚未发布，README 只把已验证的一行安装器放进安装段。
-- CI：新增 `linux-matrix` job，在 Ubuntu 22.04/24.04、Fedora（latest）、Arch 容器里
-  `cargo build -p xtervo-app --locked` + `cargo test -p xtervo-core --locked`；
-  新增 `docs/PLATFORM_SUPPORT.md` 兼容性矩阵（明确区分“CI 构建/核心测试”与
-  “GUI 实机验收”）。
-- README（中/英）与文档站首页改为“20 天 / 780+ 提交 / 800+ 测试”的 AI 端到端叙事，
-  首屏放演示 GIF，并加 CI / Release / License / Platform 徽章。
-
-- `>_` Profile 菜单底部新增「＋ 新建配置…」：与「管理配置…」一起固定在分隔线
-  下方，键盘 ↑↓ 能选中、Enter/点击直接打开新建表单（省去先绕到设置页）。
-  侧栏仍只列 Profile；菜单行数/滚动公式已把两行动作算进去，0 配置时显示
-  「还没有配置 + 新建/管理」。
-- MkDocs Material 文档站（GitHub Pages）与英文子站 `/en/`：中英两套独立导航/主题语言，
-  用户文档逐页语言切换；英文子站覆盖安装、快捷键、终端行为、主题、SSH/SFTP、Vault、
-  MCP、诊断、日志、插件与 Plugin API v3。
-
-### Fixed
-
-- Tab 重命名框多 Tab 时全部偏到最右：双击处理器改用命中区自身的 `self` 几何，
-  不再引用循环里的命名元素 `tab-box`；命令/右键入口在打开时也由目标 Tab 刷新锚点。
-  框宽高与 Tab 一致并限制在窗口内；点空白/别的 Tab 立即取消。
-
-### Fixed
-
-- 串口打开后 CPU 暴涨（补充）：有的 CDC/CH340 驱动不遵守 VTIME，`read`
-  立刻返回 `TimedOut`，上一版只给 `WouldBlock` 退避仍会忙循环；现在 `TimedOut`
-  也退避 5ms。
-- 串口打开后 CPU 暴涨：`SerialReader`/`SerialTransport` 在驱动返回 `WouldBlock`
-  （非阻塞句柄）时立即 `continue` 形成忙循环；现在给 `WouldBlock` 加 10ms 退避，
-  `TimedOut` 仍走 100ms 阻塞路径。
-- 自动重连定时器触发时用 `runtime::current_window()`（回调栈已退出，通常为 None）
-  导致重连永远不执行；改为捕获创建时的 `window_id`。
-- Profile 菜单移到 Settings 之上，`>_` 不再把设置 Tab 切走；新建配置保存后主动
-  打开，打开 Profile 时收起设置视图。
-- 主机密钥弹窗的 “Once in terminal / Continue (terminal)” 补 Lang.t；
-  静态文案测试的右键菜单切片止于 Settings 段头（Profile 菜单移动后不再吞掉整段）。
-
-- GPU 字形图集满（`glyph atlas full`）不再让整个进程永久回退 CPU：`GpuTextRenderer`
-  在 `AtlasError::Full` 时清空图集并重试当前帧（只重新栅格化可见字形），
-  `AtlasStats` 增加 `resets`，`[gpu-native]` 日志增加 `atlas_resets=` 和一条
-  “glyph atlas reset” 事件。新增集成测试
-  `full_atlas_resets_and_retries_instead_of_failing_the_frame`：64×64 图集 +
-  94 个唯一字符，断言 reset 后帧不失败且画面上有字形像素。
-  现场：2026-11-30 18:47 运行中的实例被 CJK/italic/多字号把 1024² 图集填满，
-  整进程回退 CPU 并持续 4 天（10.6 MB 日志，0 panic）；重启才能恢复。
-- 设置 → 配置页不再被「工作区」卡片压住：Workspaces 卡片此前被写成 Profiles 页
-  Flickable 的第二个子元素，和「配置」卡片同一坐标叠放，把配置列表、默认配置提示
-  以及「新建配置 / 管理配置… / 导出/导入配置…」整块盖住（用户看到的就是“没有新建
-  配置选项”）。现已移进 Profiles 页的 VerticalLayout。新增
-  `scripts/e2e_profiles_page.sh`：源码结构断言（Workspaces 必须在 profiles-layout
-  内）+ 真实点击「新建配置」并确认表单打开。
-- 点击终端内联图片的归属：聚焦 pane 的应用开了鼠标上报（dsh-tui 等 TUI）时，
-  普通左键现在按 SGR 上报交还应用，由应用打开自己的大图预览；`Ctrl+左键` /
-  `Shift+左键` 才打开 xtervo 灯箱，没开鼠标上报的应用（catimg/chafa 等）行为不变。
-  图片命中层同时补齐中键/右键/滚轮：中键本地粘贴、右键按 `right_click` 策略
-  弹菜单或转发、滚轮上报时交给应用。新增 `scripts/e2e_image_click_route.sh`
-  回归（上报应用收到 `ESC[<0;x;yM`、Ctrl+点击开灯箱、右键弹菜单、滚轮
-  `ESC[<64;`、非上报应用普通点击开灯箱）。
-- IME 候选框定位改为聚焦 pane 的 **Frame 视口光标**（grid row + `display_offset`，
-  clamp 到可见行），不再使用绝对 grid 行；滚动历史时光标点跟着视口走。
-- 删除鼠标点击锚点：mouse-reporting TUI 里点击后候选框不会再黏在点击处。
-- X11 后端把 spot 放到光标格底边（Alacritty 同款：X11 不支持 cursor area）；
-  Wayland 保持左上角完整矩形。
-- 只有前台窗口可以更新 IME anchor（kitty 同款），后台窗口的子进程输出不再抢候选窗。
-- `content_x`/`content_y`（侧栏/竖排/顶部 TabBar）纳入 spot 去重键；侧栏开合立即重发。
-- 新增 `scripts/e2e_ime_cursor.sh`：点击不改变 spot、X11 y 在格底边、侧栏开合
-  x 位移 240px，均纳入回归。
-
-### Changed
 
 - 设置 → 终端 → 字体改为**下拉列表**：Default + 本机等宽字体（fc-list），自动去掉
   Light/Bold 等字重变体；文案从“字体族”改为“字体”。新增 `scripts/e2e_font_picker.sh`。
@@ -248,6 +82,118 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   `assets/icon-light.png`、`assets/wordmark-{dark,light}.png` 与
   `assets/lockup-{dark,light}.png`，由 `scripts/gen_icon.py` /
   `scripts/gen_wordmark.py` 生成。README 头部改用深/浅色自动切换的 T lockup。
+
+### Fixed
+
+- 自动重连复用原 pane：timer 到点优先 `restart_exited_pane`，断网重试不再每次
+  新开一列失败 Tab；只有原 pane 已被关闭才回退新开。
+
+- GPU 图片纹理缓存改为保留**所有 pane 的并集**：此前每个 pane 渲染时只保留
+  自己的 source，会把其它 pane 正在用的图片淘汰，来回切 pane 反复重传。
+  新增并集单测；关闭 pane 时同步清理。
+
+- GPU 启动补帧只执行一次：180/800/1500/2100ms 的 timer 谁先看到 GPU 就绪谁
+  `redraw_all()`，其余跳过；不再在首帧后重复整窗重绘。
+
+- Profile 表单保存改为先落盘：`ProfileStore::save_checked` 返回错误时回滚内存、
+  保留表单并显示原因，不再出现“界面已保存、重启后消失”或新建重试重复 Profile。
+  新增写入失败单测。
+
+- 自动重连计数不再在“首段输出”时清零（SSH 密码提示/错误输出也会触发），改为
+  保持连接 5s 后清零；断线未恢复则继续累计退避与上限。
+
+- 自动重连改成 **每个 Profile 独立 timer**（`reconnect_timers: HashMap`），第二个
+  连接断线不会再取消第一个的待重连；连接成功/手动打开/耗尽时清理对应 timer。
+
+- 中文模式下搜索界面混入英文：标签搜索占位 “Search tabs”、空态
+  “No matching tabs”、查找栏占位 “Search…” 改为 `Lang.t`（搜索标签 /
+  没有匹配的标签 / 搜索…）。
+
+- 串口打开后 CPU 暴涨的真正原因：每个数据块都触发一次 redraw，隐藏 Tab 的
+  pane 也参与；实测两个串口时 WGPU 渲染到 **389fps**。现在隐藏 pane 在 UI 层
+  直接跳过渲染（core actor 仍处理数据，切回时补帧），可见 pane 合并到最多 60fps。
+
+- Tab 重命名框多 Tab 时全部偏到最右：双击处理器改用命中区自身的 `self` 几何，
+  不再引用循环里的命名元素 `tab-box`；命令/右键入口在打开时也由目标 Tab 刷新锚点。
+  框宽高与 Tab 一致并限制在窗口内；点空白/别的 Tab 立即取消。
+
+- 串口打开后 CPU 暴涨（补充）：有的 CDC/CH340 驱动不遵守 VTIME，`read`
+  立刻返回 `TimedOut`，上一版只给 `WouldBlock` 退避仍会忙循环；现在 `TimedOut`
+  也退避 5ms。
+- 串口打开后 CPU 暴涨：`SerialReader`/`SerialTransport` 在驱动返回 `WouldBlock`
+  （非阻塞句柄）时立即 `continue` 形成忙循环；现在给 `WouldBlock` 加 10ms 退避，
+  `TimedOut` 仍走 100ms 阻塞路径。
+- 自动重连定时器触发时用 `runtime::current_window()`（回调栈已退出，通常为 None）
+  导致重连永远不执行；改为捕获创建时的 `window_id`。
+- Profile 菜单移到 Settings 之上，`>_` 不再把设置 Tab 切走；新建配置保存后主动
+  打开，打开 Profile 时收起设置视图。
+- 主机密钥弹窗的 “Once in terminal / Continue (terminal)” 补 Lang.t；
+  静态文案测试的右键菜单切片止于 Settings 段头（Profile 菜单移动后不再吞掉整段）。
+
+- GPU 字形图集满（`glyph atlas full`）不再让整个进程永久回退 CPU：`GpuTextRenderer`
+  在 `AtlasError::Full` 时清空图集并重试当前帧（只重新栅格化可见字形），
+  `AtlasStats` 增加 `resets`，`[gpu-native]` 日志增加 `atlas_resets=` 和一条
+  “glyph atlas reset” 事件。新增集成测试
+  `full_atlas_resets_and_retries_instead_of_failing_the_frame`：64×64 图集 +
+  94 个唯一字符，断言 reset 后帧不失败且画面上有字形像素。
+  现场：2026-11-30 18:47 运行中的实例被 CJK/italic/多字号把 1024² 图集填满，
+  整进程回退 CPU 并持续 4 天（10.6 MB 日志，0 panic）；重启才能恢复。
+- 设置 → 配置页不再被「工作区」卡片压住：Workspaces 卡片此前被写成 Profiles 页
+  Flickable 的第二个子元素，和「配置」卡片同一坐标叠放，把配置列表、默认配置提示
+  以及「新建配置 / 管理配置… / 导出/导入配置…」整块盖住（用户看到的就是“没有新建
+  配置选项”）。现已移进 Profiles 页的 VerticalLayout。新增
+  `scripts/e2e_profiles_page.sh`：源码结构断言（Workspaces 必须在 profiles-layout
+  内）+ 真实点击「新建配置」并确认表单打开。
+- 点击终端内联图片的归属：聚焦 pane 的应用开了鼠标上报（dsh-tui 等 TUI）时，
+  普通左键现在按 SGR 上报交还应用，由应用打开自己的大图预览；`Ctrl+左键` /
+  `Shift+左键` 才打开 xtervo 灯箱，没开鼠标上报的应用（catimg/chafa 等）行为不变。
+  图片命中层同时补齐中键/右键/滚轮：中键本地粘贴、右键按 `right_click` 策略
+  弹菜单或转发、滚轮上报时交给应用。新增 `scripts/e2e_image_click_route.sh`
+  回归（上报应用收到 `ESC[<0;x;yM`、Ctrl+点击开灯箱、右键弹菜单、滚轮
+  `ESC[<64;`、非上报应用普通点击开灯箱）。
+- IME 候选框定位改为聚焦 pane 的 **Frame 视口光标**（grid row + `display_offset`，
+  clamp 到可见行），不再使用绝对 grid 行；滚动历史时光标点跟着视口走。
+- 删除鼠标点击锚点：mouse-reporting TUI 里点击后候选框不会再黏在点击处。
+- X11 后端把 spot 放到光标格底边（Alacritty 同款：X11 不支持 cursor area）；
+  Wayland 保持左上角完整矩形。
+- 只有前台窗口可以更新 IME anchor（kitty 同款），后台窗口的子进程输出不再抢候选窗。
+- `content_x`/`content_y`（侧栏/竖排/顶部 TabBar）纳入 spot 去重键；侧栏开合立即重发。
+- 新增 `scripts/e2e_ime_cursor.sh`：点击不改变 spot、X11 y 在格底边、侧栏开合
+  x 位移 240px，均纳入回归。
+
+### Added
+
+- 发布素材：12 秒演示 GIF（`docs/images/demo.gif`，彩色输出/htop/分屏/命令面板/
+  右键菜单）、社交预览图 `docs/images/demo-poster.png`；文档站补 `og:image` /
+  `twitter:card` 元信息（中英两站共用主站绝对 URL，不复制 4.4 MB GIF）。
+- 发布素材补充：动态操作 GIF（拖拽标签重排 / 左右上下分屏 / 拖分隔条调比例 /
+  双击 pane 手柄最大化 / 拖拽手柄换 pane）放入中英 README 与文档站；README 增加
+  “性能（2026-12-04 实测）”表：启动 56–81 ms、空闲 RSS 56 MB、滚屏 40 万行后
+  66 MB、线程/FD 14/22、PTY 回显 p50 198 µs（软件渲染 Xvfb，GPU 路径未复测）。
+  测量方法与复现命令补进 `docs/PERFORMANCE.md`。
+- README 增加“四个不一样的地方”亮点块、查找（高亮/逐条跳转）与内联图片
+  （Sixel/Kitty/iTerm2 → GPU Scene）两支演示 GIF，以及“与常见终端做法的差异”
+  对照表（图片/连接/输入法/自动化/可验证性/运行时）。
+- 安装渠道：`scripts/install-release.sh`（`curl | sh`，下载最新 release → 校验
+  sha256 → 复用包内 install.sh，支持 `--prefix`/`--version`/`--uninstall`）；
+  `packaging/appimage/build-appimage.sh`（AppDir → 单文件 AppImage，本地实测
+  23 MB 且 `--version` 通过）；`packaging/aur/{PKGBUILD,.SRCINFO}`（`xtervo-bin`，
+  用真实 `makepkg --printsrcinfo` 校验）；`packaging/homebrew/xtervo.rb`。
+  AUR/Homebrew 尚未发布，README 只把已验证的一行安装器放进安装段。
+- CI：新增 `linux-matrix` job，在 Ubuntu 22.04/24.04、Fedora（latest）、Arch 容器里
+  `cargo build -p xtervo-app --locked` + `cargo test -p xtervo-core --locked`；
+  新增 `docs/PLATFORM_SUPPORT.md` 兼容性矩阵（明确区分“CI 构建/核心测试”与
+  “GUI 实机验收”）。
+- README（中/英）与文档站首页改为“20 天 / 780+ 提交 / 800+ 测试”的 AI 端到端叙事，
+  首屏放演示 GIF，并加 CI / Release / License / Platform 徽章。
+
+- `>_` Profile 菜单底部新增「＋ 新建配置…」：与「管理配置…」一起固定在分隔线
+  下方，键盘 ↑↓ 能选中、Enter/点击直接打开新建表单（省去先绕到设置页）。
+  侧栏仍只列 Profile；菜单行数/滚动公式已把两行动作算进去，0 配置时显示
+  「还没有配置 + 新建/管理」。
+- MkDocs Material 文档站（GitHub Pages）与英文子站 `/en/`：中英两套独立导航/主题语言，
+  用户文档逐页语言切换；英文子站覆盖安装、快捷键、终端行为、主题、SSH/SFTP、Vault、
+  MCP、诊断、日志、插件与 Plugin API v3。
 
 ## [0.6.1] - 2026-11-25
 
