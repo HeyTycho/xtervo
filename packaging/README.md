@@ -12,6 +12,7 @@
 | `dist/xtervo-stripped` | strip 后的发布二进制；`dist/xtervo` 是指向它的兼容软链 |
 | `dist/xtervo-stripped.sha256` | 单文件 SHA-256 |
 | `dist/SHA256SUMS` | 二进制 + tar.gz + .deb 的 SHA-256 |
+| `dist/SHA256SUMS.asc` | **可选** GPG detached 签名（仅当设置 `XTERVO_SIGNING_KEY`） |
 | `dist/xtervo-<version>-linux-<arch>.tar.gz` | `xtervo`、`install.sh`、`LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md`、`LICENSING.md`、`BUILD-INFO`、`share/applications/xtervo.desktop`、512/64 图标 |
 | `dist/xtervo_<version>-1_<arch>.deb` | `/usr/bin/xtervo`、desktop、512/64 图标、`/usr/share/doc/xtervo/*`；含 `Depends`/`Installed-Size`，`dpkg-deb -x` 无需 root 即可解包 |
 
@@ -46,6 +47,37 @@ DEB_VERSION=0.1.0-2 ./scripts/package.sh        # 覆盖 .deb 版本
 ```
 
 环境变量全表见脚本头部注释与 `-h`。
+
+### 发布签名（可选）
+
+`package.sh` 只在传入 `XTERVO_SIGNING_KEY` 时签名 `SHA256SUMS`，产出
+`dist/SHA256SUMS.asc`；不传时行为与旧版完全一致（只出 SHA-256），产物字节不变。
+私钥不进仓库。
+
+```bash
+# key 已在默认 keyring
+XTERVO_SIGNING_KEY=<指纹/邮箱> ./scripts/package.sh
+gpg --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+
+# 指定 GNUPGHOME / 口令保护 key（口令经 stdin，不进 argv）
+XTERVO_SIGNING_KEY=<指纹> XTERVO_GPG_HOMEDIR=/path/to/gnupg \
+XTERVO_GPG_PASSPHRASE='...' ./scripts/package.sh
+```
+
+release workflow 只在仓库 secret `XTERVO_GPG_PRIVATE_KEY` 存在时启用签名，
+并只上传实际生成的 `.asc`；需要哪些 secret/权限、如何发布公钥、安装器如何
+固定公钥与指纹验签，见 [`docs/RELEASING.md` §4.6](../docs/RELEASING.md#46-可选发布签名gpg-detached)。
+
+`scripts/install-release.sh` 的新环境变量：
+
+| 变量 | 行为 |
+|---|---|
+| `XTERVO_GPG_KEY_FILE` | 固定 ASCII-armored 公钥文件；设置后强制验签 |
+| `XTERVO_GPG_KEY` | 固定公钥内容（内联 armored）；设置后强制验签 |
+| `XTERVO_GPG_FINGERPRINT` | 可选，期望的 40 位签名指纹；不匹配拒绝安装 |
+
+未配置公钥时仍走原来的 checksum-only 路径，并明确打印“不验证发布者身份”；
+配置后缺 `.asc`、坏签名、指纹不符都会 fail closed。
 
 ### `.deb`
 
@@ -156,6 +188,9 @@ SKIP_BUILD=1 KEEP_TEST=1 ./scripts/test_packaging.sh
 
 # 跳过二次打包字节对比（快速迭代）
 SKIP_REPRO=1 ./scripts/test_packaging.sh
+
+# 发布签名/验签的离线测试（临时 key，不联网、不构建 Rust）
+./scripts/test_release_signing.sh
 ```
 
 覆盖（当前 72 项断言）：
@@ -173,6 +208,10 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 9. 卸载后程序文件与状态目录移除，配置/Profile/迁移备份保留；重复卸载幂等；
 10. `bash -n`；有 `shellcheck` 时按 warning 级别检查（当前环境未安装，SKIP）。
 
+发布签名/验签另有 `scripts/test_release_signing.sh`：临时 GNUPGHOME、一次性
+key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签名/缺签名/
+指纹不符/checksum-only 路径。CI job `packaging-signing` 会跑同一脚本。
+
 ## 未完成 / 明确不做
 
 以下能力**没有**实现，也没有对应的假按钮或占位 UI：
@@ -182,11 +221,15 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 - **崩溃报告/上传**：不收集、不上传崩溃转储，也没有“发送报告”按钮。panic
   仍只写本地 stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
   日志轮转见 `docs/LOGGING.md`。
-- **Flatpak / Snap**：未产出，也没有脚本入口。AppImage 已有构建脚本（见下）。
+- **Flatpak / Snap**：Flatpak 只有 manifest 骨架（`packaging/flatpak/`，未构建/
+  未发布，阻塞项见该目录 README）；Snap 未产出。AppImage 已有构建脚本（见下）。
 - **AUR / Homebrew**：仓库内已带 `PKGBUILD`/formula，但**尚未发布**到 AUR 或
   Homebrew tap（需要维护者账号；发布前不要对外宣称可安装）。
-- **发布签名 / 仓库元数据**：`.deb` 未用 GPG 签名，未生成 `Release`/`Packages`
-  仓库；SHA-256 只能校验完整性，不能证明来源。
+- **发布签名 / 仓库元数据**：GPG detached 签名（`SHA256SUMS.asc`）和
+  `install-release.sh` 固定公钥验签**已实现但默认未启用**——需要有真实的
+  release signing key 并配置 GitHub secret/发布公钥，见 `docs/RELEASING.md`
+  §4.6。`.deb` 本身未用 GPG 签名，也未生成 `Release`/`Packages` 仓库元数据；
+  SHA-256 只能校验完整性，不能证明来源。
 - **自包含运行时**：发布二进制仍动态链接系统库（fontconfig/freetype/X11/XKB），
   不能直接拷到缺少这些库的机器；`Depends` 只覆盖 Debian/Ubuntu 系包名。
 - **跨架构**：默认按本机 `rustc` host 生成（当前 x86_64）；交叉编译需自行设置
@@ -209,8 +252,8 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 
 ## 其它分发渠道
 
-`scripts/package.sh` 之外，仓库还带四条安装通道。前两条已端到端实测，后两条只交付
-“可发布文件”，实际发布由维护者完成。
+`scripts/package.sh` 之外，仓库还带四条可安装通道（Flatpak 只有 manifest
+骨架，见下）。前两条已端到端实测，后两条只交付“可发布文件”，实际发布由维护者完成。
 
 ### 一键安装（curl | sh）
 
@@ -218,14 +261,20 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
 # 指定版本/前缀
 curl -fsSL .../install-release.sh | sh -s -- --version 0.6.1 --prefix ~/.local
+# 固定公钥验签（env 必须传给管道右侧的 sh，而不是 curl）
+curl -fsSL .../install-release.sh |
+  env XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc \
+      XTERVO_GPG_FINGERPRINT=<40位指纹> sh
 # 卸载（不联网）
 curl -fsSL .../install-release.sh | sh -s -- --uninstall
 ```
 
 脚本只下载 release tarball + `SHA256SUMS`，**校验 sha256 后**才执行包内 `install.sh`；
 不执行 API 响应或其它网络内容。GitHub API 限流时回退到 `releases/latest` 的 302 跳转。
+默认只校验 SHA-256（不验证来源）；设置 `XTERVO_GPG_KEY_FILE` / `XTERVO_GPG_KEY`
+后强制验签 `SHA256SUMS.asc`，缺签名/坏签名/指纹不符都会拒绝安装。
 （2026-12-04 实测：`ebd589ea…` 校验通过、安装到临时 prefix、`--version` 正常、
-`--uninstall` 只删程序文件。）
+`--uninstall` 只删程序文件；当时的实测是 checksum-only。）
 
 ### AppImage
 
@@ -252,3 +301,11 @@ APPIMAGETOOL=/path/to/appimagetool ./packaging/appimage/build-appimage.sh
 
 `packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF）。需要先建
 `HeyTycho/homebrew-xtervo` tap，再 `brew audit --strict --online xtervo` / `brew test`。
+
+### Flatpak（manifest 骨架，未构建/未发布）
+
+`packaging/flatpak/io.github.HeyTycho.Xtervo.yaml` 声明了 app id
+`io.github.HeyTycho.Xtervo`、`org.freedesktop.Platform 25.08`、命令 `xtervo` 和
+源码构建步骤。它不是可安装产物：`cargo-sources.json` 未生成、没有 CI、没有
+AppStream metainfo，宿主 shell/文件语义与 `xdg_app_id` 也还没解决。详细阻塞项见
+[`packaging/flatpak/README.md`](flatpak/README.md)。不要对外宣称支持 Flatpak。

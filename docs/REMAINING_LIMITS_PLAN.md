@@ -79,10 +79,13 @@ pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表�
 
 ## 7. 打包发布
 
-- 已有 tar.gz/.deb/AppImage 脚本、AUR/Homebrew 文件。
+- 已有 tar.gz/.deb/AppImage 脚本、AUR/Homebrew 文件；GPG 分离签名与
+  `install-release.sh` 固定公钥验签已实现（默认未启用，需维护者 key）。
 - 待做：
   - AppImage 上传 release + sha256；AUR/Homebrew 实际发布（账号）。
-  - 发布签名（minisign/GPG）与 `install-release.sh` 验签。
+  - 发布签名落地：生成真实 key、配置 `XTERVO_GPG_PRIVATE_KEY` secret、发布
+    公钥/指纹，并把签名设为 release 常规步骤（见 `docs/RELEASING.md` §4.6）。
   - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
-  - Flatpak manifest（runtime 依赖）与 CI；Snap/APT 仓库后置。
+  - Flatpak：manifest 骨架已有（`packaging/flatpak/`），还缺 cargo-sources.json、
+    Flatpak CI、AppStream metainfo、宿主 shell/文件语义；Snap/APT 仓库后置。
 - 验收：干净容器安装/升级/回滚；签名失败拒绝安装；文档同步 packaging/README。

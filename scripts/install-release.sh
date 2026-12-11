@@ -5,17 +5,22 @@
 #   curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
 #   curl -fsSL .../install-release.sh | sh -s -- --prefix /opt/xtervo
 #   curl -fsSL .../install-release.sh | sh -s -- --uninstall
-#   XTERVO_VERSION=0.6.1 curl -fsSL .../install-release.sh | sh
-#   XTERVO_PREFIX=/opt/xtervo curl -fsSL .../install-release.sh | sh
+#   curl -fsSL .../install-release.sh | env XTERVO_VERSION=0.6.1 sh
+#   curl -fsSL .../install-release.sh | env XTERVO_PREFIX=/opt/xtervo sh
+#   curl -fsSL .../install-release.sh | env \
+#       XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc sh
 #
 # 行为：
 #   1. 通过 GitHub API 取 latest release（XTERVO_VERSION / --version 可固定版本）；
 #   2. 下载 xtervo-<version>-linux-x86_64.tar.gz 和同一 release 的 SHA256SUMS；
+#      配置了固定公钥（XTERVO_GPG_KEY_FILE / XTERVO_GPG_KEY）时，还会下载
+#      SHA256SUMS.asc 并强制验签；未配置时只校验 SHA-256 并明确提示；
 #   3. 校验 sha256，解压到临时目录，执行包内 install.sh（默认 prefix ~/.local）；
 #   4. --uninstall 不再联网，直接调用 prefix 里已安装的 lifecycle 脚本。
 #
 # 安全边界：只执行校验通过的 release tarball 内的 install.sh；不执行 API 响应、
 # SHA256SUMS 或其它网络内容。没有 shell 配置、sudo 或后台服务改动。
+# 验签公钥必须由用户通过 env/文件固定提供，不从网络或 keyserver 自动获取。
 #
 # 兼容性：Debian/Ubuntu 的 /bin/sh 是 dash，不支持 pipefail；下面的分支在
 # bash 下启用 `set -euo pipefail`，在 POSIX sh 下退化为 `set -eu`（本脚本的
@@ -52,7 +57,13 @@ usage() {
 环境变量:
   XTERVO_VERSION   固定版本，如 0.6.1 或 v0.6.1
   XTERVO_PREFIX    安装根目录
+  XTERVO_GPG_KEY_FILE  固定发布公钥文件（ASCII-armored）；设置后强制验签
+  XTERVO_GPG_KEY       固定发布公钥内容（armored，可多行）；设置后强制验签
+  XTERVO_GPG_FINGERPRINT  可选，期望的 40 位签名指纹（空格可省略）
   TMPDIR           临时目录
+
+未配置公钥：只校验 SHA-256 完整性，不验证发布者身份（脚本会明确打印）。
+配置公钥后：SHA256SUMS.asc 缺失、签名损坏或指纹不匹配都会拒绝安装。
 
 示例:
   curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
@@ -211,11 +222,81 @@ trap cleanup EXIT HUP INT TERM
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/xtervo-install.XXXXXX")" ||
     die "无法创建临时目录（TMPDIR=${TMPDIR:-/tmp}）"
 
+# ---- 发布签名配置 ---------------------------------------------------------
+# 只接受用户固定提供的公钥；不从 keyserver / release 自动拉取，避免把“能下载
+# 公钥”当成“能证明发布者身份”。配置后强制要求 SHA256SUMS.asc。
+SIGN_KEY_FILE=""
+if [ -n "${XTERVO_GPG_KEY_FILE:-}" ]; then
+    [ -f "$XTERVO_GPG_KEY_FILE" ] ||
+        die "XTERVO_GPG_KEY_FILE 不是文件：$XTERVO_GPG_KEY_FILE"
+    SIGN_KEY_FILE=$XTERVO_GPG_KEY_FILE
+elif [ -n "${XTERVO_GPG_KEY:-}" ]; then
+    SIGN_KEY_FILE="$TMP_DIR/xtervo-release-signing-key.asc"
+    printf '%s\n' "$XTERVO_GPG_KEY" >"$SIGN_KEY_FILE" ||
+        die "无法写入临时公钥文件"
+fi
+
+REQUIRE_SIGNATURE=0
+if [ -n "$SIGN_KEY_FILE" ]; then
+    REQUIRE_SIGNATURE=1
+    [ -s "$SIGN_KEY_FILE" ] || die "发布公钥为空：$SIGN_KEY_FILE"
+    command -v gpg >/dev/null 2>&1 ||
+        die "已配置发布公钥，但找不到 gpg；拒绝在未验签的情况下安装"
+    info "发布签名校验：已启用（固定公钥 $SIGN_KEY_FILE）"
+else
+    info "发布签名校验：未配置公钥"
+    info "只校验 SHA-256 完整性，不验证发布者身份"
+fi
+
 info "下载 xtervo $VERSION"
 fetch_to "$BASE_URL/$TARBALL" "$TMP_DIR/$TARBALL" ||
     die "下载失败：$BASE_URL/$TARBALL"
 fetch_to "$BASE_URL/SHA256SUMS" "$TMP_DIR/SHA256SUMS" ||
     die "下载 SHA256SUMS 失败：$BASE_URL/SHA256SUMS"
+
+if [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+    fetch_to "$BASE_URL/SHA256SUMS.asc" "$TMP_DIR/SHA256SUMS.asc" ||
+        die "已配置发布公钥，但下载 SHA256SUMS.asc 失败：$BASE_URL/SHA256SUMS.asc
+   该 release 可能未签名；拒绝安装。"
+    [ -s "$TMP_DIR/SHA256SUMS.asc" ] || die "SHA256SUMS.asc 为空，拒绝安装"
+
+    SIGN_HOME="$TMP_DIR/gnupg"
+    mkdir -m 700 "$SIGN_HOME" || die "无法创建验签临时 GNUPGHOME"
+    if ! gpg --homedir "$SIGN_HOME" --batch --no-tty --quiet \
+        --import "$SIGN_KEY_FILE" 2>"$TMP_DIR/gpg-import.log"; then
+        cat "$TMP_DIR/gpg-import.log" >&2 || true
+        die "导入发布公钥失败：$SIGN_KEY_FILE"
+    fi
+
+    # --status-fd 1 让 gpg 把机器可读结果写到 stdout（人类输出走 stderr）。
+    if ! VERIFY_STATUS="$(gpg --homedir "$SIGN_HOME" --batch --no-tty --status-fd 1 \
+        --verify "$TMP_DIR/SHA256SUMS.asc" "$TMP_DIR/SHA256SUMS" 2>"$TMP_DIR/gpg-verify.log")"; then
+        cat "$TMP_DIR/gpg-verify.log" >&2 || true
+        die "SHA256SUMS 签名校验失败，拒绝安装"
+    fi
+    SIGNER_FPR="$(printf '%s\n' "$VERIFY_STATUS" |
+        awk '/^\[GNUPG:\] VALIDSIG / { print $3; exit }')"
+    # 签名可能由 signing subkey 完成；VALIDSIG 第 12 列是 primary key 指纹。
+    SIGNER_PRIMARY_FPR="$(printf '%s\n' "$VERIFY_STATUS" |
+        awk '/^\[GNUPG:\] VALIDSIG / && NF >= 12 { print $12; exit }')"
+    [ -n "$SIGNER_FPR" ] || die "gpg 返回成功但没有 VALIDSIG，拒绝安装"
+
+    if [ -n "${XTERVO_GPG_FINGERPRINT:-}" ]; then
+        EXPECTED_FPR="$(printf '%s' "$XTERVO_GPG_FINGERPRINT" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+        ACTUAL_FPR="$(printf '%s' "$SIGNER_FPR" | tr 'A-F' 'a-f')"
+        PRIMARY_FPR="$(printf '%s' "$SIGNER_PRIMARY_FPR" | tr 'A-F' 'a-f')"
+        printf '%s\n' "$EXPECTED_FPR" | grep -Eq '^[0-9a-f]{40}$' ||
+            die "XTERVO_GPG_FINGERPRINT 必须是 40 位十六进制指纹：$XTERVO_GPG_FINGERPRINT"
+        if [ "$EXPECTED_FPR" != "$ACTUAL_FPR" ] &&
+            { [ -z "$PRIMARY_FPR" ] || [ "$EXPECTED_FPR" != "$PRIMARY_FPR" ]; }; then
+            die "签名指纹不匹配，拒绝安装
+   期望：$EXPECTED_FPR
+   签名：$ACTUAL_FPR
+   主钥：${PRIMARY_FPR:-（无）}"
+        fi
+    fi
+    info "GPG 签名校验通过（签名指纹：$SIGNER_FPR）"
+fi
 
 EXPECTED="$(awk -v f="$TARBALL" '
     { name = $2; sub(/^\*/, "", name); if (name == f) { print $1; exit } }

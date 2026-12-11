@@ -198,3 +198,14 @@ jobs:
 
       - name: Test terminal core
         run: cargo test -p xtervo-core --locked
+
+  packaging-signing:
+    name: Packaging signing (offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify shell syntax and GPG signing/verification
+        run: ./scripts/test_release_signing.sh

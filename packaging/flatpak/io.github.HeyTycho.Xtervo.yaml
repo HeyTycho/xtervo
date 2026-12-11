@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# xtervo Flatpak manifest — SKELETON ONLY.
+#
+# This file declares the intended app id / runtime / command and can be parsed
+# by flatpak-builder, but it is NOT wired into release CI and has NOT been
+# built end to end. See README.md in this directory for the build blockers.
+#
+# App id: io.github.HeyTycho.Xtervo (GitHub Pages domain io.github.HeyTycho)
+# Runtime: org.freedesktop.Platform 25.08 (matches the current Flathub branch).
+#
+# Cargo sources are intentionally NOT committed:
+#   1. Generate the crate source list from Cargo.lock with
+#      flatpak-cargo-generator.py (from flathub/flatpak-builder-tools):
+#        python3 flatpak-cargo-generator.py Cargo.lock \
+#            -o packaging/flatpak/cargo-sources.json
+#   2. Uncomment the "- cargo-sources.json" entry below.
+# The repository only vendors the alacritty_terminal patch (see
+# .cargo/config.toml); all other registry crates must arrive through the
+# generated source list so the build works without network access.
+
+app-id: io.github.HeyTycho.Xtervo
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: xtervo
+
+finish-args:
+  # Windowing / GPU
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Terminal use: SSH/network and access to the user's files.
+  - --share=network
+  - --filesystem=home
+  # Needed by profiles that explicitly use flatpak-spawn --host. The app does
+  # not currently call it; host-shell integration is a documented blocker.
+  - --talk-name=org.freedesktop.Flatpak
+
+modules:
+  - name: xtervo
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/xtervo/cargo
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      - cargo build --locked --release --offline -p xtervo-app --bin xtervo
+      - install -Dm755 target/release/xtervo /app/bin/xtervo
+      - install -Dm644 packaging/flatpak/io.github.HeyTycho.Xtervo.desktop
+        /app/share/applications/io.github.HeyTycho.Xtervo.desktop
+      - install -Dm644 assets/icon.png
+        /app/share/icons/hicolor/512x512/apps/io.github.HeyTycho.Xtervo.png
+      - install -Dm644 assets/icon-small.png
+        /app/share/icons/hicolor/64x64/apps/io.github.HeyTycho.Xtervo.png
+      - install -Dm644 LICENSE
+        /app/share/licenses/io.github.HeyTycho.Xtervo/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md
+        /app/share/doc/io.github.HeyTycho.Xtervo/THIRD_PARTY_NOTICES.md
+    sources:
+      - type: git
+        url: https://github.com/HeyTycho/xtervo.git
+        tag: v0.6.1
+      # Generated from Cargo.lock; see the header comment. Uncomment after
+      # generating packaging/flatpak/cargo-sources.json.
+      # - cargo-sources.json

@@ -140,13 +140,22 @@ GPU 路径（wgpu30）的帧统计用 `[gpu-native] cpu_us=` 日志采集，本�
 | `xtervo-<version>-linux-x86_64.tar.gz` | 解压后运行 `install.sh`；默认装到 `~/.local`，`--prefix` 可改 |
 | `xtervo_<version>-1_amd64.deb` | Debian / Ubuntu 安装包；`apt install ./...deb` 会自动处理依赖 |
 | `SHA256SUMS` | 下载产物的 SHA-256 校验和 |
+| `SHA256SUMS.asc` | 可选：`SHA256SUMS` 的 GPG detached 签名（release 启用签名时才有） |
 
 ```bash
 # 最快：一键下载最新 release、校验 sha256 并安装到 ~/.local
 curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
 
+# 可选：固定发布公钥（并建议固定 40 位指纹）后强制验签；
+# 配置后若该 release 没有 SHA256SUMS.asc 会拒绝安装。
+# 注意 env 必须传给管道右侧的 sh，而不是 curl。
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh |
+  env XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc \
+      XTERVO_GPG_FINGERPRINT=<40位指纹> sh
+
 # 在下载目录里先校验（只校验已下载的产物）
 sha256sum -c --ignore-missing SHA256SUMS
+# 如拿到签名：gpg --verify SHA256SUMS.asc SHA256SUMS
 
 # 方式一：tar.gz（默认 prefix ~/.local）
 tar xzf xtervo-<version>-linux-x86_64.tar.gz
@@ -277,9 +286,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   屏幕内容。`restore_session_on_startup=true` 时每 2s autosave；异常退出通过
   running marker 检测并恢复。
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
-  以及 AUR（`xtervo-bin`）/Homebrew 打包文件；但 **AUR/Homebrew 尚未发布，
-  AppImage 尚未上传 release**。自动更新、崩溃报告、Flatpak/Snap、发布签名与
-  APT 仓库仍未实现。平台支持矩阵见
+  以及 AUR（`xtervo-bin`）/Homebrew 打包文件；发布包支持可选 GPG 分离签名
+  （`SHA256SUMS.asc`，默认未启用；安装器可用固定公钥+指纹验签），Flatpak
+  manifest 骨架在 `packaging/flatpak/`（未构建/未发布）。但 **AUR/Homebrew
+  尚未发布，AppImage 尚未上传 release**。自动更新、崩溃报告、Snap、APT 仓库
+  仍未实现；发布签名已实现但默认未启用。平台支持矩阵见
   [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)。
 
 ## 反馈与许愿

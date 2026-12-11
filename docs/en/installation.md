@@ -13,6 +13,7 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/HeyTych
 | `xtervo-<version>-linux-x86_64.tar.gz` | Extract and run `install.sh`; installs to `~/.local` by default, `--prefix` overrides |
 | `xtervo_<version>-1_amd64.deb` | Debian / Ubuntu package; `apt install ./...deb` resolves dependencies |
 | `SHA256SUMS` | SHA-256 checksums for the downloaded artifacts |
+| `SHA256SUMS.asc` | Optional detached GPG signature for `SHA256SUMS` (only when the release is signed) |
 
 Artifacts are named after the build architecture: x86_64 maps to `amd64` in `.deb`,
 aarch64 maps to `arm64`.
@@ -24,14 +25,20 @@ that directory are checked:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
+
+# if the release provides SHA256SUMS.asc and you have the maintainer's public key
+gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
+
+SHA-256 proves integrity, not publisher identity. To verify a pinned key and
+fingerprint, see [`docs/RELEASING.md` §4.6](https://github.com/HeyTycho/xtervo/blob/main/docs/RELEASING.md#46-可选发布签名gpg-detached).
 
 After installation, with `$PREFIX/bin` on your `PATH`, `xtervo --version` prints the
 version, commit and build time.
 
 ## Quick install (curl | sh)
 
-Downloads the latest GitHub release, verifies its SHA-256 against the release
+Downloads the latest GitHub release and checks it against the release
 `SHA256SUMS`, then runs the tarball's own `install.sh`:
 
 ```bash
@@ -40,9 +47,20 @@ curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/instal
 # pin a version / prefix
 curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh -s -- --version 0.6.1 --prefix ~/.local
 
+# optional: require a valid GPG signature from a pinned public key
+# (env must reach sh, not curl)
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh |
+  env XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc \
+      XTERVO_GPG_FINGERPRINT=<40-hex-fingerprint> sh
+
 # uninstall (no network)
 curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh -s -- --uninstall
 ```
+
+Without `XTERVO_GPG_KEY_FILE` / `XTERVO_GPG_KEY`, the installer keeps the old
+checksum-only behavior and prints that publisher identity is not verified. With a
+key configured, a missing `.asc`, a bad signature, or a fingerprint mismatch makes
+the installer fail closed.
 
 ## Install from a release
 
@@ -172,11 +190,13 @@ export CARGO_HOME=$PWD/.cargo
 ./scripts/install.sh                  # install to $PREFIX (default ~/.local)
 ./scripts/install.sh --rollback       # roll back to the previous version
 ./scripts/test_packaging.sh           # package + clean-prefix install + upgrade/rollback/uninstall
+./scripts/test_release_signing.sh     # offline GPG signing/verification tests
 ```
 
 - `scripts/package.sh` builds a release binary, strips a copy, and writes the binary,
-  `tar.gz`, `.deb` and `SHA256SUMS` to `dist/`. It refuses a dirty worktree by default
-  and is reproducible for the same commit and toolchain; see the
+  `tar.gz`, `.deb` and `SHA256SUMS` to `dist/`. Set `XTERVO_SIGNING_KEY` to also
+  produce a detached GPG signature (`SHA256SUMS.asc`). It refuses a dirty worktree by
+  default and is reproducible for the same commit and toolchain; see the
   [release process](https://github.com/HeyTycho/xtervo/blob/main/docs/RELEASING.md) and
   [packaging notes](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).
 - `scripts/install.sh` installs from the repository (building the release binary when
@@ -185,6 +205,10 @@ export CARGO_HOME=$PWD/.cargo
 - `scripts/test_packaging.sh` packages the application, installs into a clean temporary
   prefix, and verifies upgrade, rollback, uninstall, desktop entries, checksums and
   configuration preservation. Set `KEEP_TEST=1` to keep the temporary directory.
+- `scripts/test_release_signing.sh` runs offline with an ephemeral GPG key in a
+  temporary `GNUPGHOME`: it covers signing, pinned-key verification, bad/missing
+  signatures, fingerprint mismatch, the checksum-only path, and `bash -n` for all
+  shell scripts.
 
 ## Runtime, GPU fallback, first run
 

@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config cmake ninja-build python3 dpkg-dev binutils \
-            ca-certificates curl libudev-dev \
+            ca-certificates curl gnupg libudev-dev \
             libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev \
             libfontconfig1 libfreetype6
@@ -68,9 +68,55 @@ jobs:
           }
           cargo test --locked -p xtervo-app --bin xtervo -- --test-threads=1
 
+      - name: Configure optional artifact signing
+        id: signing
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.XTERVO_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
+            {
+              echo "enabled=0"
+              echo "fingerprint="
+            } >> "$GITHUB_OUTPUT"
+            echo "::notice title=Release signing::XTERVO_GPG_PRIVATE_KEY 未配置，本次发布只上传 SHA-256 校验和（未签名）"
+            exit 0
+          fi
+          SIGN_HOME="$RUNNER_TEMP/gnupg"
+          install -d -m 700 "$SIGN_HOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" |
+            gpg --batch --homedir "$SIGN_HOME" --import
+          fingerprint="$(gpg --batch --homedir "$SIGN_HOME" --with-colons \
+            --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          test -n "$fingerprint" || {
+            echo "XTERVO_GPG_PRIVATE_KEY 已配置，但导入后没有可用私钥" >&2
+            exit 1
+          }
+          capabilities="$(gpg --batch --homedir "$SIGN_HOME" --with-colons \
+            --list-secret-keys |
+            awk -F: '$1 == "sec" || $1 == "ssb" { printf "%s", $12 }')"
+          case "$capabilities" in
+            *s*) ;;
+            *)
+              echo "导入的私钥没有签名能力（capabilities=$capabilities）" >&2
+              exit 1
+              ;;
+          esac
+          {
+            echo "enabled=1"
+            echo "fingerprint=$fingerprint"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice title=Release signing::已启用 GPG 签名（$fingerprint）"
+
       - name: Build and package
         # scripts/package.sh 默认把 CARGO_HOME 指到仓库内；显式使用
         # runner 的 ~/.cargo，复用 rust-cache 缓存，并保持 checkout 干净。
+        # 只有签名 secret 存在时才传入 XTERVO_SIGNING_KEY；否则包内不产生
+        # SHA256SUMS.asc，发布仍是原来的 checksum-only 行为。
+        env:
+          XTERVO_SIGNING_KEY: ${{ steps.signing.outputs.fingerprint }}
+          XTERVO_GPG_HOMEDIR: ${{ runner.temp }}/gnupg
+          XTERVO_GPG_PASSPHRASE: ${{ secrets.XTERVO_GPG_PASSPHRASE }}
         run: |
           export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
           CARGO_HOME="$HOME/.cargo" MAX_MB=70 ./scripts/package.sh dist
@@ -81,15 +127,33 @@ jobs:
           test -f dist/SHA256SUMS
           ls -lh dist
           (cd dist && sha256sum -c SHA256SUMS)
+          if [ "${{ steps.signing.outputs.enabled }}" = "1" ]; then
+            test -f dist/SHA256SUMS.asc
+            gpg --batch --homedir "$RUNNER_TEMP/gnupg" \
+              --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+          elif [ -f dist/SHA256SUMS.asc ]; then
+            echo "未启用签名却生成了 SHA256SUMS.asc，拒绝继续" >&2
+            exit 1
+          fi
+
+      - name: Collect release assets
+        id: assets
+        run: |
+          set -euo pipefail
+          files=(dist/*.tar.gz dist/*.deb dist/xtervo-stripped dist/SHA256SUMS)
+          if [ -f dist/SHA256SUMS.asc ]; then
+            files+=(dist/SHA256SUMS.asc)
+          fi
+          {
+            echo "files<<RELEASE_ASSETS_EOF"
+            printf '%s\n' "${files[@]}"
+            echo "RELEASE_ASSETS_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload GitHub release assets
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/*.tar.gz
-            dist/*.deb
-            dist/xtervo-stripped
-            dist/SHA256SUMS
+          files: ${{ steps.assets.outputs.files }}
           fail_on_unmatched_files: true
           generate_release_notes: true
           body_path: docs/release-notes/${{ github.ref_name }}.md

@@ -25,6 +25,13 @@
 #   DEB_DEPENDS     覆盖 .deb Depends（默认 dpkg-shlibdeps + X11/XKB 运行库）
 #   STRIP           strip 命令（默认自动探测 strip / llvm-strip）
 #   STRIP_FLAGS     strip 参数（默认 --strip-all）
+#   XTERVO_SIGNING_KEY       可选 GPG key id / 指纹 / 邮箱；设置后为 SHA256SUMS
+#                            生成 detached ASCII-armored 签名 SHA256SUMS.asc
+#   XTERVO_GPG_HOMEDIR       可选，签名密钥所在 GNUPGHOME（默认 gpg 默认 keyring）
+#   XTERVO_GPG_PASSPHRASE    可选，签名密钥口令（经 stdin 传给 gpg，不进 argv）
+#
+# 签名只需环境里已有私钥，本仓库不保存任何私钥。未设置 XTERVO_SIGNING_KEY 时
+# 保持原来的“只出 SHA256SUMS”行为，产物字节不变。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -66,6 +73,9 @@ usage() {
   DEB_VERSION     覆盖 .deb 版本（默认 <cargo version>-1）
   DEB_DEPENDS     覆盖 .deb Depends
   STRIP / STRIP_FLAGS            strip 命令与参数
+  XTERVO_SIGNING_KEY            可选 GPG key id/指纹/邮箱；设置后签名 SHA256SUMS
+  XTERVO_GPG_HOMEDIR            可选签名用 GNUPGHOME
+  XTERVO_GPG_PASSPHRASE         可选签名口令（经 stdin，不进 argv）
 EOF
 }
 
@@ -76,6 +86,7 @@ cleanup() {
     [[ -z "${BIN_TMP:-}" ]] || rm -f -- "$BIN_TMP"
     [[ -z "${TAR_TMP:-}" ]] || rm -f -- "$TAR_TMP"
     [[ -z "${DEB_TMP:-}" ]] || rm -f -- "$DEB_TMP"
+    [[ -z "${SIG_TMP:-}" ]] || rm -f -- "$SIG_TMP"
 }
 trap cleanup EXIT
 
@@ -361,6 +372,42 @@ echo "== 校验和 =="
     sort -k2 SHA256SUMS -o SHA256SUMS
 )
 
+# ---- 可选 GPG 分离签名 ----------------------------------------------------
+SIGNATURE_NAME=""
+if [[ -n "${XTERVO_SIGNING_KEY:-}" ]]; then
+    command -v gpg >/dev/null 2>&1 || die "XTERVO_SIGNING_KEY 已设置，但找不到 gpg"
+    [[ -f "$DIST/SHA256SUMS" ]] || die "缺少 $DIST/SHA256SUMS，无法签名"
+    if [[ -n "${XTERVO_GPG_HOMEDIR:-}" && ! -d "$XTERVO_GPG_HOMEDIR" ]]; then
+        die "XTERVO_GPG_HOMEDIR 不是目录：$XTERVO_GPG_HOMEDIR"
+    fi
+    SIGNATURE_NAME="SHA256SUMS.asc"
+    SIG_TMP="$DIST/.$SIGNATURE_NAME.$$"
+    echo "== GPG 分离签名 SHA256SUMS（key: $XTERVO_SIGNING_KEY）=="
+    GPG_SIGN=(gpg --batch --yes)
+    [[ -z "${XTERVO_GPG_HOMEDIR:-}" ]] || GPG_SIGN+=(--homedir "$XTERVO_GPG_HOMEDIR")
+    GPG_SIGN+=(--armor --detach-sign --local-user "$XTERVO_SIGNING_KEY" --output "$SIG_TMP")
+    if [[ -n "${XTERVO_GPG_PASSPHRASE:-}" ]]; then
+        # 口令只经 stdin 传入，不出现在 argv / 日志里。
+        GPG_SIGN+=(--pinentry-mode loopback --passphrase-fd 0)
+        printf '%s' "$XTERVO_GPG_PASSPHRASE" | "${GPG_SIGN[@]}" "$DIST/SHA256SUMS" ||
+            { rm -f -- "$SIG_TMP"; die "GPG 签名失败（检查 XTERVO_SIGNING_KEY / XTERVO_GPG_PASSPHRASE）"; }
+    else
+        "${GPG_SIGN[@]}" "$DIST/SHA256SUMS" ||
+            { rm -f -- "$SIG_TMP"; die "GPG 签名失败（检查 XTERVO_SIGNING_KEY）"; }
+    fi
+    mv -f -- "$SIG_TMP" "$DIST/$SIGNATURE_NAME"
+    SIG_TMP=""
+
+    # 立即用同一 keyring 自检，避免上传一个 gpg 自己都验不过的签名。
+    GPG_VERIFY=(gpg --batch --no-tty)
+    [[ -z "${XTERVO_GPG_HOMEDIR:-}" ]] || GPG_VERIFY+=(--homedir "$XTERVO_GPG_HOMEDIR")
+    GPG_VERIFY+=(--verify "$DIST/$SIGNATURE_NAME" "$DIST/SHA256SUMS")
+    if ! "${GPG_VERIFY[@]}" >/dev/null 2>&1; then
+        rm -f -- "$DIST/$SIGNATURE_NAME"
+        die "签名自检失败：$DIST/$SIGNATURE_NAME"
+    fi
+fi
+
 echo
 echo "== 产物 =="
 printf '  二进制      %s（%s，stripped）\n' "$BINARY" "$(human "$AFTER")"
@@ -369,6 +416,11 @@ awk -v a="$BEFORE" -v b="$AFTER" 'BEGIN { if (a > 0) printf "  缩减        %.1
 [[ -z "$TARBALL_NAME" ]] || printf '  tar.gz      %s\n' "$DIST/$TARBALL_NAME"
 [[ -z "$DEB_NAME" ]] || printf '  deb         %s\n' "$DIST/$DEB_NAME"
 printf '  校验和      %s\n' "$DIST/SHA256SUMS"
+if [[ -n "$SIGNATURE_NAME" ]]; then
+    printf '  签名        %s\n' "$DIST/$SIGNATURE_NAME"
+else
+    printf '  签名        未启用（XTERVO_SIGNING_KEY 未设置，仅 SHA-256）\n'
+fi
 printf '  门禁        ≤ %s MB ✓\n' "$MAX_MB"
 echo
 echo "发布产物： $DIST"
