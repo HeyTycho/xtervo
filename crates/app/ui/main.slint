@@ -422,11 +422,24 @@ component ActionBtn inherits Rectangle {
     background: hit.has-hover
         ? (root.danger ? Palette.colors.danger : Palette.colors.hover)
         : Palette.colors.raise;
-    border-width: 1px;
-    border-color: root.danger ? Palette.colors.danger : Palette.colors.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Palette.colors.accent
+        : (root.danger ? Palette.colors.danger : Palette.colors.border);
 
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == "\u{20}" || event.text == "\u{d}") {
+                root.clicked();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
     hit := TouchArea {
-        clicked => { root.clicked(); }
+        clicked => { fs.focus(); root.clicked(); }
     }
     Text {
         text: root.label;
@@ -694,6 +707,7 @@ enum SettingsIconKind {
     advanced,
     help,
     privacy,
+    flask,
     gear,
     search,
     chevron,
@@ -841,6 +855,19 @@ component SettingsIconView inherits Rectangle {
         stroke-line-join: round;
     }
 
+    if root.kind == SettingsIconKind.flask : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M9 3l6 0 M10 9l4 0 M10 3v6l-4 11a.7 .7 0 0 0 .5 1h11a.7 .7 0 0 0 .5 -1l-4 -11v-6";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
     if root.kind == SettingsIconKind.gear : Path {
         width: 100%;
         height: 100%;
@@ -966,9 +993,23 @@ component SettingsSwitch inherits Rectangle {
     height: Control.switch-height;
     border-radius: Control.switch-height / 2;
     background: root.on ? Palette.colors.accent : Palette.colors.hover;
-    border-width: 1px;
-    border-color: root.on ? Palette.colors.accent : Palette.colors.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Palette.colors.accent
+        : (root.on ? Palette.colors.accent : Palette.colors.border);
     animate background, border-color { duration: 120ms; easing: ease-out; }
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == "\u{20}" || event.text == "\u{d}") {
+                root.toggled();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
 
     Rectangle {
         x: root.on ? parent.width - 20px : 3px;
@@ -981,7 +1022,7 @@ component SettingsSwitch inherits Rectangle {
     }
 
     TouchArea {
-        clicked => { root.toggled(); }
+        clicked => { fs.focus(); root.toggled(); }
     }
 }
 
@@ -2352,6 +2393,7 @@ export component MainWindow inherits Window {
     in-out property <string> feedback-status: "";
     callback create-feedback();
     in-out property <string> settings-query: "";
+    in-out property <bool> labs-persistent-reconnect: false;
     in property <[string]> settings-results: [];
     in-out property <int> settings-search-focus-token: 0;
     in-out property <int> settings-result-selected: 0;
@@ -2377,6 +2419,7 @@ export component MainWindow inherits Window {
     callback settings-filter(string);
     callback settings-open-result(int);
     callback settings-category-changed(int);
+    callback labs-toggle(string, bool);
     callback settings-manage-profiles();
     in property <string> hotkey-summary: "";
     in property <[HotkeyRow]> hotkey-rows: [];
@@ -5562,6 +5605,17 @@ export component MainWindow inherits Window {
                                 root.settings-category-changed(9);
                             }
                         }
+                        NavItem {
+                            label: Lang.t("Labs", "实验室");
+                            icon: SettingsIconKind.flask;
+                            active: root.settings-category == 10;
+                            clicked => {
+                                root.settings-focus = "";
+                                root.settings-theme-open = false;
+                                root.settings-category = 10;
+                                root.settings-category-changed(10);
+                            }
+                        }
 
                         Text {
                             height: 40px;
@@ -7783,6 +7837,53 @@ export component MainWindow inherits Window {
                                 text: Lang.t("Changes apply instantly. MCP clients must re-run tools/list after a permission change; tools/call is checked again by the app.", "修改立即生效。权限变化后 MCP 客户端需重新 tools/list；tools/call 仍由 app 端二次校验。");
                                 color: Palette.colors.muted;
                                 font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Labs ----------------
+                if root.settings-category == 10 : Flickable {
+                    x: settings-body.content-x;
+                    y: settings-body.content-y;
+                    width: settings-body.content-w;
+                    height: settings-body.content-h;
+                    interactive: true;
+                    content-width: self.width;
+                    content-height: labs-layout.preferred-height + 10px;
+                    property <int> jump-token: root.settings-jump-token;
+                    changed jump-token => {
+                        if (root.settings-focus == "labs") {
+                            self.content-y = 0px;
+                        }
+                    }
+
+                    labs-layout := VerticalLayout {
+                        width: 100%;
+                        spacing: 10px;
+
+                        SettingsCard {
+                            title: Lang.t("Labs", "实验室");
+                            description: Lang.t("Experimental features. They may change or be removed; enable only if you need them.", "实验功能，可能变更或移除；确认需要再开启。");
+                            icon: SettingsIconKind.flask;
+                            highlighted: root.settings-focus == "labs";
+
+                            SettingRow {
+                                label: Lang.t("Persistent auto-reconnect", "持续自动重连");
+                                description: Lang.t("Keep retrying after the normal limit, up to 20 attempts and reusing the last backoff step. Useful for flaky links; disable if the host keeps rejecting auth.", "超过正常次数后继续重试，最多 20 次并复用最后一档退避。适合不稳定链路；主机持续拒绝认证时请关闭。");
+                                SettingsSwitch {
+                                    on: root.labs-persistent-reconnect;
+                                    toggled => {
+                                        root.labs-persistent-reconnect = !root.labs-persistent-reconnect;
+                                        root.labs-toggle("persistent-reconnect", root.labs-persistent-reconnect);
+                                    }
+                                }
+                            }
+                            Text {
+                                text: Lang.t("More experimental toggles (shaping, scrollback restore, cross-window tabs) will live here as they land.", "后续的实验项（连字/shaping、滚动恢复、跨窗口标签）也会放在这里。");
+                                color: Palette.colors.subtext;
+                                font-size: 11px;
                                 wrap: word-wrap;
                             }
                         }

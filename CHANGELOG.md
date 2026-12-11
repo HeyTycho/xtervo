@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Added
+
+- 设置新增 **实验室（Labs）** 分类：首个实验开关为“持续自动重连”（超过正常
+  次数后最多再试 20 次，复用最后一档退避），配置持久化，可热更新；后续
+  shaping/滚动恢复/跨窗口标签等实验项都放这里。
+
+
+
 ### Fixed
 
 - 右键菜单/SFTP/SSH fwd/关闭确认里 16 处硬编码文案改走 `Lang.t`（List、Target、

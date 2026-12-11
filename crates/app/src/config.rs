@@ -346,6 +346,9 @@ pub struct Config {
     /// 重复最后一项；条目夹取到 100ms–10min。
     #[serde(default = "default_reconnect_backoff_ms")]
     pub reconnect_backoff_ms: Vec<u64>,
+    /// 实验室：持续自动重连（最多 20 次，使用最后一档退避），默认关。
+    #[serde(default)]
+    pub labs_persistent_reconnect: bool,
     /// 拖选后自动复制（默认开）。
     pub copy_on_select: bool,
     /// 多行粘贴前确认（默认开）。
@@ -521,6 +524,7 @@ impl Default for Config {
             restore_session_on_startup: false,
             reconnect_max_attempts: crate::connection::DEFAULT_MAX_ATTEMPTS,
             reconnect_backoff_ms: default_reconnect_backoff_ms(),
+            labs_persistent_reconnect: false,
             copy_on_select: true,
             confirm_multiline_paste: true,
             osc52: "allow".to_string(),
@@ -671,10 +675,12 @@ impl Config {
 
     /// SESS-007：生效的自动重连策略（次数/退避都在 config 里；读入时夹取）。
     pub fn reconnect_policy(&self) -> crate::connection::ReconnectPolicy {
-        crate::connection::ReconnectPolicy::from_config(
-            self.reconnect_max_attempts,
-            &self.reconnect_backoff_ms,
-        )
+        let max_attempts = if self.labs_persistent_reconnect {
+            crate::connection::MAX_ATTEMPTS_CAP
+        } else {
+            self.reconnect_max_attempts
+        };
+        crate::connection::ReconnectPolicy::from_config(max_attempts, &self.reconnect_backoff_ms)
     }
 
     /// 生效的光标形状。配置非法时回退 block（GNOME 默认）。
@@ -1205,6 +1211,13 @@ mod tests {
         assert_eq!(cfg.reconnect_max_attempts, 3);
         assert_eq!(cfg.reconnect_backoff_ms, vec![2000, 5000, 10000]);
         assert_eq!(cfg.reconnect_policy(), ReconnectPolicy::default());
+
+        let mut persistent = Config::default();
+        persistent.labs_persistent_reconnect = true;
+        assert_eq!(
+            persistent.reconnect_policy().max_attempts,
+            crate::connection::MAX_ATTEMPTS_CAP
+        );
 
         let dir = tmpdir("reconnect-policy");
         let path = dir.join("config.toml");

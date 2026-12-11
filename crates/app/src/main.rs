@@ -2062,7 +2062,7 @@ fn ui_text<'a>(lang: &str, en: &'a str, zh: &'a str) -> &'a str {
 }
 
 /// 设置侧栏的视觉顺序（与 Slint NavItem 顺序一致）。
-const SETTINGS_CATEGORIES: [i32; 10] = [0, 1, 2, 4, 7, 5, 6, 3, 8, 9];
+const SETTINGS_CATEGORIES: [i32; 11] = [0, 1, 2, 4, 7, 5, 6, 3, 8, 9, 10];
 
 /// 在侧栏顺序里移动 `delta` 个分类，夹在两端的第一个/最后一个。
 fn settings_category_step(current: i32, delta: i32) -> i32 {
@@ -2076,7 +2076,7 @@ fn settings_category_step(current: i32, delta: i32) -> i32 {
 
 /// 设置分类显示名；下标就是 Slint 侧的 `settings-category`。
 /// 0=Appearance 1=Terminal 2=Window 3=Advanced 4=Keys 5=Plugins 6=Vault 7=Profiles 8=Help 9=Privacy。
-const SETTINGS_CATS_EN: [&str; 10] = [
+const SETTINGS_CATS_EN: [&str; 11] = [
     "Appearance",
     "Terminal",
     "Window",
@@ -2087,8 +2087,9 @@ const SETTINGS_CATS_EN: [&str; 10] = [
     "Profiles",
     "Help",
     "Privacy",
+    "Labs",
 ];
-const SETTINGS_CATS_ZH: [&str; 10] = [
+const SETTINGS_CATS_ZH: [&str; 11] = [
     "外观",
     "终端",
     "窗口",
@@ -2099,6 +2100,7 @@ const SETTINGS_CATS_ZH: [&str; 10] = [
     "配置",
     "帮助",
     "隐私",
+    "实验室",
 ];
 
 fn settings_cat_label(cat: i32, lang: &str) -> &'static str {
@@ -2171,6 +2173,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP tab control", zh: "MCP 标签控制", keywords: "mcp tabs new tab split focus scroll 标签 新建 分屏 焦点 滚动" },
     SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP destructive actions", zh: "MCP 破坏性操作", keywords: "mcp destructive close kill terminate 破坏性 关闭 终止 权限" },
     SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP socket & token", zh: "MCP socket 与 token", keywords: "mcp socket token state path 0600 permission 路径 令牌 权限 状态" },
+    SettingsCatalogEntry { cat: 10, section: "labs", en: "Labs / experimental features", zh: "实验室 / 实验功能", keywords: "labs experimental persistent reconnect shaping scrollback cross-window 实验 实验室 实验功能 持续 重连" },
 ];
 
 /// 一条设置搜索命中：分类、卡片锚点、展示行（分类 · 名称）。
@@ -4582,6 +4585,9 @@ fn sync_reload_ui(st: &mut AppState) {
         .set_cfg_bold_color(st.cfg.borrow().bold_color.clone().into());
     st.ui
         .set_cfg_bold_color_same_as_fg(st.cfg.borrow().bold_color_same_as_fg);
+    st.ui.set_labs_persistent_reconnect(
+        st.cfg.borrow().labs_persistent_reconnect,
+    );
     st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
     st.ui
         .set_tabbar_position(st.cfg.borrow().tabbar_pos().as_str().into());
@@ -20538,6 +20544,23 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         });
     });
 
+    ui.on_labs_toggle(move |key, on| {
+        runtime::with_window(window_id, |st| {
+            match key.as_str() {
+                "persistent-reconnect" => {
+                    st.cfg.borrow_mut().labs_persistent_reconnect = on;
+                }
+                _ => {
+                    eprintln!("[labs] 未知开关 {key:?}");
+                    return;
+                }
+            }
+            save_config_or_status(st);
+            st.ui.set_labs_persistent_reconnect(on);
+            eprintln!("[labs] {key}={on}");
+        });
+    });
+
     ui.on_set_scrollbar_policy(move |value| {
         runtime::with_window(window_id, |st| {
             let policy = ScrollbarPolicy::from_config(&value);
@@ -21169,7 +21192,10 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         sync_font_form_ui(st);
         sync_font_families(st);
         st.ui.set_scrollback(st.cfg.borrow().scrollback as i32);
-        st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
+        st.ui.set_labs_persistent_reconnect(
+        st.cfg.borrow().labs_persistent_reconnect,
+    );
+    st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
         install_render_hud(st);
     });
 
@@ -24194,7 +24220,7 @@ mod tests {
         assert_eq!(settings_category_step(1, 1), 2);
         assert_eq!(settings_category_step(2, 1), 4);
         assert_eq!(settings_category_step(4, -1), 2);
-        assert_eq!(settings_category_step(9, 1), 9, "末项夹住");
+        assert_eq!(settings_category_step(9, 1), 10, "末项夹住");
         assert_eq!(settings_category_step(0, -1), 0, "首项夹住");
         assert_eq!(settings_category_step(99, 0), 0, "未知分类回到首项");
     }
