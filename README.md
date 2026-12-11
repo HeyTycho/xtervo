@@ -265,9 +265,10 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 - 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认有 `/dev/dri` 走 Skia/GL/WGPU，
-  无 DRM 或 1s 内确认不到 GPU API 会自动回退 `winit-software`；图集满
-  （CJK/italic/多字号）时会清空重建并重试当前帧；单帧字形多到一张图集放不下
-  仍会回退，后续做多页 atlas。
+  无 DRM 或 1s 内确认不到 GPU API 会自动回退 `winit-software`；GPU 字形图集默认
+  4 页 1024² R8 texture array（4 MiB，`XTERVO_ATLAS_PAGES=1..=8` 可调）：先顺序
+  填页，页满后整页 LRU 驱逐当前帧未引用的页；只有单帧可见字形把全部页都占用、
+  确实放不下时才清空重建并重试当前帧（仍放不下则回退，不静默丢字形）。
 - 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口，
   也支持拖到另一个 xtervo 窗口内松手（PTY/runtime 迁移，目标已有 Tab 保留）。

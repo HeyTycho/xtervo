@@ -4,6 +4,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- GPU-native 文字：glyph atlas 从单页 1024²（1 MiB）改为默认 4 页
+  `texture_2d_array`（4 MiB）；`AtlasConfig.pages` / `XTERVO_ATLAS_PAGES`
+  可配置 1..=8 并按设备 `max_texture_array_layers` 收敛。页满时整页 LRU
+  驱逐（保留当前帧引用的页），不再频繁全量 reset；单页 `AtlasConfig::new`
+  的溢出测试行为保留。新增 `pages_active` / `pages_capacity` /
+  `page_evictions` 统计。
+
 - 打包/发布：新增可选 GPG 分离签名（`package.sh` 的 `XTERVO_SIGNING_KEY` /
   release workflow 的 repo secret）与 `install-release.sh` 固定公钥+指纹验签；
   新增 Flatpak manifest 骨架与离线签名/验签测试。

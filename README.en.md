@@ -299,10 +299,13 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   persistent frames: `Image` is only a refcount clone, no per-frame full
   `SharedPixelBuffer` copy; Skia still uploads the frame as a texture before compositing.
   With `/dev/dri` it uses Skia/GL by default; without DRM or if no GPU API is confirmed
-  within 1s it falls back to `winit-software`. A full glyph atlas (CJK/italic/several
-  sizes) is now cleared and the frame retried instead of permanently disabling the GPU
-  path; a single frame with more glyphs than one atlas can hold still falls back. Real
-  NVIDIA GPU frame-rate/latency data is still waiting for user re-testing.
+  within 1s it falls back to `winit-software`. The GPU glyph atlas is a 4-page 1024²
+  R8 texture array by default (4 MiB, up from the single-page 1 MiB; tune with
+  `XTERVO_ATLAS_PAGES=1..=8`): pages fill sequentially and a full page recycles the
+  least-recently-used page not referenced by the current frame. A full reset happens
+  only when one frame's visible glyphs occupy every page; if even that does not fit,
+  the frame falls back instead of silently dropping glyphs. Real NVIDIA
+  GPU frame-rate/latency data is still waiting for user re-testing.
 - Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. Dragging a tab out of the window or
