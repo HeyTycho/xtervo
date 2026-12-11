@@ -1031,7 +1031,8 @@ struct AppState {
     /// 每个 Profile 已自动重连的次数（ACT-047 断线重连；app 重启清零）。
     reconnect_attempts: HashMap<u64, u32>,
     /// 待触发的重连定时器必须持有，Slint 的 Timer drop 后不再触发。
-    reconnect_timer: Option<slint::Timer>,
+    /// 每个 Profile 独立持有待触发的重连 timer；第二个断线不能取消第一个。
+    reconnect_timers: HashMap<u64, slint::Timer>,
     /// Palette 当前展示项对应的命令 ID（与 palette_model 同序）
     palette_ids: Vec<String>,
     palette_model: Rc<VecModel<slint::SharedString>>,
@@ -6404,6 +6405,7 @@ fn build_profile_launch_with(
 fn open_profile_tab_manual(st: &mut AppState, index: usize) {
     if let Some(id) = st.profiles.borrow().profiles.get(index).map(|p| p.id) {
         st.reconnect_attempts.remove(&id);
+        st.reconnect_timers.remove(&id);
     }
     // 从设置页/Profile 菜单打开配置时收起设置视图（Tab 保留），
     // 否则新终端会被设置页盖住，看起来像“没打开”。
@@ -7549,7 +7551,7 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                     });
                 }
             });
-            st.reconnect_timer = Some(timer);
+            st.reconnect_timers.insert(pid, timer);
         }
         None => {
             eprintln!(
@@ -7565,6 +7567,7 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                 );
             }
             st.reconnect_attempts.remove(&profile.id);
+            st.reconnect_timers.remove(&profile.id);
         }
     }
 }
@@ -17368,6 +17371,7 @@ fn poll_connections(st: &mut AppState) {
     for profile_id in connected_profiles {
         // 真正连上才清零：失败重连继续累计，退避/上限才有效。
         st.reconnect_attempts.remove(&profile_id);
+        st.reconnect_timers.remove(&profile_id);
         let profile = st
             .profiles
             .borrow()
@@ -18156,7 +18160,7 @@ fn build_window_state(
         workspace_delete_name: None,
         save_workspace: None,
         reconnect_attempts: HashMap::new(),
-        reconnect_timer: None,
+        reconnect_timers: HashMap::new(),
         profile_model,
         profile_row_targets: Vec::new(),
         collapsed_groups: std::collections::BTreeSet::new(),

@@ -4,6 +4,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 自动重连改成 **每个 Profile 独立 timer**（`reconnect_timers: HashMap`），第二个
+  连接断线不会再取消第一个的待重连；连接成功/手动打开/耗尽时清理对应 timer。
+
+
+
 ### Changed
 
 - Profile 表单的外观覆盖区新增 **跟随全局**：一键清空字号/历史/光标/闪烁/主题
