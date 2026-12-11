@@ -163,13 +163,22 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/HeyTych
 | `xtervo-<version>-linux-x86_64.tar.gz` | Extract and run `install.sh`; installs to `~/.local` by default, `--prefix` overrides |
 | `xtervo_<version>-1_amd64.deb` | Debian / Ubuntu package; `apt install ./...deb` resolves dependencies |
 | `SHA256SUMS` | SHA-256 checksums for the downloaded artifacts |
+| `SHA256SUMS.asc` | Optional detached GPG signature for `SHA256SUMS` (only when the release is signed) |
 
 ```bash
 # fastest: fetch the latest release, verify sha256, install into ~/.local
 curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh
 
+# optional: pin the release public key (and a 40-hex fingerprint) to require a
+# valid signature; with a key configured, an unsigned release is rejected.
+# env must reach the sh on the right side of the pipe, not curl.
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh |
+  env XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc \
+      XTERVO_GPG_FINGERPRINT=<40-hex-fingerprint> sh
+
 # verify what you downloaded (only files present in the directory)
 sha256sum -c --ignore-missing SHA256SUMS
+# if you have the signature: gpg --verify SHA256SUMS.asc SHA256SUMS
 
 # option 1: tar.gz (default prefix ~/.local)
 tar xzf xtervo-<version>-linux-x86_64.tar.gz
@@ -347,10 +356,14 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   and opening a new tab returns to inheritance.
 - Packaging/release: the repo ships tar.gz/.deb, `scripts/install-release.sh`
   (curl | sh with SHA-256 verification), an AppImage build script, and AUR/Homebrew
-  packaging files. AUR and Homebrew are **not published yet**, and the AppImage is
-  **not uploaded to a release**. Auto-update, crash reporting/upload, Flatpak/Snap,
-  release signing and an APT repository are still not implemented. Upgrades go through
-  the new tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
+  packaging files. Release artifacts optionally support detached GPG signatures
+  (`SHA256SUMS.asc`; disabled by default, and `install-release.sh` can verify a
+  pinned public key/fingerprint). A Flatpak manifest skeleton lives in
+  `packaging/flatpak/` but is not built or published. AUR and Homebrew are **not
+  published yet**, and the AppImage is **not uploaded to a release**. Auto-update,
+  crash reporting/upload, Snap, and an APT repository are still not implemented;
+  release signing is implemented but off by default. Upgrades go through the new
+  tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
   Platform matrix: [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md). See
   [`packaging/README.md`](packaging/README.md).
 

@@ -26,8 +26,12 @@ reproducibility.
 
 ## Is there automatic updating?
 
-No. Auto-update, crash reporting/upload, AppImage/Flatpak/Snap, release signing, and an
-APT repository are not implemented. Check
+No. Auto-update, crash reporting/upload, published AppImage/Flatpak/Snap packages,
+an APT repository, and default-on release signing are not implemented. Release
+artifacts can optionally be signed with GPG (`SHA256SUMS.asc`), and
+`scripts/install-release.sh` can verify a pinned public key and fingerprint; see
+[`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).
+Check
 [Releases](https://github.com/HeyTycho/xtervo/releases) or
 [CHANGELOG.md](https://github.com/HeyTycho/xtervo/blob/main/CHANGELOG.md) and upgrade
 manually as described above. See also

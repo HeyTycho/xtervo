@@ -197,10 +197,99 @@ sha256sum -c dist/SHA256SUMS
    版本号、commit、主要变更 / Breaking、已知限制、反馈入口。推到 `main` 后再打 tag。
 2. 打 tag 并推送后，`.github/workflows/release.yml` 会自动构建 `dist/` 并把
    tar.gz / .deb / `SHA256SUMS` 传到 GitHub Release，release body 取
-   `body_path: docs/release-notes/<tag>.md`。
-3. 如果 Actions 不可用，手工上传 `dist/` 三个产物 + `SHA256SUMS`，body 粘贴同一份
-   release notes。
+   `body_path: docs/release-notes/<tag>.md`。如果配置了发布签名 secret，还会
+   额外生成并上传 `SHA256SUMS.asc`（见 §4.6）。
+3. 如果 Actions 不可用，手工上传 `dist/` 三个产物 + `SHA256SUMS`（如签名则再加
+   `SHA256SUMS.asc`），body 粘贴同一份 release notes。
 4. 保留上一版本产物，不要覆盖同名文件。
+
+### 4.6 可选发布签名（GPG detached）
+
+发布包默认仍是 **SHA-256 only**。签名是可选增强，只有显式提供 GPG key 时才
+生成；仓库不保存私钥，也不改变未签名流程的产物字节。
+
+- 签名对象：`dist/SHA256SUMS`
+- 签名文件：`dist/SHA256SUMS.asc`（ASCII-armored detached signature）
+- `SHA256SUMS.asc` 本身不写入 `SHA256SUMS`（避免循环依赖）
+
+本地手动签名：
+
+```bash
+# key 已在默认 keyring（或加 XTERVO_GPG_HOMEDIR=/path/to/gnupg）
+XTERVO_SIGNING_KEY=<指纹/邮箱> ./scripts/package.sh
+gpg --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+
+# 口令保护 key：口令经 stdin 传入，不进入 argv
+XTERVO_SIGNING_KEY=<指纹> XTERVO_GPG_PASSPHRASE='...' ./scripts/package.sh
+```
+
+未设置 `XTERVO_SIGNING_KEY` 时不出 `.asc`，与旧版行为一致；设置后签名失败或
+自检失败会让 `package.sh` 非 0 退出，不产出 `SHA256SUMS.asc`。
+
+#### GitHub Actions secrets
+
+Settings → Secrets and variables → Actions → **Repository secrets**：
+
+| Secret | 何时需要 | 内容 |
+|---|---|---|
+| `XTERVO_GPG_PRIVATE_KEY` | 启用 release 签名时必需 | ASCII-armored 私钥，例如 `gpg --armor --export-secret-keys <指纹>`。只存 repo secret，绝不提交。 |
+| `XTERVO_GPG_PASSPHRASE` | 可选 | 对应私钥口令；无口令 key 不要设置。 |
+
+权限/范围：
+
+- workflow 使用内置 `GITHUB_TOKEN`，已有 `permissions: contents: write`，
+  只需该权限（创建 Release、上传 asset）；不需要额外 PAT、`id-token`、
+  `packages` 或 environment。
+- 这些 secret 只在 `v*` tag push 触发的 workflow 中读取；fork PR 不会触发
+  release workflow。
+- 建议在仓库设置里保护 `v*` tag，并为 release 配置 required reviewer；这不是
+  workflow 的硬依赖。
+
+行为：
+
+- secret 未配置：workflow 打印 notice，上传列表里没有 `SHA256SUMS.asc`，
+  发布仍是 checksum-only。
+- secret 已配置：导入私钥 → `package.sh` 签名 → CI 用导入的 key 执行
+  `gpg --verify` → 上传 `SHA256SUMS.asc`。任一步失败 job 非 0，失败时不会发布
+  未签名/坏签名产物。
+- 如果私钥有口令但 `XTERVO_GPG_PASSPHRASE` 缺失/错误，`package.sh` 在 batch
+  模式下直接失败，不会静默发布未签名包。
+
+#### 公钥发布与安装器验签
+
+维护者导出**公钥**并公布其指纹（公钥可以提交/发布，私钥不行）：
+
+```bash
+gpg --armor --export <指纹> > packaging/keys/release-signing-key.asc
+gpg --fingerprint <指纹>
+```
+
+用户安装时显式固定公钥（推荐同时固定 40 位指纹）：
+
+```bash
+# 注意 env 必须传给管道右侧的 sh，而不是 curl
+curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh |
+  env XTERVO_GPG_KEY_FILE=/path/release-signing-key.asc \
+      XTERVO_GPG_FINGERPRINT=<40位指纹> sh
+```
+
+也可以用 `XTERVO_GPG_KEY="$(cat ...)"` 内联公钥。安装器**不会**自动从
+keyserver 或 release 下载公钥，信任锚必须由用户带外确定。
+
+- 未配置公钥：`install-release.sh` 只校验 SHA-256，并明确打印“不验证发布者
+  身份”；旧命令行为不变。
+- 配置公钥：强制要求同一 release 里的 `SHA256SUMS.asc`；用临时 GNUPGHOME
+  导入固定公钥后验签。缺签名、坏签名、指纹不匹配都拒绝安装（fail closed）。
+- 配置公钥后再发布一个未签名 release，用户会安装失败；这是有意的。
+
+离线回归：
+
+```bash
+./scripts/test_release_signing.sh
+```
+
+在临时 GNUPGHOME 生成一次性 key，覆盖签名、公钥验签、坏签名、缺签名、指纹
+不符、checksum-only，以及所有 shell 脚本 `bash -n`；不联网、不构建 Rust。
 
 ---
 
@@ -277,6 +366,8 @@ git tag -a v0.6.1 -m "xtervo 0.6.1"
 - [ ] `SHA256SUMS` 可校验
 - [ ] tar.gz/deb 文件名版本一致
 - [ ] 没有 dirty 标记
+- [ ] 启用签名时：`SHA256SUMS.asc` 存在，`gpg --verify dist/SHA256SUMS.asc dist/SHA256SUMS` 通过
+- [ ] 启用签名时：公钥已发布，用户可用 `XTERVO_GPG_KEY_FILE` + 指纹验签
 
 打 tag 后：
 

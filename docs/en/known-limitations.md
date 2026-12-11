@@ -110,10 +110,15 @@ field and opening a new tab returns to inheritance.
 
 The repository ships tar.gz/.deb, `scripts/install-release.sh` (curl | sh with
 SHA-256 verification), an AppImage build script, and AUR/Homebrew packaging files.
+Release artifacts optionally support detached GPG signatures (`SHA256SUMS.asc`),
+and the installer can verify a pinned public key/fingerprint; signing is disabled
+by default until maintainers configure a key. A Flatpak manifest skeleton exists
+under `packaging/flatpak/` but is not built or published.
 AUR and Homebrew are **not published yet**, and the AppImage is **not uploaded to a
-release**. Auto-update, crash reporting/upload, Flatpak/Snap, release signing, and an
-APT repository are still not implemented and have no buttons. Upgrades go through the
-new tarball's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`. See
+release**. Auto-update, crash reporting/upload, Snap, an APT repository, and
+default-on release signing are still not implemented and have no buttons. Upgrades
+go through the new tarball's `install.sh` or a new `.deb`; rollback uses
+`install.sh --rollback`. See
 [Installation](installation.md), the
 [platform support matrix](https://github.com/HeyTycho/xtervo/blob/main/docs/PLATFORM_SUPPORT.md)
 and [`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).

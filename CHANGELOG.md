@@ -4,6 +4,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 打包/发布：新增可选 GPG 分离签名（`package.sh` 的 `XTERVO_SIGNING_KEY` /
+  release workflow 的 repo secret）与 `install-release.sh` 固定公钥+指纹验签；
+  新增 Flatpak manifest 骨架与离线签名/验签测试。
+
 - 跨窗口迁移不再无条件把键盘焦点切到终端，避免目标窗口的口令框失去输入；
   目标处于关闭确认时拒绝投递；新窗口迁移被拒时立即关闭空窗口，不残留 timer。
   tear-off/drop e2e 增加同一 PaneId 迁移后新输出与源内容保留断言。
