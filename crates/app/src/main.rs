@@ -21199,6 +21199,18 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             if from >= n {
                 return;
             }
+            // 拖出标签栏左右边界 = tear-off：松手后把该 Tab 迁到新窗口。
+            if drag_x < -24.0 || drag_x > strip_w + 24.0 {
+                let tab_key = st.ws.tabs.get(from).map(|tab| tab.tab_key);
+                let source = st.window_id;
+                if let Some(tab_key) = tab_key {
+                    eprintln!(
+                        "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
+                    );
+                    move_tab_to_new_window(source, tab_key);
+                }
+                return;
+            }
             let target =
                 Some(drag_target(drag_x, strip_w, n)).filter(|target| *target != from);
             let Some(target) = target else {
@@ -21224,6 +21236,12 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 return;
             }
             let from = from as usize;
+            if drag_x < -24.0 || drag_x > strip_w + 24.0 {
+                st.ui.set_drop_index(-1);
+                st.ui.set_drop_gap(-1);
+                st.ui.set_drop_valid(false);
+                return;
+            }
             let target = Some(drag_target(drag_x, strip_w, n))
                 .filter(|target| *target != from);
             let gap: i32 = target

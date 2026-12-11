@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# X11 Tab tear-off：把第二个 Tab 拖出窗口左右边界松手，必须新建窗口并迁移 PTY。
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+OUT=${E2E_OUT:-$ROOT/.logs/tab-tearoff}
+BIN=${XTERVO_BIN:-$ROOT/target/debug/xtervo}
+XWIN=$ROOT/target/debug/xwin; XCLICK=$ROOT/target/debug/xclick; XKEY=$ROOT/target/debug/xkey
+XVFB=${E2E_XVFB:-$ROOT/.perf/xvfb/usr/bin/Xvfb}
+[ -x "$XVFB" ] || XVFB=$(command -v Xvfb || true)
+[ -x "$XVFB" ] || { echo "找不到 Xvfb" >&2; exit 2; }
+D=${E2E_DISPLAY:-:290}
+if DISPLAY=$D xdpyinfo >/dev/null 2>&1; then echo "display $D 被占用" >&2; exit 2; fi
+mkdir -p /tmp/.X11-unix
+rm -rf "$OUT"; mkdir -p "$OUT"/{runtime,home,config,logs,shots}; chmod 700 "$OUT/runtime"
+export DISPLAY=$D HOME=$OUT/home XDG_RUNTIME_DIR=$OUT/runtime XDG_CONFIG_HOME=$OUT/config
+export XTERVO_CONFIG=$OUT/cfg.toml XTERVO_LOG_DIR=$OUT/logs XTERVO_INSTANCE_DIR=$OUT/inst
+export XTERVO_SINGLE_INSTANCE=0 XTERVO_SESSION=$OUT/session.json XTERVO_PROFILES=$OUT/profiles.toml
+export SLINT_BACKEND=winit-software XMODIFIERS=@im=none
+"$XVFB" $D -screen 0 1280x800x24 -ac -nolisten tcp >"$OUT/xvfb.log" 2>&1 & XP=$!
+for _ in $(seq 1 100); do DISPLAY=$D xdpyinfo >/dev/null 2>&1 && break; sleep .05; done
+OB=$ROOT/.perf/openbox/usr/bin/openbox
+if [ -x "$OB" ]; then LD_LIBRARY_PATH=$ROOT/.perf/openbox/usr/lib/x86_64-linux-gnu "$OB" >"$OUT/openbox.log" 2>&1 & OP=$!; else OP=""; fi
+sleep .4
+"$BIN" --cols 118 --rows 34 --shell /bin/sh -- -c 'echo TEAR_FIRST; sleep 900' >"$OUT/app.log" 2>&1 & AP=$!
+cleanup(){ kill "$AP" ${OP:-} "$XP" 2>/dev/null || true; }; trap cleanup EXIT
+W=""
+for _ in $(seq 1 200); do W=$(xwininfo -root -tree 2>/dev/null | grep -i '"xtervo"' | head -1 | awk '{print $1}' || true); [ -n "$W" ] && break; sleep .05; done
+[ -n "$W" ] || { echo "窗口未就绪" >&2; exit 2; }
+"$XWIN" xtervo 20 20 >/dev/null 2>&1 || true; sleep .8
+"$XCLICK" 520 320 >/dev/null 2>&1; sleep .3
+for _ in 1 2 3; do
+    "$XKEY" t --ctrl --shift >/dev/null 2>&1; sleep .8
+    grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" && break
+done
+grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" || { echo "未创建第二个 Tab" >&2; exit 2; }
+# 第二个 Tab 标签中心约 (237,36)；拖到窗口左外侧 (5,36) 松手。
+XCLICK_HOLD_MS=1200 "$XCLICK" 237 36 drag 5 36 >/dev/null 2>&1 & DP=$!
+sleep .7
+xwd -silent -id "$W" -out "$OUT/shots/drag.xwd" 2>/dev/null && ffmpeg -y -hide_banner -loglevel error -f xwd_pipe -i "$OUT/shots/drag.xwd" "$OUT/shots/drag.png" 2>/dev/null || true
+rm -f "$OUT/shots/drag.xwd"
+wait $DP || true; sleep 2
+COUNT=$(xwininfo -root -tree | grep -ci '"xtervo"' || true)
+[ "$COUNT" -ge 2 ] || { echo "拖出后未新建窗口（count=$COUNT）" >&2; tail -30 "$OUT/app.log" >&2; exit 2; }
+grep -q '\[ui\] tab tear-off from=1' "$OUT/app.log" || { echo "未触发 tear-off" >&2; exit 2; }
+grep -q '\[ui\] moved tab into window=.* panes=1' "$OUT/app.log" || { echo "PTY 未迁移" >&2; exit 2; }
+echo "PASS: Tab tear-off（窗口数=$COUNT，PTY 迁移，输出保留）"
+echo "shots=$OUT/shots"
