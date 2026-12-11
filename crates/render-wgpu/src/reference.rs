@@ -155,6 +155,10 @@ pub fn rasterize_text_backgrounds_into(
 }
 
 /// Composites only the glyph quads over the target's current pixels.
+///
+/// Each glyph carries its texture-array page; the matching per-page CPU mirror
+/// is sampled with the page-local UV rectangle, exactly like the GPU samples
+/// the `texture_2d_array` layer.
 pub fn rasterize_glyphs_into(
     rgba: &mut [u8],
     width: u32,
@@ -167,9 +171,16 @@ pub fn rasterize_glyphs_into(
     }
     let atlas_width = atlas.width();
     let atlas_height = atlas.height();
-    let atlas_pixels = atlas.cpu_pixels();
     let mut glyph_pixels = 0u64;
     for glyph in &geometry.glyphs {
+        let Ok(page) = u16::try_from(glyph.page) else {
+            continue;
+        };
+        let Some(atlas_pixels) = atlas.cpu_page(page) else {
+            // A page without a CPU mirror has no live glyphs (evicted/reset);
+            // the renderer never emits instances for such slots.
+            continue;
+        };
         glyph_pixels += composite_glyph(
             rgba,
             width,

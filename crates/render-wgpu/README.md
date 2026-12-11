@@ -66,14 +66,23 @@ task. It lives next to, not inside, `WgpuRenderer`:
 ```text
 TextBatch cells
   -> per-cell background/underline solid instances
-  -> per-ASCII-glyph instances (atlas UV + fg color)
+  -> per-ASCII-glyph instances (atlas page + page-local UV + fg color)
   -> one render pass: 1 solid draw call + 1 glyph draw call
   -> offscreen Rgba8Unorm texture (Slint-importable, COPY_SRC for validation)
 ```
 
-- The atlas is a single `R8Unorm` texture, 1024x1024 by default (1 MiB): glyphs
-  are coverage masks and color is per instance. RGBA would waste 3/4 of the
+- The atlas is a `texture_2d_array` of `R8Unorm` pages. Defaults: four
+  1024x1024 pages = 4 MiB of GPU memory (the single-page prototype used 1 MiB);
+  `AtlasConfig::new(w, h)` keeps `pages = 1` for small overflow tests, and
+  `AtlasConfig::default()` uses `DEFAULT_ATLAS_PAGES` (4). Requested pages are
+  clamped to `1..=8` and to the device's `max_texture_array_layers`. Glyphs are
+  coverage masks and color is per instance, so RGBA would waste 3/4 of the
   memory.
+- Pages fill sequentially. When every page is full, the least-recently-used
+  page that the current frame has not pinned is recycled as a whole: its glyph
+  directory entries and CPU mirror are dropped and only that layer is zeroed
+  (one page-sized upload, never the whole atlas). Cache hits pin their page so
+  an eviction cannot invalidate geometry that is about to be drawn.
 - fontdue rasterizes only on an atlas miss. New glyph rectangles are uploaded
   with `queue.write_texture`; there is no per-frame screen upload and no CPU
   framebuffer in the render path.
@@ -84,8 +93,12 @@ TextBatch cells
   loaded from sibling font files when installed, otherwise the regular face is
   used and counted as `style_fallbacks`. Underline and already-resolved selection
   colors are drawn.
-- A 64x64 atlas is usable in tests to force `AtlasError::Full`; a failed frame
-  returns before a render pass, so the target keeps its previous contents.
+- A 64x64, single-page atlas (`AtlasConfig::new(64, 64)`) is usable in tests to
+  force `AtlasError::Full`/reset; a failed frame returns before a render pass,
+  so the target keeps its previous contents. `XTERVO_ATLAS_PAGES` selects the
+  page count in the app (default 4, clamped 1..=8).
+- `AtlasStats`/`FrameStats` expose `pages_active`, `pages_capacity` and
+  `page_evictions`; `atlas_gpu_bytes` is the capacity (`pages * w * h`).
 
 ```rust
 use xtervo_render_wgpu::{GpuTextRenderer, TextLayout, TextSection, TextTarget};

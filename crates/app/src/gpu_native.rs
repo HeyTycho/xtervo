@@ -35,7 +35,7 @@ use crate::runtime::WindowId;
 use xtervo_graphics::SourceId;
 use xtervo_render_wgpu::{
     read_target_rgba8, write_ppm, AtlasConfig, GpuImageRenderer, GpuTextRenderer, SceneLayerStats,
-    TextLayout, TextSection, TextTarget,
+    TextLayout, TextSection, TextTarget, DEFAULT_ATLAS_PAGES, MAX_ATLAS_PAGES,
 };
 use xtervo_scene::{
     BackgroundInstance, DamageRegion, DrawItem, PhysicalSize, Scene, SceneBuilder, Viewport,
@@ -332,7 +332,9 @@ pub fn retain(active: &[u64]) {
     if let Ok(mut guard) = STATE.lock() {
         if let Some(state) = guard.as_mut() {
             state.panes.retain(|pane, _| active.contains(pane));
-            state.images.retain_sources(|source| union.contains(&source));
+            state
+                .images
+                .retain_sources(|source| union.contains(&source));
         }
     }
     PANE_IMAGES.with(|images| {
@@ -359,7 +361,9 @@ pub fn retain_for(window: WindowId, active: &[u64]) {
     if let Ok(mut guard) = STATE.lock() {
         if let Some(state) = guard.as_mut() {
             state.panes.retain(|pane, _| union.contains(pane));
-            state.images.retain_sources(|source| image_union.contains(&source));
+            state
+                .images
+                .retain_sources(|source| image_union.contains(&source));
         }
     }
     PANE_IMAGES.with(|images| {
@@ -382,6 +386,25 @@ pub struct PaneFrame<'a> {
     pub font_paths: [&'a str; 4],
     /// 主题默认背景（0x00RRGGBB），同时作为 Scene background/clear。
     pub theme_bg: u32,
+}
+
+/// Parses `XTERVO_ATLAS_PAGES`: default [`DEFAULT_ATLAS_PAGES`], clamped to
+/// `1..=MAX_ATLAS_PAGES`. Unparseable values keep the default.
+fn parse_atlas_pages(value: Option<&str>) -> u32 {
+    value
+        .map(str::trim)
+        .and_then(|raw| raw.parse::<u32>().ok())
+        .map_or(DEFAULT_ATLAS_PAGES, |pages| pages.clamp(1, MAX_ATLAS_PAGES))
+}
+
+/// Multi-page glyph-atlas configuration for the GPU-native renderer.
+///
+/// `XTERVO_ATLAS_PAGES` selects the requested page count (default 4, clamped
+/// 1..=8 in the app and again to the device's `max_texture_array_layers` when
+/// the atlas is created). The effective count is logged after construction.
+fn atlas_config() -> AtlasConfig {
+    let requested = std::env::var("XTERVO_ATLAS_PAGES").ok();
+    AtlasConfig::default().with_pages(parse_atlas_pages(requested.as_deref()))
 }
 
 fn ensure_state(input: &PaneFrame<'_>) -> bool {
@@ -407,12 +430,16 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
                 Some(std::path::Path::new(paths[1])),
                 Some(std::path::Path::new(paths[2])),
                 Some(std::path::Path::new(paths[3])),
-                AtlasConfig::default(),
+                atlas_config(),
             ) {
                 Ok(renderer) => {
+                    eprintln!(
+                        "[gpu-native] 字体切换：已重建 atlas（pages={}，{} MiB）",
+                        renderer.atlas().pages(),
+                        renderer.atlas().gpu_bytes() / (1024 * 1024)
+                    );
                     state.renderer = renderer;
                     state.font_paths = paths.map(str::to_owned);
-                    eprintln!("[gpu-native] 字体切换：已重建 atlas");
                     return true;
                 }
                 Err(error) => {
@@ -440,7 +467,7 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
         Some(bold),
         Some(italic),
         Some(bold_italic),
-        AtlasConfig::default(),
+        atlas_config(),
     ) {
         Ok(renderer) => renderer,
         Err(error) => {
@@ -449,10 +476,12 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
         }
     };
     eprintln!(
-        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8；fallback 候选 {} 个（按需解析）",
+        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；fallback 候选 {} 个（按需解析）",
         regular.display(),
         renderer.atlas().width(),
         renderer.atlas().height(),
+        renderer.atlas().pages(),
+        renderer.atlas().gpu_bytes() / (1024 * 1024),
         renderer.fallback_font_paths().len()
     );
     let images = GpuImageRenderer::new(device.clone(), queue.clone());
@@ -1475,5 +1504,27 @@ mod tests {
         // The cursor is a Scene item; the app keeps its own Slint overlay for it.
         assert!(scene.cursor.is_some());
         assert_eq!(scene.image_count(), 0);
+    }
+
+    #[test]
+    fn atlas_pages_env_is_clamped_and_has_a_stable_default() {
+        assert_eq!(parse_atlas_pages(None), DEFAULT_ATLAS_PAGES);
+        assert_eq!(parse_atlas_pages(Some("2")), 2);
+        assert_eq!(parse_atlas_pages(Some(" 3 ")), 3);
+        assert_eq!(parse_atlas_pages(Some("0")), 1);
+        assert_eq!(parse_atlas_pages(Some("99")), MAX_ATLAS_PAGES);
+        assert_eq!(
+            parse_atlas_pages(Some("nope")),
+            DEFAULT_ATLAS_PAGES,
+            "an invalid value must not disable the multi-page atlas"
+        );
+
+        let config = atlas_config();
+        let pages: u32 = std::env::var("XTERVO_ATLAS_PAGES")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .map_or(DEFAULT_ATLAS_PAGES, |pages| pages.clamp(1, MAX_ATLAS_PAGES));
+        assert_eq!(config.pages, pages);
+        assert_eq!(config.width, 1024);
     }
 }

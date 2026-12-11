@@ -13,8 +13,9 @@ use std::sync::OnceLock;
 
 use xtervo_render_wgpu::{
     compare_rgba, diff_rgba, discover_font_path, rasterize_reference, read_target_rgba8,
-    request_headless_gpu, write_ppm, AtlasConfig, AtlasError, FontStyle, GpuImageRenderer,
-    GpuTextRenderer, HeadlessGpu, TextLayout, TextRenderError, TextSection, TextTarget,
+    request_headless_gpu, write_ppm, AtlasConfig, AtlasError, FontStyle, GlyphAtlas,
+    GpuImageRenderer, GpuTextRenderer, HeadlessGpu, TextLayout, TextRenderError, TextSection,
+    TextTarget,
 };
 use xtervo_scene::{
     BackgroundInstance, CursorState, DrawItem, PhysicalSize, Scene, SceneLayer, TextAttributes,
@@ -331,7 +332,11 @@ fn gpu_text_matches_cpu_reference_for_multiline_multisize_scene() {
     assert_eq!(stats.draw_calls, 2);
     assert!(stats.glyph_quads > 50);
     assert!(stats.atlas_uploads > 0);
-    assert_eq!(stats.atlas_gpu_bytes, 1024 * 1024);
+    // Default atlas: 4 pages x 1024x1024 R8 = 4 MiB (single-page default was
+    // 1 MiB). The capacity is charged even before every page contains glyphs.
+    assert_eq!(stats.atlas_gpu_bytes, 4 * 1024 * 1024);
+    assert_eq!(stats.atlas_pages_capacity, 4);
+    assert_eq!(stats.atlas_page_evictions, 0);
     assert_eq!(
         stats.target_gpu_bytes,
         u64::from(fixture.target.size().width) * u64::from(fixture.target.size().height) * 4
@@ -648,6 +653,7 @@ fn atlas_overflow_is_reported_and_leaves_target_untouched() {
             width: 64,
             height: 64,
             padding: 64,
+            ..AtlasConfig::new(64, 64)
         },
     );
     assert!(matches!(bad_padding, Err(AtlasError::InvalidConfig { .. })));
@@ -1507,16 +1513,258 @@ fn overhanging_combining_mark_is_clipped_to_base_cell_damage() {
     assert_overhanging_glyph_damage_matches_full("M\u{0301}", None, 2, "combining mark");
 }
 
-/// A long-lived process can exhaust the fixed 1024² atlas (CJK + italic +
-/// several px sizes + fallback faces): the shelf allocator has no eviction.
-/// A full atlas must reset and retry the frame once instead of failing it
-/// forever — the app used to disable the whole GPU Scene path for the rest of
-/// the process on the first `AtlasError::Full` (seen after ~4 days uptime).
+/// Multi-page rollover: the atlas must open page 1 instead of resetting when
+/// the first page fills. `AtlasConfig::new` keeps one page for the overflow
+/// tests; this test opts into four pages explicitly.
 #[test]
-fn full_atlas_resets_and_retries_instead_of_failing_the_frame() {
-    // Deliberately tiny atlas: ~20 glyphs of DejaVuSansMono at 15px fit.
+fn multi_page_atlas_rolls_pages_without_reset_or_eviction() {
+    let mut fixture = fixture_with_atlas(200, 120, AtlasConfig::new(64, 64).with_pages(4));
+    let mut saw_second_page = false;
+
+    for byte in 0x21u8..=0x7e {
+        let ch = char::from(byte);
+        let mut batch = TextBatch::new(1);
+        push_line(
+            &mut batch,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        );
+        let stats = fixture
+            .renderer
+            .render(
+                &fixture.target,
+                CLEAR,
+                &[TextSection::new(
+                    &batch,
+                    layout(&fixture.renderer, 15, 0.0, 0.0),
+                )],
+            )
+            .unwrap_or_else(|error| {
+                panic!("frame with {ch:?} failed while rolling atlas pages: {error}")
+            });
+        assert_eq!(
+            stats.atlas_page_evictions, 0,
+            "four 64x64 pages must not evict while rolling to the second page"
+        );
+        assert_eq!(stats.atlas_resets, 0);
+        assert_eq!(stats.atlas_pages_capacity, 4);
+        assert_eq!(stats.atlas_gpu_bytes, 4 * 64 * 64);
+        if stats.atlas_pages_active >= 2 {
+            saw_second_page = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_second_page,
+        "the 64x64 first page never filled; the test is not exercising rollover"
+    );
+    assert_eq!(fixture.renderer.atlas_stats().pages_capacity, 4);
+    assert_eq!(fixture.renderer.atlas_stats().full_errors, 0);
+}
+
+/// Once every page is full, a new glyph must recycle the least-recently-used
+/// page as a whole, drop its directory entries, and keep sampling the right
+/// layer/UVs. GPU output is compared against the CPU reference, which reads the
+/// same per-page mirrors.
+#[test]
+fn atlas_evicts_lru_page_and_reference_stays_consistent() {
+    // 48x48 pages fill quickly at 15px, so the 94-character ASCII sweep forces
+    // eviction with only two layers.
+    let mut fixture = fixture_with_atlas(240, 120, AtlasConfig::new(48, 48).with_pages(2));
+    let mut evicted = false;
+
+    for byte in 0x21u8..=0x7e {
+        let ch = char::from(byte);
+        let mut batch = TextBatch::new(1);
+        push_line(
+            &mut batch,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        );
+        fixture
+            .renderer
+            .render(
+                &fixture.target,
+                CLEAR,
+                &[TextSection::new(
+                    &batch,
+                    layout(&fixture.renderer, 15, 0.0, 0.0),
+                )],
+            )
+            .unwrap_or_else(|error| panic!("frame with {ch:?} failed after eviction: {error}"));
+        if fixture.renderer.atlas_stats().page_evictions > 0 {
+            evicted = true;
+            break;
+        }
+    }
+
+    assert!(
+        evicted,
+        "two 48x48 pages never evicted; the test is not exercising whole-page LRU"
+    );
+    let stats = fixture.renderer.atlas_stats();
+    assert_eq!(stats.pages_capacity, 2);
+    assert_eq!(stats.pages_active, 2);
+    assert_eq!(stats.resets, 0, "eviction should avoid a full reset");
+    assert!(stats.full_errors == 0);
+
+    // Mix cached glyphs (possibly on either page) with new ones and compare GPU
+    // output against the CPU reference compositor, which now samples per page.
+    let mut batch = TextBatch::new(1);
+    push_line(
+        &mut batch,
+        0,
+        "abcXYZ019 ~!?",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes::default(),
+    );
+    let text_layout = layout(&fixture.renderer, 15, 4.0, 4.0);
+    let diff = render_and_compare(
+        &mut fixture,
+        "atlas-eviction",
+        "after-eviction",
+        &[TextSection::new(&batch, text_layout)],
+    );
+    assert_tight_match(&diff, "atlas eviction");
+}
+
+/// The damage path must keep working after a whole-page eviction: a stale UV /
+/// wrong-layer instance would leave residue in the partial target and differ
+/// from a fresh full redraw.
+#[test]
+fn damaged_redraw_after_eviction_matches_full_redraw() {
+    let mut fixture = fixture_with_atlas(240, 80, AtlasConfig::new(48, 48).with_pages(2));
+    // Force at least one eviction before the damage comparison.
+    for byte in 0x21u8..=0x7e {
+        let ch = char::from(byte);
+        let mut batch = TextBatch::new(1);
+        push_line(
+            &mut batch,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        );
+        fixture
+            .renderer
+            .render(
+                &fixture.target,
+                CLEAR,
+                &[TextSection::new(
+                    &batch,
+                    layout(&fixture.renderer, 15, 0.0, 0.0),
+                )],
+            )
+            .expect("render before eviction");
+        if fixture.renderer.atlas_stats().page_evictions > 0 {
+            break;
+        }
+    }
+    assert!(
+        fixture.renderer.atlas_stats().page_evictions > 0,
+        "expected a whole-page eviction before the damage check"
+    );
+
+    let text_layout = layout(&fixture.renderer, 15, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+    let make_batch = |row0: &str| {
+        let mut batch = TextBatch::new(1);
+        push_line(
+            &mut batch,
+            0,
+            row0,
+            0x00ff_ffff,
+            0x0011_2233,
+            TextAttributes::default(),
+        );
+        push_line(
+            &mut batch,
+            1,
+            "BBBB",
+            0x00ff_ffff,
+            0x0011_2233,
+            TextAttributes::default(),
+        );
+        batch
+    };
+    let initial = make_batch("AAAA");
+    let partial = make_batch("CCCC");
+    let fresh = make_batch("CCCC");
+
+    // Establish the baseline full frame.
+    fixture
+        .renderer
+        .render(
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&initial, text_layout)],
+        )
+        .expect("initial full frame");
+
+    // Repaint only row 0 (the changed cells) through the damage path.
+    let prepared = fixture
+        .renderer
+        .prepare(&fixture.target, &[TextSection::new(&partial, text_layout)])
+        .expect("prepare partial frame");
+    let rect = [0, 0, (cell_w * 4.0).ceil() as u32, cell_h.ceil() as u32];
+    let mut calls = fixture
+        .renderer
+        .draw_backgrounds_damaged(&fixture.target, CLEAR, &prepared, rect)
+        .expect("damaged backgrounds");
+    calls += fixture
+        .renderer
+        .draw_glyphs_damaged(&fixture.target, &prepared, rect)
+        .expect("damaged glyphs");
+    fixture.renderer.finish(prepared, calls, 1);
+
+    // Same content, full redraw into a fresh target.
+    let full_target = TextTarget::new(
+        &fixture.gpu.device,
+        PhysicalSize {
+            width: 240,
+            height: 80,
+        },
+    )
+    .expect("fresh target");
+    fixture
+        .renderer
+        .render(
+            &full_target,
+            CLEAR,
+            &[TextSection::new(&fresh, text_layout)],
+        )
+        .expect("fresh full frame");
+
+    let partial_pixels =
+        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+            .expect("read damaged target");
+    let full_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &full_target)
+        .expect("read full target");
+    assert_eq!(
+        partial_pixels, full_pixels,
+        "damaged redraw after atlas eviction must match a full redraw"
+    );
+}
+
+/// A long-lived process can exhaust a single-page atlas (CJK + italic +
+/// several px sizes + fallback faces). With whole-page LRU eviction the atlas
+/// now recycles that page instead of failing: rendering must stay alive across
+/// the whole ASCII sweep, with no reset/error and no stale UVs.
+#[test]
+fn single_page_atlas_evicts_instead_of_disabling_the_renderer() {
+    // Deliberately tiny atlas: AtlasConfig::new keeps pages = 1.
     let mut fixture = fixture_with_atlas(64, 64, AtlasConfig::new(64, 64));
-    let mut overflowed = false;
+    let mut saw_eviction = false;
 
     for byte in 0x21u8..=0x7e {
         let ch = char::from(byte);
@@ -1534,22 +1782,31 @@ fn full_atlas_resets_and_retries_instead_of_failing_the_frame() {
             .renderer
             .render(&fixture.target, CLEAR, &[section])
             .unwrap_or_else(|error| {
-                panic!("frame with {ch:?} failed after the atlas filled: {error}")
+                panic!("frame with {ch:?} failed after the atlas page filled: {error}")
             });
-        if fixture.renderer.atlas_stats().full_errors > 0 {
-            overflowed = true;
+        if fixture.renderer.atlas_stats().page_evictions > 0 {
+            saw_eviction = true;
         }
     }
 
     assert!(
-        overflowed,
-        "the 64x64 atlas never filled; the test is not exercising the overflow path"
+        saw_eviction,
+        "the single 64x64 page never filled; the test is not exercising eviction"
     );
+    let atlas_stats = fixture.renderer.atlas_stats();
+    assert_eq!(
+        atlas_stats.pages_capacity, 1,
+        "AtlasConfig::new must keep the single-page behavior"
+    );
+    assert_eq!(
+        atlas_stats.resets, 0,
+        "LRU eviction must handle ordinary single-page growth without resetting"
+    );
+    assert_eq!(atlas_stats.full_errors, 0);
 
-    // The reset must leave a usable atlas: the last frame ('~') has to paint
-    // ink, not a blank target or stale UVs.
+    // The recycled page must still paint ink, not a blank target or stale UVs.
     let pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
-        .expect("read back the target after an atlas reset");
+        .expect("read back the target after page eviction");
     let clear = [
         CLEAR[0] as i32,
         CLEAR[1] as i32,
@@ -1567,4 +1824,54 @@ fn full_atlas_resets_and_retries_instead_of_failing_the_frame() {
         inked > 0,
         "the frame after an atlas reset painted no glyph pixels (atlas reset left a blank atlas)"
     );
+}
+
+/// Single-page reset fallback: when the page is pinned by a cache hit, a new
+/// glyph cannot be evicted and `GlyphAtlas::ensure` returns `Full`. The renderer
+/// resets and retries the frame; the retried frame only contains the visible
+/// glyphs, so it fits an empty page. This exercises the reset path end-to-end at
+/// the atlas API level (the renderer-level overflow test above covers the
+/// failure case where even an empty page cannot fit the frame).
+#[test]
+fn single_page_pinned_overflow_resets_and_retries_successfully() {
+    let gpu = test_gpu();
+    let font = discover_font_path().expect("system font");
+    let mut atlas = GlyphAtlas::from_path(&gpu.device, &gpu.queue, &font, AtlasConfig::new(64, 64))
+        .expect("create single-page atlas");
+    let px = 15u16;
+    let style = FontStyle::Regular;
+
+    // Pin the page through one cached glyph, then allocate new glyphs until the
+    // page cannot fit another one. Because the cached glyph pins the page, the
+    // allocator cannot evict; the next allocation must surface `Full`.
+    let pinned = 'A';
+    let mut failed = None;
+    for byte in 0x21u8..=0x7e {
+        let ch = char::from(byte);
+        atlas.begin_frame();
+        atlas.ensure(pinned, px, style).expect("pin cached glyph");
+        match atlas.ensure(ch, px, style) {
+            Ok(_) => {}
+            Err(AtlasError::Full { .. }) => {
+                failed = Some(ch);
+                break;
+            }
+            Err(error) => panic!("unexpected atlas error: {error}"),
+        }
+    }
+    let failed = failed.expect("a pinned 64x64 page must eventually overflow");
+
+    // Renderer behavior: drop the cache, retry the same visible glyphs once.
+    atlas.reset();
+    atlas.begin_frame();
+    atlas
+        .ensure(pinned, px, style)
+        .expect("pinned glyph after reset");
+    atlas
+        .ensure(failed, px, style)
+        .expect("failed glyph after reset");
+    let stats = atlas.stats();
+    assert_eq!(stats.resets, 1);
+    assert_eq!(stats.pages_active, 1);
+    assert_eq!(stats.pages_capacity, 1);
 }

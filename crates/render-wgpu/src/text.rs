@@ -45,10 +45,12 @@ pub struct SolidInstance {
 pub struct GlyphInstance {
     /// `[x, y, width, height]` in physical pixels.
     pub rect: [f32; 4],
-    /// Atlas rectangle as `[u0, v0, u1, v1]`.
+    /// Page-local atlas rectangle as `[u0, v0, u1, v1]`.
     pub uv: [f32; 4],
     /// Straight-alpha foreground color.
     pub color: [f32; 4],
+    /// Texture-array layer (`texture_2d_array` page) to sample.
+    pub page: u32,
 }
 
 impl SolidInstance {
@@ -67,7 +69,8 @@ impl SolidInstance {
 }
 
 impl GlyphInstance {
-    const BYTES: u64 = 48;
+    /// rect (16) + uv (16) + color (16) + page (4).
+    const BYTES: u64 = 52;
     const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: Self::BYTES,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -75,6 +78,7 @@ impl GlyphInstance {
             0 => Float32x4,
             1 => Float32x4,
             2 => Float32x4,
+            3 => Uint32,
         ],
     };
 
@@ -82,6 +86,7 @@ impl GlyphInstance {
         for value in self.rect.into_iter().chain(self.uv).chain(self.color) {
             out.extend_from_slice(&value.to_le_bytes());
         }
+        out.extend_from_slice(&self.page.to_le_bytes());
     }
 }
 
@@ -211,10 +216,17 @@ pub struct FrameStats {
     pub atlas_uploaded_bytes: u64,
     /// Instance bytes uploaded this frame (proportional to cells, not pixels).
     pub vertex_uploaded_bytes: u64,
-    /// Atlas clears caused by a full shelf allocator this frame (the renderer
-    /// resets and retries once; the frame then succeeds with visible glyphs).
+    /// Atlas clears caused by a frame that could not fit even with multiple
+    /// pages (the renderer resets and retries once; the frame then succeeds
+    /// with visible glyphs).
     pub atlas_resets: u64,
-    /// Atlas texture memory.
+    /// Whole atlas pages recycled by LRU eviction this frame.
+    pub atlas_page_evictions: u64,
+    /// Atlas pages that contain glyphs at the end of this frame.
+    pub atlas_pages_active: u32,
+    /// Configured atlas page capacity (after device-limit clamping).
+    pub atlas_pages_capacity: u32,
+    /// Atlas texture-array memory: `pages_capacity * width * height`.
     pub atlas_gpu_bytes: u64,
     /// Offscreen target texture memory (not uploaded from CPU).
     pub target_gpu_bytes: u64,
@@ -562,6 +574,7 @@ fn push_glyph_quad(
         ],
         uv,
         color,
+        page: u32::from(slot.page),
     });
     Some(center)
 }
@@ -910,7 +923,7 @@ impl GpuTextRenderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -1111,14 +1124,15 @@ impl GpuTextRenderer {
         let atlas_before = self.atlas.stats();
         let reallocations_before = self.buffer_reallocations;
 
-        // The atlas is fixed-size with no eviction. A long-lived process can
-        // fill it with (glyph, px, style) entries (CJK + italic + several px
-        // sizes + fallback faces); reset and retry the frame once instead of
-        // surfacing `Full` and letting the app disable the GPU path forever.
-        // A frame that cannot fit even an empty atlas still errors out.
+        // Multi-page atlas with whole-page LRU eviction. Ordinary growth opens
+        // pages sequentially and recycles whole pages; reset and retry only
+        // when the frame pins every page (the visible glyph set genuinely does
+        // not fit). A frame that cannot fit even an empty atlas still errors.
+        self.atlas.begin_frame();
         let frame = match build_frame(&mut self.atlas, sections) {
             Err(TextRenderError::Atlas(AtlasError::Full { .. })) => {
                 self.atlas.reset();
+                self.atlas.begin_frame();
                 build_frame(&mut self.atlas, sections)?
             }
             other => other?,
@@ -1411,6 +1425,12 @@ impl GpuTextRenderer {
             ),
             vertex_uploaded_bytes: prepared.vertex_uploaded_bytes,
             atlas_resets: delta(prepared.atlas_before.resets, prepared.atlas_after.resets),
+            atlas_page_evictions: delta(
+                prepared.atlas_before.page_evictions,
+                prepared.atlas_after.page_evictions,
+            ),
+            atlas_pages_active: prepared.atlas_after.pages_active,
+            atlas_pages_capacity: prepared.atlas_after.pages_capacity,
             atlas_gpu_bytes: self.atlas.gpu_bytes(),
             target_gpu_bytes: u64::from(prepared.width) * u64::from(prepared.height) * 4,
             atlas_cached_glyphs: self.atlas.cached_glyph_count(),

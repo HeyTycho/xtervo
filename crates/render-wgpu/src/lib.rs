@@ -13,9 +13,11 @@
 //!   [`xtervo_render::Renderer`].
 //! - [`GpuTextRenderer`] is the glyph-atlas prototype. It consumes
 //!   [`xtervo_scene::TextBatch`] directly, rasterizes ASCII glyphs with fontdue
-//!   into an `R8Unorm` GPU atlas, and draws instanced quads into an offscreen
-//!   `Rgba8Unorm` target in one render pass. No CPU terminal framebuffer is
-//!   produced or uploaded.
+//!   into a multi-page `R8Unorm` `texture_2d_array` atlas, and draws instanced
+//!   quads into an offscreen `Rgba8Unorm` target in one render pass. No CPU
+//!   terminal framebuffer is produced or uploaded. The default atlas is four
+//!   1024x1024 pages (4 MiB of GPU memory); whole pages are recycled by LRU
+//!   eviction before the renderer falls back to a full atlas reset.
 //!
 //! The text prototype is opt-in and is not wired into the app main loop. The
 //! clear-only backend remains the [`xtervo_render::Renderer`] implementation so
@@ -56,7 +58,7 @@ pub use presenter::{PresenterError, SlintTexturePresenter};
 
 pub use atlas::{
     discover_font_path, AtlasConfig, AtlasError, AtlasStats, FontMetrics, FontStyle, GlyphAtlas,
-    GlyphLookup, GlyphSlot, ATLAS_FORMAT, DEFAULT_ATLAS_SIZE,
+    GlyphLookup, GlyphSlot, ATLAS_FORMAT, DEFAULT_ATLAS_PAGES, DEFAULT_ATLAS_SIZE, MAX_ATLAS_PAGES,
 };
 pub use headless::{request_headless_gpu, HeadlessGpu};
 pub use image::{

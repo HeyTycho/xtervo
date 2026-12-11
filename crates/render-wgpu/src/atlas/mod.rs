@@ -1,20 +1,24 @@
-//! CPU-side glyph rasterization and a GPU-resident coverage atlas.
+//! CPU-side glyph rasterization and a GPU-resident, multi-page coverage atlas.
 //!
-//! The atlas is a single `R8Unorm` texture. Terminal glyphs are masks, not
-//! colored images: storing one byte of coverage per texel is enough, and the
-//! foreground color travels per instance. At 1024x1024 that is 1 MiB, while an
-//! RGBA atlas would be 4 MiB with three unused channels.
+//! The atlas is a `texture_2d_array` of `R8Unorm` pages. Terminal glyphs are
+//! masks, not colored images: storing one byte of coverage per texel is enough,
+//! and the foreground color travels per instance. A page is 1024x1024 by
+//! default; the default configuration uses four pages (4 MiB of GPU memory,
+//! up from 1 MiB in the single-page prototype), while small explicitly-sized
+//! atlases can keep using one page.
 //!
-//! Packing is a simple shelf allocator with no per-glyph eviction: when the
-//! shelf runs out of vertical space [`GlyphAtlas::ensure`] returns
-//! [`AtlasError::Full`]. The text renderer then calls [`GlyphAtlas::reset`]
-//! and retries the frame once, so a long-lived process (CJK + italic + several
-//! px sizes + fallback faces) re-rasterizes only the visible glyphs instead of
-//! disabling the GPU path for the rest of its lifetime. Silently dropping
-//! glyphs is still not allowed; a frame that cannot fit even an empty atlas
-//! surfaces the error.
+//! Packing is a shelf allocator per page. Pages fill sequentially; once every
+//! page has been opened, [`GlyphAtlas::ensure`] recycles the least-recently-used
+//! page that the current frame has not pinned. If every page is pinned (the
+//! visible glyph set genuinely exceeds the atlas), the text renderer falls back
+//! to [`GlyphAtlas::reset`] and retries the frame once, so a long-lived process
+//! re-rasterizes only the visible glyphs instead of disabling the GPU path.
+//! Silently dropping glyphs is still not allowed; a frame that cannot fit even
+//! an empty atlas surfaces the error.
+//!
+//! The pure packing/directory logic lives in [`pages`]; it has no wgpu or
+//! fontdue dependency and is unit-tested without a GPU adapter.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -23,11 +27,21 @@ use owned_ttf_parser::{AsFaceRef, OwnedFace};
 
 use xtervo_scene::TextAttributes;
 
+mod pages;
+
+use pages::{effective_pages, AllocError, GlyphDirectory, PageAllocator};
+
 /// Format of the glyph coverage atlas.
 pub const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-/// Default atlas edge length. 1024x1024 R8 = 1 MiB of GPU memory.
+/// Default atlas edge length. 1024x1024 R8 = 1 MiB per page.
 pub const DEFAULT_ATLAS_SIZE: u32 = 1024;
+
+/// Default number of atlas pages (4 MiB with 1024x1024 pages).
+pub const DEFAULT_ATLAS_PAGES: u32 = 4;
+
+/// Maximum number of atlas pages accepted from configuration.
+pub const MAX_ATLAS_PAGES: u32 = 8;
 
 /// Default number of empty texels between packed glyphs.
 pub const DEFAULT_PADDING: u32 = 1;
@@ -78,11 +92,18 @@ pub struct FontMetrics {
 }
 
 /// Atlas construction parameters.
+///
+/// The default is four 1024x1024 R8 pages = 4 MiB of GPU memory (the previous
+/// single-page default was 1 MiB). [`AtlasConfig::new`] keeps `pages = 1` so
+/// small explicitly-sized overflow tests still exercise the reset path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtlasConfig {
     pub width: u32,
     pub height: u32,
     pub padding: u32,
+    /// Number of texture-array layers. Clamped to 1..=[`MAX_ATLAS_PAGES`] and
+    /// to `device.limits().max_texture_array_layers` when the atlas is created.
+    pub pages: u32,
 }
 
 impl Default for AtlasConfig {
@@ -91,24 +112,36 @@ impl Default for AtlasConfig {
             width: DEFAULT_ATLAS_SIZE,
             height: DEFAULT_ATLAS_SIZE,
             padding: DEFAULT_PADDING,
+            pages: DEFAULT_ATLAS_PAGES,
         }
     }
 }
 
 impl AtlasConfig {
-    /// Small explicitly-sized atlas, primarily for failure-mode tests.
+    /// Small explicitly-sized, single-page atlas (failure-mode tests).
+    ///
+    /// Use [`Self::with_pages`] to request multiple pages.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
             padding: DEFAULT_PADDING,
+            pages: 1,
         }
+    }
+
+    /// Sets the requested page count (clamped again at atlas creation).
+    pub fn with_pages(mut self, pages: u32) -> Self {
+        self.pages = pages;
+        self
     }
 }
 
 /// One cached glyph inside the atlas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphSlot {
+    /// Texture-array page (layer) that contains this bitmap.
+    pub page: u16,
     /// Left edge of the coverage bitmap in atlas texels.
     pub x: u32,
     /// Top edge of the coverage bitmap in atlas texels.
@@ -134,7 +167,10 @@ impl GlyphSlot {
         self.w == 0 || self.h == 0
     }
 
-    /// Atlas UV rectangle as `[u0, v0, u1, v1]`.
+    /// Page-local atlas UV rectangle as `[u0, v0, u1, v1]`.
+    ///
+    /// The layer comes from [`GlyphSlot::page`]; every page has identical
+    /// dimensions, so the same UV mapping is valid for all pages.
     pub fn uv(&self, atlas_width: u32, atlas_height: u32) -> [f32; 4] {
         let aw = atlas_width.max(1) as f32;
         let ah = atlas_height.max(1) as f32;
@@ -168,6 +204,13 @@ pub struct AtlasStats {
     pub hits: u64,
     pub misses: u64,
     pub rasterized: u64,
+    /// Atlas pages opened so far (0 after a reset, then grows up to capacity).
+    pub pages_active: u32,
+    /// Configured page capacity, after device-limit clamping.
+    pub pages_capacity: u32,
+    /// Whole pages recycled because every page was full and at least one was
+    /// not pinned by the current frame.
+    pub page_evictions: u64,
     /// Number of `queue.write_texture` calls for newly rasterized glyphs.
     pub uploads: u64,
     /// Bytes uploaded by those calls. This is glyph-sized, never full-screen.
@@ -215,7 +258,8 @@ pub enum AtlasError {
         atlas_width: u32,
         atlas_height: u32,
     },
-    /// The shelf allocator ran out of vertical space.
+    /// Every atlas page is full and all of them are pinned by the current
+    /// frame, so no whole-page eviction is possible.
     Full {
         ch: char,
         style: FontStyle,
@@ -275,8 +319,9 @@ impl fmt::Display for AtlasError {
             } => write!(
                 f,
                 "glyph atlas full: {ch:?} ({}, {px}px, {width}x{height}) \
-                 does not fit in {atlas_width}x{atlas_height}; \
-                 increase AtlasConfig or reduce the number of sizes",
+                 does not fit in {atlas_width}x{atlas_height}; every page is \
+                 full and pinned for this frame; increase AtlasConfig.pages \
+                 or reduce the number of sizes",
                 style.label()
             ),
         }
@@ -782,60 +827,6 @@ pub fn discover_font_path() -> Result<PathBuf, AtlasError> {
     Err(AtlasError::FontNotFound { tried })
 }
 
-/// Shelf allocator used by the coverage atlas.
-///
-/// Kept independent from wgpu/fontdue so packing failures can be unit tested
-/// without a GPU adapter.
-#[derive(Debug)]
-struct ShelfAllocator {
-    width: u32,
-    height: u32,
-    padding: u32,
-    pen_x: u32,
-    pen_y: u32,
-    row_height: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AllocError {
-    TooLarge,
-    Full,
-}
-
-impl ShelfAllocator {
-    fn new(width: u32, height: u32, padding: u32) -> Self {
-        Self {
-            width,
-            height,
-            padding,
-            pen_x: 0,
-            pen_y: 0,
-            row_height: 0,
-        }
-    }
-
-    fn allocate(&mut self, w: u32, h: u32) -> Result<(u32, u32), AllocError> {
-        if w == 0 || h == 0 {
-            return Ok((0, 0));
-        }
-        if w > self.width || h > self.height {
-            return Err(AllocError::TooLarge);
-        }
-        if self.pen_x + w > self.width {
-            self.pen_x = 0;
-            self.pen_y = self.pen_y.saturating_add(self.row_height + self.padding);
-            self.row_height = 0;
-        }
-        if self.pen_y + h > self.height {
-            return Err(AllocError::Full);
-        }
-        let position = (self.pen_x, self.pen_y);
-        self.pen_x = self.pen_x.saturating_add(w + self.padding);
-        self.row_height = self.row_height.max(h);
-        Ok(position)
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct CachedGlyph {
     slot: Option<GlyphSlot>,
@@ -844,11 +835,49 @@ struct CachedGlyph {
     missing: bool,
 }
 
-/// GPU coverage texture plus its CPU mirror and glyph directory.
+/// Uploads one zeroed page to `page` of the coverage texture array.
 ///
-/// The CPU mirror exists so the validation-only reference compositor can read
-/// the exact same coverage bytes the GPU sampled. The production render path
-/// never downloads a framebuffer.
+/// The caller supplies the scratch buffer so reset/eviction never allocate a
+/// whole-atlas (`pages * page_size`) buffer at once.
+fn write_zero_layer(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    zeros: &[u8],
+    width: u32,
+    height: u32,
+    page: u32,
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: page,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        zeros,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// GPU coverage texture array plus lazy CPU mirrors and the glyph directory.
+///
+/// The CPU mirrors exist so the validation-only reference compositor can read
+/// the exact same coverage bytes the GPU sampled, one mirror per page. They are
+/// allocated only when a page receives its first glyph and freed on eviction or
+/// reset. The production render path never downloads a framebuffer.
 pub struct GlyphAtlas {
     width: u32,
     height: u32,
@@ -857,9 +886,12 @@ pub struct GlyphAtlas {
     view: wgpu::TextureView,
     queue: wgpu::Queue,
     faces: FontFaces,
-    allocator: ShelfAllocator,
-    cpu_pixels: Vec<u8>,
-    glyphs: HashMap<(char, u16, FontStyle), CachedGlyph>,
+    allocator: PageAllocator,
+    /// One optional mirror per texture-array page; `None` until first use.
+    cpu_pages: Vec<Option<Vec<u8>>>,
+    directory: GlyphDirectory<(char, u16, FontStyle), CachedGlyph>,
+    /// Single zero page reused for layer clears. Never grows with page count.
+    zero_page: Vec<u8>,
     stats: AtlasStats,
 }
 
@@ -869,7 +901,9 @@ impl fmt::Debug for GlyphAtlas {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("padding", &self.padding)
-            .field("cached_glyphs", &self.glyphs.len())
+            .field("pages", &self.pages())
+            .field("pages_active", &self.pages_active())
+            .field("cached_glyphs", &self.cached_glyph_count())
             .field("gpu_bytes", &self.gpu_bytes())
             .field("font_path", &self.faces.regular_path)
             .finish_non_exhaustive()
@@ -947,7 +981,8 @@ impl GlyphAtlas {
         faces: FontFaces,
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
-        let max = device.limits().max_texture_dimension_2d;
+        let limits = device.limits();
+        let max = limits.max_texture_dimension_2d;
         if config.width == 0
             || config.height == 0
             || config.width > max
@@ -961,13 +996,14 @@ impl GlyphAtlas {
                 max,
             });
         }
+        let capacity = effective_pages(config.pages, limits.max_texture_array_layers);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("xtervo-wgpu-glyph-atlas"),
             size: wgpu::Extent3d {
                 width: config.width,
                 height: config.height,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: capacity,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -976,30 +1012,27 @@ impl GlyphAtlas {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("xtervo-wgpu-glyph-atlas-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
 
         // Create a defined zero-filled atlas. Only glyph rectangles are ever
         // sampled, but zero padding keeps debugging readbacks deterministic.
-        let zeros = vec![0u8; (config.width as usize) * (config.height as usize)];
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &zeros,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(config.width),
-                rows_per_image: Some(config.height),
-            },
-            wgpu::Extent3d {
-                width: config.width,
-                height: config.height,
-                depth_or_array_layers: 1,
-            },
-        );
+        // One page-sized scratch buffer is reused for every layer so creation
+        // does not allocate `capacity * page_size` CPU bytes at once.
+        let zero_page = vec![0u8; (config.width as usize) * (config.height as usize)];
+        for page in 0..capacity {
+            write_zero_layer(
+                queue,
+                &texture,
+                &zero_page,
+                config.width,
+                config.height,
+                page,
+            );
+        }
 
         Ok(Self {
             width: config.width,
@@ -1009,21 +1042,35 @@ impl GlyphAtlas {
             view,
             queue: queue.clone(),
             faces,
-            allocator: ShelfAllocator::new(config.width, config.height, config.padding),
-            cpu_pixels: zeros,
-            glyphs: HashMap::new(),
-            stats: AtlasStats::default(),
+            allocator: PageAllocator::new(config.width, config.height, config.padding, capacity),
+            cpu_pages: (0..capacity).map(|_| None).collect(),
+            directory: GlyphDirectory::new(capacity),
+            zero_page,
+            stats: AtlasStats {
+                pages_capacity: capacity,
+                ..AtlasStats::default()
+            },
         })
     }
 
-    /// Atlas width in texels.
+    /// Atlas width in texels (one page).
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Atlas height in texels.
+    /// Atlas height in texels (one page).
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// Number of texture-array pages (after device-limit clamping).
+    pub fn pages(&self) -> u32 {
+        self.allocator.capacity()
+    }
+
+    /// Pages that contain live glyphs (opened since the last reset).
+    pub fn pages_active(&self) -> u32 {
+        self.allocator.active_pages()
     }
 
     /// The GPU texture view bound by the text pipeline.
@@ -1031,20 +1078,23 @@ impl GlyphAtlas {
         &self.view
     }
 
-    /// The underlying `R8Unorm` texture.
+    /// The underlying `R8Unorm` texture array.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }
 
-    /// GPU memory occupied by the coverage texture, in bytes.
+    /// GPU memory occupied by the coverage texture array, in bytes.
+    ///
+    /// This is `pages * width * height` (the capacity), not only the pages that
+    /// already contain glyphs.
     pub fn gpu_bytes(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height)
+        u64::from(self.width) * u64::from(self.height) * u64::from(self.pages())
     }
 
     /// Number of distinct `(glyph, size, style)` entries, including
     /// whitespace/empty outlines.
     pub fn cached_glyph_count(&self) -> usize {
-        self.glyphs.len()
+        self.directory.len()
     }
 
     /// Font file backing the regular face.
@@ -1063,15 +1113,41 @@ impl GlyphAtlas {
         self.faces.style_available(style)
     }
 
-    /// CPU mirror of the coverage atlas. Validation/reference only.
+    /// CPU mirror of one coverage page. Validation/reference only.
+    ///
+    /// `None` means the page has no mirror yet (never used, evicted, or reset).
+    pub fn cpu_page(&self, page: u16) -> Option<&[u8]> {
+        self.cpu_pages.get(page as usize)?.as_deref()
+    }
+
+    /// CPU mirror of page 0. Compatibility accessor for single-page callers.
+    ///
+    /// Validation/reference code that draws multi-page glyphs must use
+    /// [`Self::cpu_page`] with the page carried by the glyph instance.
     pub fn cpu_pixels(&self) -> &[u8] {
-        &self.cpu_pixels
+        self.cpu_page(0).unwrap_or(&[])
     }
 
     /// Cumulative counters. Take a snapshot before and after a frame to get
     /// per-frame deltas.
     pub fn stats(&self) -> AtlasStats {
-        self.stats
+        AtlasStats {
+            pages_active: self.allocator.active_pages(),
+            pages_capacity: self.allocator.capacity(),
+            page_evictions: self.allocator.evictions(),
+            ..self.stats
+        }
+    }
+
+    /// Starts a new pin epoch before building one frame.
+    ///
+    /// Cache hits and fresh allocations pin the page they reference for the
+    /// current epoch; whole-page eviction never recycles a pinned page. The
+    /// text renderer calls this once per prepared frame. Callers that use
+    /// [`Self::ensure`] directly must do the same before each frame, otherwise
+    /// pins accumulate and the atlas can only fall back to [`Self::reset`].
+    pub fn begin_frame(&mut self) {
+        self.allocator.begin_frame();
     }
 
     /// Monospace cell metrics for a pixel size, derived from the regular face.
@@ -1092,37 +1168,31 @@ impl GlyphAtlas {
         }
     }
 
-    /// Drops every cached glyph and clears the coverage texture.
+    /// Drops every cached glyph and clears all opened pages.
     ///
-    /// The atlas has no eviction; a long-lived process accumulates
-    /// `(glyph, px, style)` entries until the shelf is full (CJK, italic,
-    /// several sizes, fallback faces). Re-rasterizing only the glyphs visible
-    /// in the next frame is much cheaper than failing the frame forever, which
-    /// is what the app did before: one `AtlasError::Full` disabled the whole GPU
-    /// Scene path for the rest of the process.
+    /// This is the last-resort path: whole-page LRU eviction handles normal
+    /// long-lived growth, but a frame whose visible glyph set is larger than
+    /// all pages (or pins every page) cannot be made to fit. Re-rasterizing only
+    /// the glyphs visible in the next frame is much cheaper than failing the
+    /// frame forever.
+    ///
+    /// Clears one page-sized layer at a time with a single reusable zero buffer;
+    /// it never allocates `pages * page_size` CPU bytes.
     pub fn reset(&mut self) {
-        self.allocator = ShelfAllocator::new(self.width, self.height, self.padding);
-        self.glyphs.clear();
-        self.cpu_pixels.fill(0);
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.cpu_pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(self.width),
-                rows_per_image: Some(self.height),
-            },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
+        let active = self.allocator.active_pages();
+        for page in 0..active {
+            write_zero_layer(
+                &self.queue,
+                &self.texture,
+                &self.zero_page,
+                self.width,
+                self.height,
+                page,
+            );
+        }
+        self.allocator.reset();
+        self.directory.clear();
+        self.cpu_pages.fill(None);
         self.stats.resets += 1;
     }
 
@@ -1141,7 +1211,7 @@ impl GlyphAtlas {
         let px = px.max(1);
         self.stats.lookups += 1;
         let key = (ch, px, style);
-        if let Some(cached) = self.glyphs.get(&key) {
+        if let Some(&cached) = self.directory.get(&key) {
             self.stats.hits += 1;
             if cached.style_fallback {
                 self.stats.style_fallbacks += 1;
@@ -1151,6 +1221,11 @@ impl GlyphAtlas {
             }
             if cached.missing {
                 self.stats.missing_glyphs += 1;
+            }
+            // The glyph is about to be drawn this frame: keep its page from
+            // being recycled while the frame is being built.
+            if let Some(slot) = cached.slot {
+                self.allocator.pin(slot.page);
             }
             return Ok(GlyphLookup {
                 slot: cached.slot,
@@ -1175,8 +1250,9 @@ impl GlyphAtlas {
         // layer can draw an explicit '?' marker and count it.
         if selection.missing {
             self.stats.missing_glyphs += 1;
-            self.glyphs.insert(
+            self.directory.insert(
                 key,
+                None,
                 CachedGlyph {
                     slot: None,
                     style_fallback: selection.style_fallback,
@@ -1198,8 +1274,9 @@ impl GlyphAtlas {
 
         if metrics.width == 0 || metrics.height == 0 {
             self.stats.empty_glyphs += 1;
-            self.glyphs.insert(
+            self.directory.insert(
                 key,
+                None,
                 CachedGlyph {
                     slot: None,
                     style_fallback: selection.style_fallback,
@@ -1217,8 +1294,8 @@ impl GlyphAtlas {
 
         let w = metrics.width as u32;
         let h = metrics.height as u32;
-        let (x, y) = match self.allocator.allocate(w, h) {
-            Ok(position) => position,
+        let allocation = match self.allocator.allocate(w, h) {
+            Ok(allocation) => allocation,
             Err(AllocError::TooLarge) => {
                 self.stats.full_errors += 1;
                 return Err(AtlasError::GlyphTooLarge {
@@ -1244,13 +1321,38 @@ impl GlyphAtlas {
                 });
             }
         };
+        let page = allocation.page;
+
+        // Whole-page LRU eviction: every cached glyph on the recycled layer is
+        // gone, so drop its directory entries and CPU mirror before the layer is
+        // zeroed. Only this one page is cleared (never the whole atlas).
+        if allocation.evicted {
+            let removed = self.directory.remove_page(page);
+            debug_assert!(
+                !removed.is_empty(),
+                "evicted atlas page {page} had no directory entries"
+            );
+            self.cpu_pages[page as usize] = None;
+            write_zero_layer(
+                &self.queue,
+                &self.texture,
+                &self.zero_page,
+                self.width,
+                self.height,
+                u32::from(page),
+            );
+        }
 
         // Upload only the glyph rectangle; never the atlas or a framebuffer.
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
+                origin: wgpu::Origin3d {
+                    x: allocation.x,
+                    y: allocation.y,
+                    z: u32::from(page),
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &bitmap,
@@ -1268,25 +1370,31 @@ impl GlyphAtlas {
         self.stats.uploads += 1;
         self.stats.uploaded_bytes += u64::from(w) * u64::from(h);
 
-        // CPU mirror for the reference compositor.
-        let atlas_width = self.width as usize;
+        // CPU mirror for the reference compositor. Mirrors are per page and
+        // allocated lazily: a page only costs host memory once it has a glyph.
+        let page_width = self.width as usize;
+        let page_height = self.height as usize;
+        let mirror = self.cpu_pages[page as usize]
+            .get_or_insert_with(|| vec![0u8; page_width * page_height]);
         for row in 0..h as usize {
             let src = &bitmap[row * w as usize..(row + 1) * w as usize];
-            let dst = (y as usize + row) * atlas_width + x as usize;
-            self.cpu_pixels[dst..dst + w as usize].copy_from_slice(src);
+            let dst = (allocation.y as usize + row) * page_width + allocation.x as usize;
+            mirror[dst..dst + w as usize].copy_from_slice(src);
         }
 
         let slot = GlyphSlot {
-            x,
-            y,
+            page,
+            x: allocation.x,
+            y: allocation.y,
             w,
             h,
             xmin: metrics.xmin,
             ymin: metrics.ymin,
             advance: metrics.advance_width.round() as i32,
         };
-        self.glyphs.insert(
+        self.directory.insert(
             key,
+            Some(page),
             CachedGlyph {
                 slot: Some(slot),
                 style_fallback: selection.style_fallback,
@@ -1308,40 +1416,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shelf_allocator_packs_rows_and_reports_full() {
-        let mut allocator = ShelfAllocator::new(16, 8, 1);
-        assert_eq!(allocator.allocate(6, 3), Ok((0, 0)));
-        assert_eq!(allocator.allocate(6, 3), Ok((7, 0)));
-        // Third 6px glyph wraps to the next shelf.
-        assert_eq!(allocator.allocate(6, 3), Ok((0, 4)));
-        // 3px high glyph still fits on the second shelf.
-        assert_eq!(allocator.allocate(6, 3), Ok((7, 4)));
-        // A third shelf would start at y=8, which is outside the atlas.
-        assert_eq!(allocator.allocate(6, 1), Err(AllocError::Full));
-    }
-
-    #[test]
-    fn shelf_allocator_rejects_glyphs_larger_than_the_atlas() {
-        let mut allocator = ShelfAllocator::new(16, 8, 1);
-        assert_eq!(allocator.allocate(17, 1), Err(AllocError::TooLarge));
-        assert_eq!(allocator.allocate(1, 9), Err(AllocError::TooLarge));
-    }
-
-    #[test]
-    fn empty_bitmap_allocates_nothing() {
-        let mut allocator = ShelfAllocator::new(16, 8, 1);
-        assert_eq!(allocator.allocate(0, 0), Ok((0, 0)));
-        assert_eq!(allocator.pen_x, 0);
-        assert_eq!(allocator.pen_y, 0);
-    }
-
-    #[test]
     fn config_is_part_of_the_public_contract() {
         let config = AtlasConfig::default();
         assert_eq!(config.width, DEFAULT_ATLAS_SIZE);
         assert_eq!(config.padding, DEFAULT_PADDING);
+        assert_eq!(config.pages, DEFAULT_ATLAS_PAGES);
         assert_eq!(ATLAS_FORMAT, wgpu::TextureFormat::R8Unorm);
         assert_eq!(config.width as u64 * config.height as u64, 1024 * 1024);
+        // Default GPU memory grew from 1 MiB to 4 MiB on purpose; document the
+        // contract in a test so an accidental default change is caught.
+        assert_eq!(
+            config.width as u64 * config.height as u64 * u64::from(config.pages),
+            4 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn explicitly_sized_atlas_defaults_to_one_page() {
+        let config = AtlasConfig::new(64, 64);
+        assert_eq!(config.pages, 1, "overflow tests rely on a single page");
+        assert_eq!(config.with_pages(3).pages, 3);
     }
 
     #[test]
