@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- GPU 启动补帧只执行一次：180/800/1500/2100ms 的 timer 谁先看到 GPU 就绪谁
+  `redraw_all()`，其余跳过；不再在首帧后重复整窗重绘。
+
+
+
+### Fixed
+
 - Profile 表单保存改为先落盘：`ProfileStore::save_checked` 返回错误时回滚内存、
   保留表单并显示原因，不再出现“界面已保存、重启后消失”或新建重试重复 Profile。
   新增写入失败单测。

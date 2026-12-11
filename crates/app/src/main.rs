@@ -22847,10 +22847,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Slint's first WGPU present can happen after the first terminal frame
         // (PTY output/timer). An imported texture that has not been sampled by
         // a WGPU frame yet used to snapshot as an empty pane until the next
-        // redraw, so nudge several times around renderer setup/first present.
+        // redraw, so retry around renderer setup/first present. Only the first
+        // timer that sees the GPU ready nudges a frame; otherwise all four
+        // timers used to redraw the whole window seconds apart.
+        let gpu_nudged = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         for delay_ms in [180u64, 800, 1500, 2100] {
-            slint::Timer::single_shot(Duration::from_millis(delay_ms), || {
+            let nudged = gpu_nudged.clone();
+            slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+                if nudged.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 if gpu_present::ready() || gpu_native::ready() {
+                    nudged.store(true, std::sync::atomic::Ordering::Relaxed);
                     redraw_all();
                 }
             });
