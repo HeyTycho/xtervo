@@ -6,6 +6,17 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 插件 Restart 不再复用旧 supervisor 配置：停止旧 runtime 后用刚验签的新清单
+  重建，避免入口变化后执行未经本次核验的文件。
+- Enable 权限确认保存“弹窗打开时”的权限快照；Allow 时实时清单若新增权限则
+  拒绝并要求重新确认。
+- 收紧 require_signature 时停止**所有**运行中的插件（不再按 id 保留），防止
+  同 id 旧实例借新签名包继续运行。
+
+
+
+### Fixed
+
 - 插件 Enable/Restart 在启动前重新读盘、验签，并用**新清单**的权限指纹核对
   用户确认；发现后权限变大不能沿用旧确认。
 - 收紧 require_signature 时，按“当前运行集合 − 新 supported 集合”停止插件，

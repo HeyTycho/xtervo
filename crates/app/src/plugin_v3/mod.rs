@@ -640,6 +640,8 @@ pub struct PluginStore {
     /// 发现时使用的签名策略；reload 继续沿用，避免策略在运行中漂移。
     require_signature: bool,
     supervisors: HashMap<String, SupervisorHandle>,
+    /// 用户正在确认的权限快照（key=插件 id）；confirm 时必须与实时清单一致。
+    pending_enable: HashMap<String, Vec<String>>,
     /// 已启用 WASM 输出过滤器的实例；按插件 id 索引。
     wasm_filters: HashMap<String, Arc<WasmFilterRuntime>>,
     /// 交给 core pane 的共享热路径句柄；Enable/Disable/Reload 原地替换。
@@ -734,6 +736,7 @@ impl PluginStore {
             state_error,
             require_signature,
             supervisors: HashMap::new(),
+            pending_enable: HashMap::new(),
             wasm_filters: HashMap::new(),
             wasm_host: Arc::new(WasmOutputHost::default()),
             last_errors: HashMap::new(),
@@ -755,23 +758,30 @@ impl PluginStore {
             return;
         }
         self.require_signature = required;
+        self.pending_enable.clear();
         let entries = discover_plugins_with_required(&self.dir, required);
-        // 不能只停“新列表里 unsupported”的 id：运行中的插件可能已被移走/
-        // 清单损坏，根本不会出现在新列表里。按“当前运行集合 - 新 supported 集合”停。
-        let supported: std::collections::HashSet<String> = entries
-            .iter()
-            .filter(|entry| entry.supported)
-            .filter_map(|entry| entry.v3_key().map(str::to_string))
-            .collect();
+        // 收紧策略时不能按 id 保留运行实例：旧未签名实例可能已被移走，而新扫描
+        // 发现同 id 的签名包；新包通过验签不能证明旧实例安全。收紧时全停。
         let running: Vec<String> = self
             .supervisors
             .keys()
             .chain(self.wasm_filters.keys())
             .cloned()
             .collect();
-        for id in running {
-            if !supported.contains(&id) {
+        if required {
+            for id in running {
                 self.stop_runtime(&id);
+            }
+        } else {
+            let supported: std::collections::HashSet<String> = entries
+                .iter()
+                .filter(|entry| entry.supported)
+                .filter_map(|entry| entry.v3_key().map(str::to_string))
+                .collect();
+            for id in running {
+                if !supported.contains(&id) {
+                    self.stop_runtime(&id);
+                }
             }
         }
         self.entries = entries;
@@ -1537,8 +1547,11 @@ impl PluginStore {
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         let permissions = manifest.permission_fingerprint();
         if !self.state.approved_for(&manifest.id, &permissions) {
+            self.pending_enable
+                .insert(manifest.id.clone(), permissions.clone());
             return Ok(EnableDecision::NeedsApproval { permissions });
         }
+        self.pending_enable.remove(&manifest.id);
         self.state.set_enabled(&manifest.id, true);
         self.persist_state();
         self.start_plugin_at(position)?;
@@ -1556,8 +1569,15 @@ impl PluginStore {
             .manifest
             .clone()
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
-        self.state
-            .approve(&manifest.id, manifest.permission_fingerprint());
+        let permissions = manifest.permission_fingerprint();
+        let expected = self.pending_enable.remove(&manifest.id);
+        if expected.as_ref() != Some(&permissions) {
+            return Err(
+                "插件在确认弹窗打开期间发生变化（权限/版本），请重新 Enable 并确认"
+                    .to_string(),
+            );
+        }
+        self.state.approve(&manifest.id, permissions);
         self.state.set_enabled(&manifest.id, true);
         self.persist_state();
         self.start_plugin_at(position)?;
@@ -1691,19 +1711,10 @@ impl PluginStore {
             );
             return Ok(());
         }
-        if let Some(handle) = self.supervisors.get(&manifest.id) {
-            if matches!(
-                handle.phase(),
-                Phase::Starting | Phase::Running | Phase::Restarting
-            ) {
-                handle.restart();
-                self.bump_runtime();
-                eprintln!(
-                    "[plugin-v3] {}: manual restart（不重启 xtervo）",
-                    manifest.id
-                );
-                return Ok(());
-            }
+        if self.supervisors.contains_key(&manifest.id) {
+            // 不能调 handle.restart()：supervisor 持有旧 config.entry，更新后可能
+            // 启动与刚验签清单不同的入口。停掉旧 runtime 后用新配置重建。
+            self.stop_runtime(&manifest.id);
         }
         self.start_supervisor_at(position)?;
         self.bump_runtime();
