@@ -1198,6 +1198,8 @@ struct AppState {
     settings_result_cats: Vec<i32>,
     /// 与搜索结果同序的卡片锚点（用于点击结果后滚动/高亮具体设置分组）。
     settings_result_sections: Vec<&'static str>,
+    /// 与搜索结果同序的控件 token（用于点击结果后聚焦到具体控件/行）。
+    settings_result_tokens: Vec<&'static str>,
     /// 每次跳转自增，Slint 侧 `changed` 触发滚动（同锚点重复点击也能再滚一次）。
     settings_jump_token: i32,
     /// 布局完成后再补一次 token：搜索结果首次下发时卡片 y 可能还没算出来。
@@ -2112,68 +2114,86 @@ fn settings_cat_label(cat: i32, lang: &str) -> &'static str {
     }
 }
 
-/// 一条设置搜索索引：(分类下标, 卡片锚点, 英文名, 中文名, 关键词)。
-/// 锚点用于搜索结果点击后把内容滚到对应卡片并高亮；卡片 id 在 Slint 侧同名。
+/// 一条设置搜索索引：(分类下标, 卡片锚点, 控件 token, 英文名, 中文名, 关键词)。
+/// 锚点用于高亮对应卡片；`token` 与 `ui/main.slint` 的 `focus-token` 一一对应，
+/// 搜索结果点击后按层级聚焦/滚动：
+///
+/// - 控件级（默认）：TextInput / Stepper / ControlSelect / Segmented / Switch /
+///   ActionBtn 等可聚焦控件，焦点真正落在控件上（Tab 链条不变）。
+/// - 行级（控件不可聚焦）：`appearance.background.opacity`、
+///   `appearance.background.dim`、`advanced.config.path`、`privacy.mcp.socket`。
+///   这些是 OpacitySlider 或只读展示行，聚焦表现为行标题 accent 高亮 + 滚动。
+/// - 卡片级（整段静态信息）：`keys.hotkeys.list`、`plugins.installed`、
+///   `help.quickstart`、`help.version`、`help.limits`。表现为卡片边框/标题
+///   accent 高亮 + 滚动。
+///
+/// 一个 token 覆盖多个同类控件时只聚焦代表控件：`terminal.keys.backspace`
+/// 聚焦 Backspace（Delete 是同卡片兄弟项），`advanced.config.import` 聚焦
+/// Import Config（导出/备份按钮为兄弟项），`profiles.manage` 聚焦
+/// Manage Profiles（动态 Profile 列表行本身没有稳定可聚焦控件）。
+///
 /// 名称/关键词同时索引中英文，展示行跟随当前 UI 语言。
 struct SettingsCatalogEntry {
     cat: i32,
     section: &'static str,
+    /// 稳定的控件 token：与 `ui/main.slint` 的 `focus-token` 一一对应。
+    token: &'static str,
     en: &'static str,
     zh: &'static str,
     keywords: &'static str,
 }
 
 const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
-    SettingsCatalogEntry { cat: 0, section: "theme", en: "Theme / Color scheme", zh: "主题 / 配色方案", keywords: "theme color scheme appearance dark light 主题 配色 外观 深色 浅色" },
-    SettingsCatalogEntry { cat: 0, section: "background", en: "Background image", zh: "背景图", keywords: "background image wallpaper picture path 背景 壁纸 图片 路径" },
-    SettingsCatalogEntry { cat: 0, section: "background", en: "Background opacity", zh: "背景不透明度", keywords: "background opacity transparency alpha 背景 透明 不透明度" },
-    SettingsCatalogEntry { cat: 0, section: "background", en: "Background dim", zh: "背景暗化", keywords: "background dim mask overlay 背景 遮罩 压暗 暗化" },
-    SettingsCatalogEntry { cat: 0, section: "cursor", en: "Cursor shape", zh: "光标形状", keywords: "cursor shape block underline ibeam beam 光标 形状" },
-    SettingsCatalogEntry { cat: 0, section: "cursor", en: "Cursor blink", zh: "光标闪烁", keywords: "cursor blink on off system 光标 闪烁" },
-    SettingsCatalogEntry { cat: 0, section: "cursor", en: "Cursor color", zh: "光标颜色", keywords: "cursor color colour text 光标 颜色" },
-    SettingsCatalogEntry { cat: 0, section: "bold", en: "Bold is bright", zh: "粗体使用亮色", keywords: "bold bright ansi color 粗体 亮色" },
-    SettingsCatalogEntry { cat: 0, section: "bold", en: "Bold color", zh: "粗体颜色", keywords: "bold color same as fg 粗体 颜色" },
-    SettingsCatalogEntry { cat: 1, section: "text", en: "Font size", zh: "字号", keywords: "font size text zoom 字号 字体" },
-    SettingsCatalogEntry { cat: 1, section: "scrollback", en: "Scrollback", zh: "回滚缓冲", keywords: "scrollback history lines 回滚 历史 缓冲" },
-    SettingsCatalogEntry { cat: 1, section: "scrollback", en: "Unlimited scrollback", zh: "无限回滚", keywords: "unlimited scrollback history cap memory 无限 历史 内存" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Copy on select", zh: "选中即复制", keywords: "copy select clipboard 复制 选区" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Confirm before closing", zh: "关闭前确认", keywords: "confirm close window exit 确认 关闭" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "When closing a tab", zh: "关闭标签时会话", keywords: "close tab session end background detach keep 关闭 标签 会话 后台 保留" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Confirm multi-line paste", zh: "多行粘贴前确认", keywords: "paste multiline confirm 粘贴 确认 多行" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Right click", zh: "右键", keywords: "right click menu paste clipboard 右键" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Paste on middle-click", zh: "中键粘贴", keywords: "middle click paste 中键 粘贴" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", en: "Desktop notifications", zh: "桌面通知", keywords: "desktop notification notify-send 通知 桌面" },
-    SettingsCatalogEntry { cat: 1, section: "bell", en: "Visual bell", zh: "视觉铃", keywords: "visual bell BEL flash border 视觉铃 响铃" },
-    SettingsCatalogEntry { cat: 1, section: "bell", en: "Audible bell", zh: "声音铃", keywords: "audible bell BEL beep sound system 响铃 声音" },
-    SettingsCatalogEntry { cat: 1, section: "scroll", en: "Scroll on output", zh: "输出时滚动", keywords: "scroll output follow bottom 输出 跟随 滚动" },
-    SettingsCatalogEntry { cat: 1, section: "scroll", en: "Scroll on keystroke", zh: "按键时滚动", keywords: "scroll keystroke keyboard bottom 按键 回底 滚动" },
-    SettingsCatalogEntry { cat: 1, section: "scrollbar", en: "Scrollbar policy", zh: "滚动条策略", keywords: "scrollbar always auto never policy 滚动条 策略" },
-    SettingsCatalogEntry { cat: 1, section: "images", en: "Sixel inline images", zh: "Sixel 内联图片", keywords: "sixel image inline graphics 图片 内联" },
-    SettingsCatalogEntry { cat: 1, section: "images", en: "iTerm2 IIP images", zh: "iTerm2 IIP 图片", keywords: "iterm2 iip osc 1337 image inline png jpeg 图片" },
-    SettingsCatalogEntry { cat: 1, section: "images", en: "Render HUD", zh: "渲染 HUD", keywords: "render hud fps frame rate frame time renderer gpu debug overlay stage0 atlas 帧率 渲染 调试 覆盖层 性能" },
-    SettingsCatalogEntry { cat: 1, section: "keys", en: "Backspace / Delete binding", zh: "退格 / 删除绑定", keywords: "backspace delete ascii del control-h key encoding 退格 删除 编码" },
-    SettingsCatalogEntry { cat: 2, section: "window", en: "Tab bar at bottom", zh: "标签栏置底", keywords: "tab bar position bottom top 标签栏 位置 底部" },
-    SettingsCatalogEntry { cat: 2, section: "window", en: "Quake mode", zh: "Quake 模式", keywords: "quake drop down hotkey F12 下拉 模式" },
-    SettingsCatalogEntry { cat: 3, section: "config", en: "Config file path", zh: "配置文件路径", keywords: "config path file folder 配置 路径 文件" },
-    SettingsCatalogEntry { cat: 3, section: "config", en: "Import / export", zh: "导入 / 导出", keywords: "import export tabby profiles 导入 导出" },
-    SettingsCatalogEntry { cat: 4, section: "hotkeys", en: "Hotkey bindings", zh: "快捷键绑定", keywords: "hotkey shortcut key binding 快捷键 绑定" },
-    SettingsCatalogEntry { cat: 5, section: "plugins", en: "Installed plugins", zh: "已安装插件", keywords: "plugin plugins installed list 插件 已安装" },
-    SettingsCatalogEntry { cat: 6, section: "vault", en: "Vault / master password", zh: "保险库 / 主密码", keywords: "vault master password credentials 凭据 解锁 锁定 保险库 主密码" },
-    SettingsCatalogEntry { cat: 7, section: "profiles", en: "Profiles", zh: "配置", keywords: "profile connection ssh serial telnet 连接 配置" },
-    SettingsCatalogEntry { cat: 8, section: "quickstart", en: "Quick start / Keyboard shortcuts", zh: "快速开始 / 快捷键", keywords: "help getting started quick start keyboard shortcuts hotkey keybinding ctrl+t ctrl+shift+w ctrl+f f11 settings 帮助 快速开始 快捷键 设置" },
-    SettingsCatalogEntry { cat: 8, section: "paths", en: "Config & log paths", zh: "配置文件与日志", keywords: "help config log logs path directory diagnostic copy 帮助 配置 日志 路径 目录 诊断 复制" },
-    SettingsCatalogEntry { cat: 8, section: "version", en: "Version information", zh: "版本信息", keywords: "help version commit build time target 帮助 版本 提交 构建 时间 目标" },
-    SettingsCatalogEntry { cat: 8, section: "version", en: "Run Doctor", zh: "运行 Doctor", keywords: "doctor diagnostics health check issue evidence 诊断 健康 检查 证据 问题" },
-    SettingsCatalogEntry { cat: 8, section: "limits", en: "Known limitations / Documentation", zh: "已知限制 / 更多文档", keywords: "help limitations docs documentation ime wayland plugin sandbox soak 帮助 限制 文档 输入法 沙箱 插件" },
+    SettingsCatalogEntry { cat: 0, section: "theme", token: "appearance.theme.scheme", en: "Theme / Color scheme", zh: "主题 / 配色方案", keywords: "theme color scheme appearance dark light 主题 配色 外观 深色 浅色" },
+    SettingsCatalogEntry { cat: 0, section: "background", token: "appearance.background.image", en: "Background image", zh: "背景图", keywords: "background image wallpaper picture path 背景 壁纸 图片 路径" },
+    SettingsCatalogEntry { cat: 0, section: "background", token: "appearance.background.opacity", en: "Background opacity", zh: "背景不透明度", keywords: "background opacity transparency alpha 背景 透明 不透明度" },
+    SettingsCatalogEntry { cat: 0, section: "background", token: "appearance.background.dim", en: "Background dim", zh: "背景暗化", keywords: "background dim mask overlay 背景 遮罩 压暗 暗化" },
+    SettingsCatalogEntry { cat: 0, section: "cursor", token: "appearance.cursor.shape", en: "Cursor shape", zh: "光标形状", keywords: "cursor shape block underline ibeam beam 光标 形状" },
+    SettingsCatalogEntry { cat: 0, section: "cursor", token: "appearance.cursor.blink", en: "Cursor blink", zh: "光标闪烁", keywords: "cursor blink on off system 光标 闪烁" },
+    SettingsCatalogEntry { cat: 0, section: "cursor", token: "appearance.cursor.color", en: "Cursor color", zh: "光标颜色", keywords: "cursor color colour text 光标 颜色" },
+    SettingsCatalogEntry { cat: 0, section: "bold", token: "appearance.bold.is-bright", en: "Bold is bright", zh: "粗体使用亮色", keywords: "bold bright ansi color 粗体 亮色" },
+    SettingsCatalogEntry { cat: 0, section: "bold", token: "appearance.bold.color", en: "Bold color", zh: "粗体颜色", keywords: "bold color same as fg 粗体 颜色" },
+    SettingsCatalogEntry { cat: 1, section: "text", token: "terminal.text.font-size", en: "Font size", zh: "字号", keywords: "font size text zoom 字号 字体" },
+    SettingsCatalogEntry { cat: 1, section: "scrollback", token: "terminal.scrollback.lines", en: "Scrollback", zh: "回滚缓冲", keywords: "scrollback history lines 回滚 历史 缓冲" },
+    SettingsCatalogEntry { cat: 1, section: "scrollback", token: "terminal.scrollback.unlimited", en: "Unlimited scrollback", zh: "无限回滚", keywords: "unlimited scrollback history cap memory 无限 历史 内存" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.copy-on-select", en: "Copy on select", zh: "选中即复制", keywords: "copy select clipboard 复制 选区" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-close", en: "Confirm before closing", zh: "关闭前确认", keywords: "confirm close window exit 确认 关闭" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.close-action", en: "When closing a tab", zh: "关闭标签时会话", keywords: "close tab session end background detach keep 关闭 标签 会话 后台 保留" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-paste", en: "Confirm multi-line paste", zh: "多行粘贴前确认", keywords: "paste multiline confirm 粘贴 确认 多行" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.right-click", en: "Right click", zh: "右键", keywords: "right click menu paste clipboard 右键" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.paste-middle", en: "Paste on middle-click", zh: "中键粘贴", keywords: "middle click paste 中键 粘贴" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.desktop-notifications", en: "Desktop notifications", zh: "桌面通知", keywords: "desktop notification notify-send 通知 桌面" },
+    SettingsCatalogEntry { cat: 1, section: "bell", token: "terminal.bell.visual", en: "Visual bell", zh: "视觉铃", keywords: "visual bell BEL flash border 视觉铃 响铃" },
+    SettingsCatalogEntry { cat: 1, section: "bell", token: "terminal.bell.audible", en: "Audible bell", zh: "声音铃", keywords: "audible bell BEL beep sound system 响铃 声音" },
+    SettingsCatalogEntry { cat: 1, section: "scroll", token: "terminal.scroll.on-output", en: "Scroll on output", zh: "输出时滚动", keywords: "scroll output follow bottom 输出 跟随 滚动" },
+    SettingsCatalogEntry { cat: 1, section: "scroll", token: "terminal.scroll.on-keystroke", en: "Scroll on keystroke", zh: "按键时滚动", keywords: "scroll keystroke keyboard bottom 按键 回底 滚动" },
+    SettingsCatalogEntry { cat: 1, section: "scrollbar", token: "terminal.scrollbar.policy", en: "Scrollbar policy", zh: "滚动条策略", keywords: "scrollbar always auto never policy 滚动条 策略" },
+    SettingsCatalogEntry { cat: 1, section: "images", token: "terminal.images.sixel", en: "Sixel inline images", zh: "Sixel 内联图片", keywords: "sixel image inline graphics 图片 内联" },
+    SettingsCatalogEntry { cat: 1, section: "images", token: "terminal.images.iip", en: "iTerm2 IIP images", zh: "iTerm2 IIP 图片", keywords: "iterm2 iip osc 1337 image inline png jpeg 图片" },
+    SettingsCatalogEntry { cat: 1, section: "images", token: "terminal.images.render-hud", en: "Render HUD", zh: "渲染 HUD", keywords: "render hud fps frame rate frame time renderer gpu debug overlay stage0 atlas 帧率 渲染 调试 覆盖层 性能" },
+    SettingsCatalogEntry { cat: 1, section: "keys", token: "terminal.keys.backspace", en: "Backspace / Delete binding", zh: "退格 / 删除绑定", keywords: "backspace delete ascii del control-h key encoding 退格 删除 编码" },
+    SettingsCatalogEntry { cat: 2, section: "window", token: "window.tabbar.position-bottom", en: "Tab bar at bottom", zh: "标签栏置底", keywords: "tab bar position bottom top 标签栏 位置 底部" },
+    SettingsCatalogEntry { cat: 2, section: "window", token: "window.quake.enabled", en: "Quake mode", zh: "Quake 模式", keywords: "quake drop down hotkey F12 下拉 模式" },
+    SettingsCatalogEntry { cat: 3, section: "config", token: "advanced.config.path", en: "Config file path", zh: "配置文件路径", keywords: "config path file folder 配置 路径 文件" },
+    SettingsCatalogEntry { cat: 3, section: "config", token: "advanced.config.import", en: "Import / export", zh: "导入 / 导出", keywords: "import export tabby profiles 导入 导出" },
+    SettingsCatalogEntry { cat: 4, section: "hotkeys", token: "keys.hotkeys.list", en: "Hotkey bindings", zh: "快捷键绑定", keywords: "hotkey shortcut key binding 快捷键 绑定" },
+    SettingsCatalogEntry { cat: 5, section: "plugins", token: "plugins.installed", en: "Installed plugins", zh: "已安装插件", keywords: "plugin plugins installed list 插件 已安装" },
+    SettingsCatalogEntry { cat: 6, section: "vault", token: "vault.master-password", en: "Vault / master password", zh: "保险库 / 主密码", keywords: "vault master password credentials 凭据 解锁 锁定 保险库 主密码" },
+    SettingsCatalogEntry { cat: 7, section: "profiles", token: "profiles.manage", en: "Profiles", zh: "配置", keywords: "profile connection ssh serial telnet 连接 配置" },
+    SettingsCatalogEntry { cat: 8, section: "quickstart", token: "help.quickstart", en: "Quick start / Keyboard shortcuts", zh: "快速开始 / 快捷键", keywords: "help getting started quick start keyboard shortcuts hotkey keybinding ctrl+t ctrl+shift+w ctrl+f f11 settings 帮助 快速开始 快捷键 设置" },
+    SettingsCatalogEntry { cat: 8, section: "paths", token: "help.paths.open", en: "Config & log paths", zh: "配置文件与日志", keywords: "help config log logs path directory diagnostic copy 帮助 配置 日志 路径 目录 诊断 复制" },
+    SettingsCatalogEntry { cat: 8, section: "version", token: "help.version", en: "Version information", zh: "版本信息", keywords: "help version commit build time target 帮助 版本 提交 构建 时间 目标" },
+    SettingsCatalogEntry { cat: 8, section: "version", token: "help.doctor", en: "Run Doctor", zh: "运行 Doctor", keywords: "doctor diagnostics health check issue evidence 诊断 健康 检查 证据 问题" },
+    SettingsCatalogEntry { cat: 8, section: "limits", token: "help.limits", en: "Known limitations / Documentation", zh: "已知限制 / 更多文档", keywords: "help limitations docs documentation ime wayland plugin sandbox soak 帮助 限制 文档 输入法 沙箱 插件" },
     // MCP / Privacy：默认开启但默认只读；分组授权与 socket/token 状态。
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP live control", zh: "MCP 实时控制", keywords: "mcp model context protocol live control enable disable privacy socket token 启用 关闭 控制 权限 隐私" },
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP read access", zh: "MCP 读取权限", keywords: "mcp read list snapshot output capabilities readonly 只读 读取 输出 列表 快照" },
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP input access", zh: "MCP 输入权限", keywords: "mcp input send text key run write terminal 输入 发送 文本 按键 写入 终端" },
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP tab control", zh: "MCP 标签控制", keywords: "mcp tabs new tab split focus scroll 标签 新建 分屏 焦点 滚动" },
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP destructive actions", zh: "MCP 破坏性操作", keywords: "mcp destructive close kill terminate 破坏性 关闭 终止 权限" },
-    SettingsCatalogEntry { cat: 9, section: "mcp", en: "MCP socket & token", zh: "MCP socket 与 token", keywords: "mcp socket token state path 0600 permission 路径 令牌 权限 状态" },
-    SettingsCatalogEntry { cat: 10, section: "labs", en: "Labs / experimental features", zh: "实验室 / 实验功能", keywords: "labs experimental persistent reconnect shaping scrollback cross-window 实验 实验室 实验功能 持续 重连" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.enabled", en: "MCP live control", zh: "MCP 实时控制", keywords: "mcp model context protocol live control enable disable privacy socket token 启用 关闭 控制 权限 隐私" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.read", en: "MCP read access", zh: "MCP 读取权限", keywords: "mcp read list snapshot output capabilities readonly 只读 读取 输出 列表 快照" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.input", en: "MCP input access", zh: "MCP 输入权限", keywords: "mcp input send text key run write terminal 输入 发送 文本 按键 写入 终端" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.tabs", en: "MCP tab control", zh: "MCP 标签控制", keywords: "mcp tabs new tab split focus scroll 标签 新建 分屏 焦点 滚动" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.destructive", en: "MCP destructive actions", zh: "MCP 破坏性操作", keywords: "mcp destructive close kill terminate 破坏性 关闭 终止 权限" },
+    SettingsCatalogEntry { cat: 9, section: "mcp", token: "privacy.mcp.socket", en: "MCP socket & token", zh: "MCP socket 与 token", keywords: "mcp socket token state path 0600 permission 路径 令牌 权限 状态" },
+    SettingsCatalogEntry { cat: 10, section: "labs", token: "labs.persistent-reconnect", en: "Labs / experimental features", zh: "实验室 / 实验功能", keywords: "labs experimental persistent reconnect shaping scrollback cross-window 实验 实验室 实验功能 持续 重连" },
 ];
 
 /// 一条设置搜索命中：分类、卡片锚点、展示行（分类 · 名称）。
@@ -2181,6 +2201,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
 struct SettingsHit {
     cat: i32,
     section: &'static str,
+    token: &'static str,
     line: String,
 }
 
@@ -2201,6 +2222,7 @@ fn settings_search_hits(query: &str, lang: &str) -> Vec<SettingsHit> {
         .map(|e| SettingsHit {
             cat: e.cat,
             section: e.section,
+            token: e.token,
             line: format!(
                 "{} · {}",
                 settings_cat_label(e.cat, lang),
@@ -4768,12 +4790,27 @@ fn toggle_mcp_setting(st: &mut AppState, setting: McpSetting) {
     schedule_mcp_status_refresh(st.window_id);
 }
 
+/// 把搜索结果命中的控件 token 下发给 Slint：先写 target，再自增 seq
+/// （只有 seq 变化才会触发各控件/行的 `changed` 处理器）。
+fn apply_settings_focus_token(ui: &MainWindow, token: &str) {
+    let focus = ui.global::<SettingsFocus>();
+    focus.set_target(token.into());
+    focus.set_seq(focus.get_seq().wrapping_add(1));
+    eprintln!("[ui] settings focus token={token}");
+}
+
+/// 清空控件级焦点 token（打开/关闭设置、切分类时调用），避免旧高亮残留。
+fn clear_settings_focus_token(ui: &MainWindow) {
+    ui.global::<SettingsFocus>().set_target("".into());
+}
+
 /// 退出设置搜索/清空后重算结果；展示行与“无匹配”状态跟随当前语言。
 fn refresh_settings_results(st: &mut AppState) {
     let q = st.ui.get_settings_query().to_string();
     let hits = settings_search_hits(&q, app_lang(st));
     st.settings_result_cats = hits.iter().map(|h| h.cat).collect();
     st.settings_result_sections = hits.iter().map(|h| h.section).collect();
+    st.settings_result_tokens = hits.iter().map(|h| h.token).collect();
     st.settings_model
         .set_vec(hits.into_iter().map(|h| h.line.into()).collect::<Vec<_>>());
 }
@@ -7442,6 +7479,7 @@ fn open_profile_spec_tab(
             st.ui.set_settings_theme_open(false);
             st.ui.set_settings_query("".into());
             st.ui.set_settings_focus("".into());
+            clear_settings_focus_token(&st.ui);
             st.ui.invoke_focus_terminal();
             dispatch_plugin_event(
                 st,
@@ -16719,6 +16757,7 @@ fn handle_input(
             if let Some(target) = target {
                 st.ui.set_settings_category(target);
                 st.ui.set_settings_focus("".into());
+                clear_settings_focus_token(&st.ui);
                 st.ui.set_settings_theme_open(false);
                 st.ui.invoke_settings_category_changed(target);
                 eprintln!("[settings] keyboard category={target}");
@@ -18539,6 +18578,7 @@ fn build_window_state(
         fwd_session_ids: Vec::new(),
         settings_result_cats: Vec::new(),
         settings_result_sections: Vec::new(),
+        settings_result_tokens: Vec::new(),
         settings_jump_token: 0,
         settings_jump_timer: slint::Timer::default(),
         settings_model,
@@ -21004,6 +21044,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             let hits = settings_search_hits(&q, app_lang(st));
             st.settings_result_cats = hits.iter().map(|h| h.cat).collect();
             st.settings_result_sections = hits.iter().map(|h| h.section).collect();
+            st.settings_result_tokens = hits.iter().map(|h| h.token).collect();
             st.settings_model
                 .set_vec(hits.into_iter().map(|h| h.line.into()).collect::<Vec<_>>());
             eprintln!(
@@ -21025,9 +21066,19 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 st.ui.set_settings_focus((*section).into());
                 st.settings_jump_token = st.settings_jump_token.wrapping_add(1);
                 st.ui.set_settings_jump_token(st.settings_jump_token);
-                // 首次下发的同一轮 Fluent 布局里卡片 y 可能还是 0；80ms 后
+                // 控件级焦点：token 命中的控件/行会 focus 自己并请求滚动。
+                let token = st
+                    .settings_result_tokens
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_default();
+                if !token.is_empty() {
+                    apply_settings_focus_token(&st.ui, token);
+                }
+                // 首次下发的同一轮 Fluent 布局里卡片/控件 y 可能还是 0；80ms 后
                 // 再 bump 一次 token，让 Slint 在布局完成后再滚一次（幂等）。
                 let weak = st.ui.as_weak();
+                let token = token.to_string();
                 st.settings_jump_timer.start(
                     slint::TimerMode::SingleShot,
                     Duration::from_millis(80),
@@ -21035,6 +21086,9 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                         if let Some(ui) = weak.upgrade() {
                             let next = ui.get_settings_jump_token().wrapping_add(1);
                             ui.set_settings_jump_token(next);
+                            if !token.is_empty() {
+                                apply_settings_focus_token(&ui, &token);
+                            }
                         }
                     },
                 );
@@ -21067,9 +21121,11 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     refresh_profiles(st);
                 }
                 st.ui.set_settings_focus("".into());
+                clear_settings_focus_token(&st.ui);
             } else {
                 st.vault_clear_armed = false;
                 st.ui.set_settings_focus("".into());
+                clear_settings_focus_token(&st.ui);
             }
         });
         eprintln!("[ui] settings open={open}");
@@ -24594,6 +24650,114 @@ mod tests {
                 && !e.en.is_empty()
                 && !e.zh.is_empty()
         }));
+    }
+
+    /// 每个 catalog 条目都必须有非空、按分类命名、全局唯一的控件 token。
+    #[test]
+    fn settings_catalog_control_tokens_are_nonempty_unique_and_namespaced() {
+        let namespace = [
+            "appearance.",
+            "terminal.",
+            "window.",
+            "advanced.",
+            "keys.",
+            "plugins.",
+            "vault.",
+            "profiles.",
+            "help.",
+            "privacy.",
+            "labs.",
+        ];
+        let mut seen = HashSet::new();
+        for entry in SETTINGS_CATALOG {
+            assert!(!entry.token.is_empty(), "条目 {:?} 缺少 token", entry.en);
+            assert!(
+                !entry.token.contains(' '),
+                "token 不能含空格: {:?}",
+                entry.token
+            );
+            let ns = namespace
+                .get(entry.cat as usize)
+                .unwrap_or_else(|| panic!("分类 {} 没有 token 命名空间", entry.cat));
+            assert!(
+                entry.token.starts_with(ns),
+                "token {:?} 应以分类命名空间 {ns:?} 开头（cat={}）",
+                entry.token,
+                entry.cat
+            );
+            assert!(
+                seen.insert(entry.token),
+                "重复的控件 token: {:?}",
+                entry.token
+            );
+        }
+    }
+
+    /// Rust 下发的 token 必须与 `ui/main.slint` 的 focus-token 一一对应：
+    /// 每个 catalog token 恰好接线一次，且 Slint 里不能有 catalog 之外的孤儿 token。
+    #[test]
+    fn settings_catalog_tokens_are_wired_exactly_once_in_slint() {
+        let source = include_str!("../ui/main.slint");
+        let mut wired = HashSet::new();
+        for line in source.lines() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix("focus-token: \"") else {
+                continue;
+            };
+            let Some(end) = rest.find('"') else { continue };
+            let token = &rest[..end];
+            if token.is_empty() {
+                continue;
+            }
+            assert!(
+                wired.insert(token),
+                "main.slint 中 focus-token {token:?} 重复接线"
+            );
+        }
+        for entry in SETTINGS_CATALOG {
+            assert!(
+                wired.remove(entry.token),
+                "main.slint 缺少 focus-token: {:?}（{}）",
+                entry.token,
+                entry.en
+            );
+        }
+        assert!(
+            wired.is_empty(),
+            "main.slint 中存在 catalog 之外的 focus-token: {wired:?}"
+        );
+    }
+
+    /// 搜索命中必须携带条目 token；用英文名反查可覆盖全部 49 条索引。
+    #[test]
+    fn settings_search_hits_carry_catalog_control_tokens() {
+        for entry in SETTINGS_CATALOG {
+            let hits = settings_search_hits(entry.en, "en");
+            assert!(
+                hits.iter()
+                    .any(|h| h.token == entry.token && h.cat == entry.cat),
+                "query={:?} 应命中 token {:?}: {:?}",
+                entry.en,
+                entry.token,
+                hits.iter().map(|h| (h.cat, h.token)).collect::<Vec<_>>()
+            );
+        }
+        for (query, cat, token) in [
+            ("theme", 0, "appearance.theme.scheme"),
+            ("sixel", 1, "terminal.images.sixel"),
+            ("doctor", 8, "help.doctor"),
+            ("mcp input", 9, "privacy.mcp.input"),
+            ("profile", 7, "profiles.manage"),
+            ("vault", 6, "vault.master-password"),
+            ("labs", 10, "labs.persistent-reconnect"),
+        ] {
+            let hits = settings_search_hits(query, "en");
+            assert!(
+                hits.iter().any(|h| h.cat == cat && h.token == token),
+                "query={query:?} 应命中 cat={cat} token={token}: {:?}",
+                hits.iter().map(|h| (h.cat, h.token)).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
