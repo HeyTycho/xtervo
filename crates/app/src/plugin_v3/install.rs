@@ -208,12 +208,13 @@ pub struct InstallMeta {
 
 impl InstallMeta {
     pub fn signature_label(&self) -> String {
-        if self.signature == "verified" || self.signature == "verified-payload" {
-            let scope = if self.signature == "verified" {
-                "verified"
-            } else {
-                "verified · payload"
-            };
+        if self.signature == "verified" {
+            // v2 之前的元数据只写 "verified"，无法区分清单/整包范围；不要
+            // 把它显示成正式的整包验证。
+            "verified · legacy metadata (scope unknown; reinstall for payload proof)"
+                .to_string()
+        } else if self.signature == "verified-payload" {
+            let scope = "verified · payload";
             if self.signature_key_id.is_empty() {
                 format!("{scope} · ed25519")
             } else {

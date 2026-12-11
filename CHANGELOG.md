@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 旧 `.xtervo-install.toml` 的 `signature = "verified"` 不再显示成正式整包
+  验证，改为 `verified · legacy metadata (scope unknown...)`；v2 元数据仍显示
+  `verified · payload`。
+
+
+
 ### Security
 
 - Release workflow 增加发布门禁：tag 必须等于 `v<Cargo.toml version>` 且指向

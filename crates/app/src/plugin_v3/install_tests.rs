@@ -797,6 +797,18 @@ fn toggling_require_signature_redisovers_and_stops_support() {
 }
 
 #[test]
+fn legacy_verified_metadata_does_not_claim_payload_scope() {
+    let meta = install::InstallMeta {
+        signature: "verified".to_string(),
+        signature_key_id: "abc".to_string(),
+        ..install::InstallMeta::default()
+    };
+    let label = meta.signature_label();
+    assert!(label.contains("scope unknown"), "{label}");
+    assert!(!label.starts_with("verified · payload"), "{label}");
+}
+
+#[test]
 fn required_signature_marks_unsigned_plugin_unsupported() {
     let temp = tempfile::tempdir().unwrap();
     let source = write_plugin_dir(&temp.path().join("src"), "dev.test.unsigned", "1.0.0", None);
