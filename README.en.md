@@ -338,10 +338,10 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   back to `gtk-theme` / `COLORFGBG` for a one-shot detection.
 - Custom themes are still scanned at startup; editing a theme file requires a restart
   (hot reload is not implemented).
-- Settings currently has no font-family/line-height controls; search jumps to the
-  settings card rather than an individual control, and keyboard focus traversal
-  (Tab/arrows) is still mostly mouse/search driven. The legacy modal is the same set of
-  controls in a different presentation, not the pre-2026-11 implementation.
+- Settings has no font-family/line-height controls yet. Search results focus the exact
+  control (input/switch/stepper/segmented) or scroll/highlight the row/card; the Tab
+  focus chain is implemented. Dynamic list rows still require Tab; read-only path and
+  socket rows highlight without stealing keyboard focus.
 - Session snapshots restore layout/geometry/title/cwd/profile association and pinned
   tabs, but not scrollback, screen contents, or running processes.
   With `restore_session_on_startup=true` autosave runs every 2s; unclean exits are

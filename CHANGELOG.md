@@ -4,6 +4,11 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 设置搜索可定位到具体控件：49 条 catalog 各自带稳定 token，命中后聚焦真实
+  TextInput/Stepper/Select/Segmented/Switch/ActionBtn，或高亮并滚到只读行/卡片；
+  `SettingsFocus` 全局负责 target/seq/滚动，Tab 焦点链保持不变。新增 token 唯一性、
+  Slint 接线完整性和中英文命中测试。
+
 - GPU-native 文字：glyph atlas 从单页 1024²（1 MiB）改为默认 4 页
   `texture_2d_array`（4 MiB）；`AtlasConfig.pages` / `XTERVO_ATLAS_PAGES`
   可配置 1..=8 并按设备 `max_texture_array_layers` 收敛。页满时整页 LRU

@@ -1,22 +1,24 @@
 # 剩余已知限制落地计划
 
-更新时间：2026-12-11（目标轮 29）
+更新时间：2026-12-11（目标轮 30）
 范围：README「已知限制」中剩余的 7 条。Codex 审核项（重连 timer/稳定清零/复用
 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
 
 ## 顺序
 
-1. 设置控件级焦点（M，纯 UI，可当天验证）
+1. ~~设置控件级焦点~~（已完成）
 2. 滚动历史/屏幕恢复（M，core + session）
 3. 连字/shaping + COLR/SVG（L，渲染核心）
-4. 多页 atlas（L，render-wgpu）
+4. ~~多页 atlas~~（已完成，默认 4 页 texture array）
 5. 跨窗口 Tab（L，X11 DnD；Wayland 上游）
 6. IME 矩阵（验证，需真机）
 7. 打包发布/签名/自动更新/Flatpak（M/L，部分需账号/密钥）
 
 ## 1. 设置控件级焦点
 
-- 现状：Alt+↑/↓、Alt+1..9、Ctrl+F、搜索 ↑/↓/Enter 已做；跳转仍到卡片。
+- 状态：**已完成**。49 条 catalog 带 token，搜索聚焦真实控件或滚动/高亮行/卡片；
+  Tab 链、焦点环、动态列表回退均已实现并单测。
+- 原方案记录（已完成）：
 - 方案：
   - `SettingsHit` 增加 `control: &'static str`；catalog 48 条逐条映射。
   - `SettingField`/`SettingRow` 增加 `focus-token`/`focus-token` 高亮与 `focus()`；
