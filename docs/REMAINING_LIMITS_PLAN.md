@@ -1,6 +1,6 @@
 # 剩余已知限制落地计划
 
-更新时间：2026-12-11（目标轮 12）
+更新时间：2026-12-11（目标轮 29）
 范围：README「已知限制」中剩余的 7 条。Codex 审核项（重连 timer/稳定清零/复用
 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
 
@@ -62,14 +62,14 @@ pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表�
 
 ## 5. 跨窗口 Tab
 
-- 现状：同窗口拖拽/pin 跨组已完成；跨窗口移动未实现。
-- 方案：
-  - X11：XDND source/target（tab MIME + profile/pane 描述），目标窗口接收后
-    迁移 pane runtime（PTY 句柄、尺寸、滚动位置），源窗口删除 Tab。
-  - Wayland：等 winit/Slint DnD 或合成器 data-control；应用内不做假实现。
-  - 先做 “Move tab to new window” 命令作为可测路径，再补拖拽。
-- 验收：两窗口 X11 e2e 迁移后输出/尺寸/焦点正确；源窗口 Tab 关闭；
-  失败回滚不丢 PTY。
+- 已完成：`Move Tab to New Window`（命令面板/右键/`Ctrl+Alt+Shift+N`）迁移
+  Tab + 分屏树 + PTY/runtime；PaneId 是进程级全局 id，迁移不重映射。X11
+  拖出 tear-off、拖入已有窗口均已实现，目标已有 Tab 保留；迁移前校验目标
+  窗口、leaf runtime、同 id/pending reconnect/关闭确认。
+- 已知限制：原生 Wayland 跨窗口 DnD 受 winit/Slint 上游限制；Wayland 用
+  `Move Tab to New Window` 命令路径。X11 装饰 frame 精确命中仍是 P2。
+- 验证：`e2e_tab_tearoff` / `e2e_tab_drop_window` 断言同一 PaneId 迁移后产生
+  新输出、源内容保留；`e2e_tab_pin_drag` 回归同窗口排序。
 
 ## 6. IME 矩阵
 
