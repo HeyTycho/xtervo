@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 插件 Enable 确认绑定**发起窗口**展示的权限快照：`confirm_enable` 接收该窗口
+  的 permissions 并与实时清单比对；多窗口展示不同权限时不会串批。
+
+
+
+### Fixed
+
 - 插件 Restart 不再复用旧 supervisor 配置：停止旧 runtime 后用刚验签的新清单
   重建，避免入口变化后执行未经本次核验的文件。
 - Enable 权限确认保存“弹窗打开时”的权限快照；Allow 时实时清单若新增权限则

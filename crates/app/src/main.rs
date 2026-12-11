@@ -3454,7 +3454,10 @@ fn confirm_plugin_enable(st: &mut AppState) {
     let Some(confirm) = st.plugin_confirm.take() else {
         return;
     };
-    match st.plugins.with_mut(|__x| __x.confirm_enable(&confirm.key)) {
+    match st
+        .plugins
+        .with_mut(|__x| __x.confirm_enable(&confirm.key, &confirm.permissions))
+    {
         Ok(()) => {
             eprintln!(
                 "[ui] plugin {} permissions confirmed: [{}]",

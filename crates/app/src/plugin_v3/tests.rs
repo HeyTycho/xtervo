@@ -386,7 +386,9 @@ fn load(root: &Path, state: &Path, options: SupervisorOptions) -> PluginStore {
 fn enable(store: &mut PluginStore, key: &str) {
     match store.request_enable(key).unwrap() {
         EnableDecision::Approved => {}
-        EnableDecision::NeedsApproval { .. } => store.confirm_enable(key).unwrap(),
+        EnableDecision::NeedsApproval { permissions } => {
+            store.confirm_enable(key, &permissions).unwrap()
+        }
     }
 }
 
@@ -586,12 +588,13 @@ fn first_enable_requires_confirmation_and_persists_approval() {
     );
     let state_path = root.join("state.toml");
     let mut store = load(&root, &state_path, fast_options());
-    match store.request_enable("dev.test.approval").unwrap() {
+    let approval_permissions = match store.request_enable("dev.test.approval").unwrap() {
         EnableDecision::NeedsApproval { permissions } => {
             assert!(permissions.contains(&"terminal_context".to_string()));
+            permissions
         }
         EnableDecision::Approved => panic!("first enable must ask for confirmation"),
-    }
+    };
     assert!(
         !state_path.exists(),
         "a pending confirmation must not enable"
@@ -601,7 +604,9 @@ fn first_enable_requires_confirmation_and_persists_approval() {
     assert!(!entry_row.enabled);
     assert_eq!(entry_row.status, "disabled");
 
-    store.confirm_enable("dev.test.approval").unwrap();
+    store
+        .confirm_enable("dev.test.approval", &approval_permissions)
+        .unwrap();
     assert!(wait_phase(
         &store,
         "dev.test.approval",
@@ -1271,13 +1276,16 @@ fn reload_refreshes_manifest_without_restarting_host_and_permission_change_requi
     assert!(entry_row.enabled);
     assert!(entry_row.needs_approval);
     assert_eq!(entry_row.status, "permission confirmation required");
-    match store.request_enable("dev.test.reload").unwrap() {
+    let reload_permissions = match store.request_enable("dev.test.reload").unwrap() {
         EnableDecision::NeedsApproval { permissions } => {
             assert!(permissions.contains(&"terminal_context".to_string()));
+            permissions
         }
         EnableDecision::Approved => panic!("changed permissions must be re-confirmed"),
-    }
-    store.confirm_enable("dev.test.reload").unwrap();
+    };
+    store
+        .confirm_enable("dev.test.reload", &reload_permissions)
+        .unwrap();
     assert!(wait_phase(
         &store,
         "dev.test.reload",
@@ -1504,19 +1512,22 @@ fn wasm_first_enable_needs_confirmation_and_is_visible_in_settings() {
     let state = root.join("state.toml");
     let mut store = load(&root, &state, fast_options());
 
-    match store.request_enable("dev.xtervo.wasm-filter").unwrap() {
+    let wasm_permissions = match store.request_enable("dev.xtervo.wasm-filter").unwrap() {
         EnableDecision::NeedsApproval { permissions } => {
             assert_eq!(permissions, vec!["terminal.output_filter".to_string()]);
+            permissions
         }
         EnableDecision::Approved => panic!("WASM output_filter 首次启用必须确认"),
-    }
+    };
     assert!(store.active_wasm_filters().is_empty());
     assert!(
         store.output_filter_handle().is_some(),
         "发现 wasm 插件即给 pane 句柄"
     );
 
-    store.confirm_enable("dev.xtervo.wasm-filter").unwrap();
+    store
+        .confirm_enable("dev.xtervo.wasm-filter", &wasm_permissions)
+        .unwrap();
     let row = row_of(&store, "dev.xtervo.wasm-filter");
     assert_eq!(row.runtime, "wasm");
     assert_eq!(row.status, "running");
@@ -2366,7 +2377,10 @@ fn oversized_wasm_is_rejected_from_metadata_without_reading() {
     std::fs::set_permissions(&wasm_path, std::fs::Permissions::from_mode(0o000)).unwrap();
 
     let error = store
-        .confirm_enable("dev.xtervo.wasm-filter")
+        .confirm_enable(
+            "dev.xtervo.wasm-filter",
+            &["terminal.output_filter".to_string()],
+        )
         .expect_err("超限 WASM 必须被拒绝");
     let _ = std::fs::set_permissions(&wasm_path, std::fs::Permissions::from_mode(0o600));
     assert!(

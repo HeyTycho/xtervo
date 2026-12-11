@@ -640,8 +640,6 @@ pub struct PluginStore {
     /// 发现时使用的签名策略；reload 继续沿用，避免策略在运行中漂移。
     require_signature: bool,
     supervisors: HashMap<String, SupervisorHandle>,
-    /// 用户正在确认的权限快照（key=插件 id）；confirm 时必须与实时清单一致。
-    pending_enable: HashMap<String, Vec<String>>,
     /// 已启用 WASM 输出过滤器的实例；按插件 id 索引。
     wasm_filters: HashMap<String, Arc<WasmFilterRuntime>>,
     /// 交给 core pane 的共享热路径句柄；Enable/Disable/Reload 原地替换。
@@ -736,7 +734,6 @@ impl PluginStore {
             state_error,
             require_signature,
             supervisors: HashMap::new(),
-            pending_enable: HashMap::new(),
             wasm_filters: HashMap::new(),
             wasm_host: Arc::new(WasmOutputHost::default()),
             last_errors: HashMap::new(),
@@ -758,7 +755,6 @@ impl PluginStore {
             return;
         }
         self.require_signature = required;
-        self.pending_enable.clear();
         let entries = discover_plugins_with_required(&self.dir, required);
         // 收紧策略时不能按 id 保留运行实例：旧未签名实例可能已被移走，而新扫描
         // 发现同 id 的签名包；新包通过验签不能证明旧实例安全。收紧时全停。
@@ -1547,11 +1543,8 @@ impl PluginStore {
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         let permissions = manifest.permission_fingerprint();
         if !self.state.approved_for(&manifest.id, &permissions) {
-            self.pending_enable
-                .insert(manifest.id.clone(), permissions.clone());
             return Ok(EnableDecision::NeedsApproval { permissions });
         }
-        self.pending_enable.remove(&manifest.id);
         self.state.set_enabled(&manifest.id, true);
         self.persist_state();
         self.start_plugin_at(position)?;
@@ -1560,7 +1553,11 @@ impl PluginStore {
     }
 
     /// 用户在确认弹窗点 Allow：持久化权限指纹，然后启动。
-    pub fn confirm_enable(&mut self, key: &str) -> Result<(), String> {
+    pub fn confirm_enable(
+        &mut self,
+        key: &str,
+        expected_permissions: &[String],
+    ) -> Result<(), String> {
         let position = self
             .entry_index(key)
             .ok_or_else(|| format!("插件不存在: {key}"))?;
@@ -1570,8 +1567,9 @@ impl PluginStore {
             .clone()
             .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         let permissions = manifest.permission_fingerprint();
-        let expected = self.pending_enable.remove(&manifest.id);
-        if expected.as_ref() != Some(&permissions) {
+        // 必须匹配**发起确认的窗口**弹窗里展示的权限，而不是共享 store 的
+        // 最近一次请求；多窗口各自展示不同权限时不会串批。
+        if expected_permissions != permissions.as_slice() {
             return Err(
                 "插件在确认弹窗打开期间发生变化（权限/版本），请重新 Enable 并确认"
                     .to_string(),
