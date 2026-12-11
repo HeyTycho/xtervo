@@ -19693,11 +19693,19 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                         if report.font_size.is_some() || report.hotkeys_added > 0 {
                             let cfg_saved = st.cfg.borrow().save();
                             if let Err(e) = cfg_saved {
+                                // Profile 已经 rename 落盘：把内存和磁盘都恢复到
+                                // 导入前，避免“当前窗口看不到、重启后又出现”。
                                 *st.profiles.borrow_mut() = before_profiles;
                                 *st.cfg.borrow_mut() = before_cfg;
+                                let restored = st.profiles.borrow().save_checked();
                                 apply_font_settings(st);
                                 refresh_profiles(st);
-                                let msg = format!("导入未写入配置文件（{e}）");
+                                let msg = match restored {
+                                    Ok(()) => format!("导入未写入配置文件（{e}），Profile 已回滚"),
+                                    Err(re) => format!(
+                                        "导入未写入配置文件（{e}），Profile 回滚也失败（{re}）"
+                                    ),
+                                };
                                 eprintln!("[tabby] {msg}");
                                 st.ui.set_config_status(msg.as_str().into());
                                 return;

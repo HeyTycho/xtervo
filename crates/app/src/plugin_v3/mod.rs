@@ -756,13 +756,23 @@ impl PluginStore {
         }
         self.require_signature = required;
         let entries = discover_plugins_with_required(&self.dir, required);
-        let unsupported: Vec<String> = entries
+        // 不能只停“新列表里 unsupported”的 id：运行中的插件可能已被移走/
+        // 清单损坏，根本不会出现在新列表里。按“当前运行集合 - 新 supported 集合”停。
+        let supported: std::collections::HashSet<String> = entries
             .iter()
-            .filter(|entry| !entry.supported)
+            .filter(|entry| entry.supported)
             .filter_map(|entry| entry.v3_key().map(str::to_string))
             .collect();
-        for id in unsupported {
-            self.stop_runtime(&id);
+        let running: Vec<String> = self
+            .supervisors
+            .keys()
+            .chain(self.wasm_filters.keys())
+            .cloned()
+            .collect();
+        for id in running {
+            if !supported.contains(&id) {
+                self.stop_runtime(&id);
+            }
         }
         self.entries = entries;
         self.rebuild_index();
@@ -1353,25 +1363,46 @@ impl PluginStore {
         );
     }
 
-    fn start_plugin_at(&mut self, position: usize) -> Result<(), String> {
+    /// 启动前重新读盘/验签并替换缓存条目；失败时把新条目（unsupported）写回。
+    fn refresh_entry(&mut self, position: usize) -> Result<PluginEntry, String> {
         let dir = self
             .entries
             .get(position)
             .map(|entry| entry.dir.clone())
-            .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
-        // 启停前重新读盘/验签：发现后入口或载荷可能已被替换。
+            .ok_or_else(|| "插件索引越界".to_string())?;
         let fresh = parse_package_dir(&dir, self.require_signature);
-        if !fresh.supported {
-            let reason = fresh.reason.clone();
-            self.entries[position] = fresh;
-            self.rebuild_index();
-            return Err(reason);
+        let supported = fresh.supported;
+        let reason = fresh.reason.clone();
+        self.entries[position] = fresh.clone();
+        self.rebuild_index();
+        if supported {
+            Ok(fresh)
+        } else {
+            Err(reason)
         }
-        self.entries[position] = fresh;
-        let entry = self
-            .entries
-            .get(position)
-            .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
+    }
+
+    fn ensure_approved(&self, entry: &PluginEntry) -> Result<(), String> {
+        let manifest = entry
+            .manifest
+            .as_ref()
+            .ok_or_else(|| "不是受支持的 v3 插件".to_string())?;
+        if self
+            .state
+            .approved_for(&manifest.id, &manifest.permission_fingerprint())
+        {
+            Ok(())
+        } else {
+            Err("权限已变化，需要重新确认后启用".to_string())
+        }
+    }
+
+    fn start_plugin_at(&mut self, position: usize) -> Result<(), String> {
+        // 启停前重新读盘/验签，并核对**新清单**的权限指纹；发现后载荷/权限
+        // 变化时不能沿用旧 supported/旧确认。
+        let fresh = self.refresh_entry(position)?;
+        self.ensure_approved(&fresh)?;
+        let entry = &self.entries[position];
         let manifest = entry
             .manifest
             .as_ref()
@@ -1496,7 +1527,14 @@ impl PluginStore {
 
     /// UI 点 Enable：权限未确认时只返回权限列表，不启动进程。
     pub fn request_enable(&mut self, key: &str) -> Result<EnableDecision, String> {
-        let (position, manifest) = self.v3_manifest(key)?;
+        let position = self
+            .entry_index(key)
+            .ok_or_else(|| format!("插件不存在: {key}"))?;
+        let entry = self.refresh_entry(position)?;
+        let manifest = entry
+            .manifest
+            .clone()
+            .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         let permissions = manifest.permission_fingerprint();
         if !self.state.approved_for(&manifest.id, &permissions) {
             return Ok(EnableDecision::NeedsApproval { permissions });
@@ -1510,7 +1548,14 @@ impl PluginStore {
 
     /// 用户在确认弹窗点 Allow：持久化权限指纹，然后启动。
     pub fn confirm_enable(&mut self, key: &str) -> Result<(), String> {
-        let (position, manifest) = self.v3_manifest(key)?;
+        let position = self
+            .entry_index(key)
+            .ok_or_else(|| format!("插件不存在: {key}"))?;
+        let entry = self.refresh_entry(position)?;
+        let manifest = entry
+            .manifest
+            .clone()
+            .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         self.state
             .approve(&manifest.id, manifest.permission_fingerprint());
         self.state.set_enabled(&manifest.id, true);
@@ -1625,16 +1670,18 @@ impl PluginStore {
     }
 
     pub fn restart_plugin(&mut self, key: &str) -> Result<(), String> {
-        let (position, manifest) = self.v3_manifest(key)?;
+        let position = self
+            .entry_index(key)
+            .ok_or_else(|| format!("插件不存在: {key}"))?;
+        let entry = self.refresh_entry(position)?;
+        let manifest = entry
+            .manifest
+            .clone()
+            .ok_or_else(|| format!("插件 {key} 不是受支持的 v3 插件"))?;
         if !self.state.is_enabled(&manifest.id) {
             return Err("插件未启用；先 Enable".to_string());
         }
-        if !self
-            .state
-            .approved_for(&manifest.id, &manifest.permission_fingerprint())
-        {
-            return Err("权限尚未确认；先 Enable 并确认".to_string());
-        }
+        self.ensure_approved(&entry)?;
         if manifest.is_wasm() {
             self.start_wasm_at(position)?;
             self.bump_runtime();

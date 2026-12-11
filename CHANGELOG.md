@@ -6,6 +6,17 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 插件 Enable/Restart 在启动前重新读盘、验签，并用**新清单**的权限指纹核对
+  用户确认；发现后权限变大不能沿用旧确认。
+- 收紧 require_signature 时，按“当前运行集合 − 新 supported 集合”停止插件，
+  被移走/清单损坏的旧 runtime 也不会漏停。
+- Tabby 设置页导入在 Profile 已落盘、Config 保存失败时，把 Profile 磁盘也
+  回滚到导入前，避免当前窗口与重启后看到两份不同数据。
+
+
+
+### Fixed
+
 - v2 树摘要只跳过根层保留名的**普通文件**；同名目录/符号链接直接拒绝，
   防止把载荷藏进 `.xtervo-install.toml/` 目录。
 - 设置页“要求签名”开关热更新会重新发现并停止不再支持的插件；Enable/Restart
