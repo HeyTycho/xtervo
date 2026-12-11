@@ -4,6 +4,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Added
+
+- Tab 右键/命令面板新增 **Move Tab to New Window**：把 Tab 连同分屏树、PTY、
+  PaneRuntime 迁移到新窗口（pane id 重映射，不重启子进程；Wayland 也不依赖
+  DnD）。新增 `scripts/e2e_tab_move_window.sh` 验证源 Tab 保留、目标收到
+  同一 PTY 输出。
+
+
+
 ### Fixed
 
 - 旧 `.xtervo-install.toml` 的 `signature = "verified"` 不再显示成正式整包

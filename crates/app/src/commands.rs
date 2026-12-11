@@ -1091,6 +1091,12 @@ pub fn builtin() -> Registry {
         ),
         bind("tab.duplicate", "Duplicate Tab", Category::Workspace, None),
         bind(
+            "tab.move-new-window",
+            "Move Tab to New Window",
+            Category::Workspace,
+            None,
+        ),
+        bind(
             "tab.reopen-closed",
             "Reopen Closed Tab",
             Category::Workspace,
