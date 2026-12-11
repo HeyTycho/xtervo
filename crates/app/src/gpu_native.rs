@@ -89,6 +89,10 @@ struct PaneTarget {
 // imported texture handles live here instead of inside the `Send` state.
 thread_local! {
     static PANE_IMAGES: RefCell<HashMap<u64, slint::Image>> = RefCell::new(HashMap::new());
+    /// 每个 pane 当前引用的图片纹理。GPU 纹理注册表是进程共享的，保留时必须用
+    /// 所有 pane 的并集；只保留当前 pane 会把其它 pane 的纹理淘汰掉。
+    static PANE_IMAGE_SOURCES: RefCell<HashMap<u64, HashSet<SourceId>>> =
+        RefCell::new(HashMap::new());
 }
 
 struct State {
@@ -125,6 +129,14 @@ fn panes_by_window() -> std::sync::MutexGuard<'static, Option<HashMap<WindowId, 
 
 fn window_count() -> usize {
     clients().as_ref().map_or(0, HashSet::len)
+}
+
+/// 所有 pane 的图片 source 并集；共享纹理注册表只能按并集保留。
+fn image_source_union(sources: &HashMap<u64, HashSet<SourceId>>) -> HashSet<SourceId> {
+    sources
+        .values()
+        .flat_map(|set| set.iter().copied())
+        .collect()
 }
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -225,6 +237,7 @@ pub fn install_for(window: WindowId, device: &wgpu::Device, _queue: &wgpu::Queue
                 eprintln!("[gpu-native] {window} RenderingSetup：device 变化，丢弃旧 atlas/target");
                 *guard = None;
                 PANE_IMAGES.with(|images| images.borrow_mut().clear());
+                PANE_IMAGE_SOURCES.with(|sources| sources.borrow_mut().clear());
             }
         }
     }
@@ -265,6 +278,7 @@ pub fn teardown() {
         *guard = None;
     }
     PANE_IMAGES.with(|images| images.borrow_mut().clear());
+    PANE_IMAGE_SOURCES.with(|sources| sources.borrow_mut().clear());
     *clients() = None;
     *panes_by_window() = None;
 }
@@ -283,6 +297,9 @@ pub fn teardown_for(window: WindowId) {
     };
     PANE_IMAGES.with(|images| {
         images.borrow_mut().retain(|pane, _| !panes.contains(pane));
+    });
+    PANE_IMAGE_SOURCES.with(|sources| {
+        sources.borrow_mut().retain(|pane, _| !panes.contains(pane));
     });
     if remaining == 0 {
         if let Ok(mut guard) = STATE.lock() {
@@ -307,9 +324,15 @@ pub fn teardown_for(window: WindowId) {
 
 /// 回收已关闭 pane 的离屏 target，避免全局 HashMap 持有已删除 pane。
 pub fn retain(active: &[u64]) {
+    let union = PANE_IMAGE_SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        sources.retain(|pane, _| active.contains(pane));
+        image_source_union(&sources)
+    });
     if let Ok(mut guard) = STATE.lock() {
         if let Some(state) = guard.as_mut() {
             state.panes.retain(|pane, _| active.contains(pane));
+            state.images.retain_sources(|source| union.contains(&source));
         }
     }
     PANE_IMAGES.with(|images| {
@@ -328,9 +351,15 @@ pub fn retain_for(window: WindowId, active: &[u64]) {
             .flat_map(|panes| panes.iter().copied())
             .collect::<HashSet<_>>()
     };
+    let image_union = PANE_IMAGE_SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        sources.retain(|pane, _| union.contains(pane));
+        image_source_union(&sources)
+    });
     if let Ok(mut guard) = STATE.lock() {
         if let Some(state) = guard.as_mut() {
             state.panes.retain(|pane, _| union.contains(pane));
+            state.images.retain_sources(|source| image_union.contains(&source));
         }
     }
     PANE_IMAGES.with(|images| {
@@ -752,10 +781,15 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             }
         }
     }
+    let union = PANE_IMAGE_SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        sources.insert(input.pane, visible_sources.iter().copied().collect());
+        image_source_union(&sources)
+    });
     state
         .images
-        .retain_sources(|source| visible_sources.contains(&source));
-    IMAGE_SOURCES.store(visible_sources.len() as u64, Ordering::Relaxed);
+        .retain_sources(|source| union.contains(&source));
+    IMAGE_SOURCES.store(union.len() as u64, Ordering::Relaxed);
 
     // A missing target or a target for another size/font-size cannot be partial
     // painted. This mirrors `plan_render`'s `target_size_matches`.
@@ -1015,6 +1049,21 @@ mod tests {
         width: 80,
         height: 40,
     };
+
+    #[test]
+    fn image_source_union_keeps_other_panes() {
+        let mut map: HashMap<u64, HashSet<SourceId>> = HashMap::new();
+        map.insert(1, HashSet::from([SourceId::namespaced(1, 1)]));
+        map.insert(2, HashSet::from([SourceId::namespaced(2, 1)]));
+        let union = image_source_union(&map);
+        assert_eq!(union.len(), 2, "两个 pane 的同号 source 都要保留");
+        assert!(union.contains(&SourceId::namespaced(1, 1)));
+        assert!(union.contains(&SourceId::namespaced(2, 1)));
+        map.remove(&1);
+        let union = image_source_union(&map);
+        assert_eq!(union.len(), 1);
+        assert!(union.contains(&SourceId::namespaced(2, 1)));
+    }
 
     #[test]
     fn damage_filter_keeps_only_intersecting_text_cells() {

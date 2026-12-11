@@ -6,6 +6,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- GPU 图片纹理缓存改为保留**所有 pane 的并集**：此前每个 pane 渲染时只保留
+  自己的 source，会把其它 pane 正在用的图片淘汰，来回切 pane 反复重传。
+  新增并集单测；关闭 pane 时同步清理。
+
+
+
+### Fixed
+
 - GPU 启动补帧只执行一次：180/800/1500/2100ms 的 timer 谁先看到 GPU 就绪谁
   `redraw_all()`，其余跳过；不再在首帧后重复整窗重绘。
 
