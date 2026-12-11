@@ -198,7 +198,7 @@ pub struct InstallMeta {
     pub source: String,
     pub source_kind: String,
     pub installed_at_unix: u64,
-    /// "verified" | "unsigned"（安装器拒绝的包不会落盘）。
+    /// "verified-payload" | "verified-manifest-only" | "unsigned" | 旧版 "verified"。
     pub signature: String,
     pub signature_key_id: String,
     pub signature_required: bool,
@@ -208,11 +208,25 @@ pub struct InstallMeta {
 
 impl InstallMeta {
     pub fn signature_label(&self) -> String {
-        if self.signature == "verified" {
-            if self.signature_key_id.is_empty() {
-                "verified · ed25519".to_string()
+        if self.signature == "verified" || self.signature == "verified-payload" {
+            let scope = if self.signature == "verified" {
+                "verified"
             } else {
-                format!("verified · ed25519 · key {}", self.signature_key_id)
+                "verified · payload"
+            };
+            if self.signature_key_id.is_empty() {
+                format!("{scope} · ed25519")
+            } else {
+                format!("{scope} · ed25519 · key {}", self.signature_key_id)
+            }
+        } else if self.signature == "verified-manifest-only" {
+            if self.signature_key_id.is_empty() {
+                "verified · manifest only · ed25519".to_string()
+            } else {
+                format!(
+                    "verified · manifest only · ed25519 · key {}",
+                    self.signature_key_id
+                )
             }
         } else if self.signature == "unsigned" {
             if self.signature_required {
@@ -295,7 +309,8 @@ fn install_inner(
             options.pubkey.as_deref(),
         )?,
     };
-    let signature = signature_config.verify_manifest(&manifest_bytes, sig_bytes.as_deref())?;
+    let signature =
+        signature_config.verify_package(&staging, &manifest_bytes, sig_bytes.as_deref())?;
 
     let target = plugins_dir.join(&manifest.id);
     let existing = inspect_existing_target(&target)?;
@@ -345,13 +360,16 @@ fn install_inner(
         source: source.display().to_string(),
         source_kind: source_kind.as_str().to_string(),
         installed_at_unix,
-        signature: if signature.verified() {
-            "verified".to_string()
-        } else {
-            "unsigned".to_string()
+        signature: match &signature {
+            SignatureStatus::Verified { .. } => "verified-payload".to_string(),
+            SignatureStatus::VerifiedManifestOnly { .. } => {
+                "verified-manifest-only".to_string()
+            }
+            _ => "unsigned".to_string(),
         },
         signature_key_id: match &signature {
-            SignatureStatus::Verified { key_id } => key_id.clone(),
+            SignatureStatus::Verified { key_id }
+            | SignatureStatus::VerifiedManifestOnly { key_id } => key_id.clone(),
             _ => String::new(),
         },
         signature_required: signature_config.required,
@@ -476,7 +494,7 @@ pub fn inspect_package(
             options.pubkey.as_deref(),
         )?,
     };
-    let signature = config.verify_manifest(&manifest_bytes, sig_bytes.as_deref())?;
+    let signature = config.verify_package(&staging, &manifest_bytes, sig_bytes.as_deref())?;
     guard.cleanup();
     Ok(PackageInfo {
         id: manifest.id,
@@ -674,7 +692,7 @@ fn validate_installed_dir(
     } else {
         None
     };
-    signature_config.verify_manifest(&manifest_bytes, sig_bytes.as_deref())?;
+    signature_config.verify_package(dir, &manifest_bytes, sig_bytes.as_deref())?;
     Ok(manifest)
 }
 

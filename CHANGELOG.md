@@ -4,6 +4,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Security
+
+- 插件签名升级为 **v2 整包树摘要**：签名覆盖安装目录内除 `plugin.toml.sig`
+  和 `.xtervo-install.toml` 外的所有文件（路径+内容 SHA-256），安装/校验/
+  回滚重新计算 staging 树摘要；新增文件/改文件/删文件都会拒绝。v1 仍兼容，
+  但 UI 明确标记 `verified · manifest only`。`plugins sign` 改为签整包。
+
+
+
 ### Fixed
 
 - 拉帧控制消息投递失败时重新置位 `pull_needs_full`：跳帧后下一次 pull 强制

@@ -80,10 +80,10 @@ fn test_key() -> SigningKey {
 }
 
 fn sign_plugin_dir(dir: &Path, key: &SigningKey) {
-    let manifest = fs::read(dir.join("plugin.toml")).unwrap();
+    // 默认用 v2 整包签名；v1 只留给兼容性测试单独构造。
     fs::write(
         dir.join(signature::SIG_FILE_NAME),
-        signature::sign_manifest(&manifest, key),
+        signature::sign_package_tree(dir, key).unwrap(),
     )
     .unwrap();
 }
@@ -635,7 +635,7 @@ fn verified_signature_is_installed_and_recorded() {
         }
     );
     let meta = install::installed_meta(&report.plugin_dir).unwrap();
-    assert_eq!(meta.signature, "verified");
+    assert_eq!(meta.signature, "verified-payload");
     assert_eq!(
         meta.signature_key_id,
         signature::public_key_id(&key.verifying_key())
@@ -753,6 +753,52 @@ fn inspect_package_validates_without_installing() {
 }
 
 #[test]
+fn payload_signature_rejects_files_added_after_signing() {
+    let key = test_key();
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.payload", "1.0.0", None);
+    sign_plugin_dir(&source, &key);
+    fs::write(source.join("added-after-sign.txt"), b"evil").unwrap();
+    let plugins = temp.path().join("plugins");
+    let err = inspect_package(
+        &plugins,
+        &source,
+        &signature_options(true, Some(&key.verifying_key())),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("内容与签名摘要不一致"),
+        "v2 签名必须拒绝签名后新增的文件: {err}"
+    );
+    assert!(!plugins.join("dev.test.payload").exists());
+}
+
+#[test]
+fn manifest_only_v1_signature_still_installs_with_scope_label() {
+    let key = test_key();
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.v1", "1.0.0", None);
+    let manifest = fs::read(source.join("plugin.toml")).unwrap();
+    fs::write(
+        source.join(signature::SIG_FILE_NAME),
+        signature::sign_manifest(&manifest, &key),
+    )
+    .unwrap();
+    let plugins = temp.path().join("plugins");
+    let info = inspect_package(
+        &plugins,
+        &source,
+        &signature_options(false, Some(&key.verifying_key())),
+    )
+    .expect("v1 manifest signature remains accepted");
+    assert!(matches!(
+        info.signature,
+        SignatureStatus::VerifiedManifestOnly { .. }
+    ));
+    assert!(info.signature.label().contains("manifest only"));
+}
+
+#[test]
 fn signature_file_format_roundtrip_and_public_key_formats() {
     let key = test_key();
     let manifest = b"api = 3\n";
@@ -763,7 +809,7 @@ fn signature_file_format_roundtrip_and_public_key_formats() {
         config
             .verify_manifest(manifest, Some(text.as_bytes()))
             .unwrap(),
-        SignatureStatus::Verified {
+        SignatureStatus::VerifiedManifestOnly {
             key_id: signature::public_key_id(&key.verifying_key())
         }
     );

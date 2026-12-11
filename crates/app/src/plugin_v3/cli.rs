@@ -370,12 +370,8 @@ fn cmd_sign(args: &[String]) -> CliResult<i32> {
         .map_err(|e| CliError::failed(format!("v3 plugin.toml 解析失败: {e}")))?;
     manifest.validate().map_err(CliError::failed)?;
     let sig_path = dir.join(signature::SIG_FILE_NAME);
-    write_atomic(
-        &sig_path,
-        signature::sign_manifest(&manifest_bytes, &key).as_bytes(),
-        0o644,
-    )
-    .map_err(CliError::failed)?;
+    let signed = signature::sign_package_tree(dir, &key).map_err(CliError::failed)?;
+    write_atomic(&sig_path, signed.as_bytes(), 0o644).map_err(CliError::failed)?;
     println!("signed {} {}", manifest.id, manifest.version);
     println!("  signature: {}", sig_path.display());
     println!(

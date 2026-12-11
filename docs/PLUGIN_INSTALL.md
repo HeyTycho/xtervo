@@ -44,9 +44,9 @@ $XDG_CONFIG_HOME/xtervo/               # 默认；XTERVO_PLUGINS 可覆盖 plugi
 
 - 发现插件时会跳过所有以 `.` 开头的目录；`.staging` / `.backup` 不会出现在
   设置页或 `xtervo plugins list`。
-- `.xtervo-install.toml` 只用于展示来源/签名/文件数，**不被签名覆盖**。签名
-  校验永远重新读取 `plugin.toml` 原始字节；本地元数据被改不会把坏签名变成
-  好签名。
+- `.xtervo-install.toml` 只用于展示来源/签名/文件数，**不参与签名摘要**。v2
+  签名覆盖插件目录内除 `plugin.toml.sig` / `.xtervo-install.toml` 外的所有
+  文件；本地元数据被改不会把坏签名变成好签名。
 - 备份目录名格式：`<epoch-ms 19 位>-<sanitized-version>`，按目录名从新到旧。
 
 ## 3. 安装包要求
@@ -208,7 +208,20 @@ Linux 上优先使用 `renameat2(..., RENAME_EXCHANGE)` 原子交换 staging 和
 
 ### 5.1 格式
 
-签名覆盖 `plugin.toml` 的**原始字节**（不规范化换行/空白）：
+**v2（当前）** 签名覆盖整个安装包的树摘要：按相对路径排序，对每个文件
+（排除 `plugin.toml.sig` 和 `.xtervo-install.toml`）的
+`路径长度 + 路径 + 内容长度 + 内容` 做 SHA-256，再用 Ed25519 签该摘要。
+安装时重新计算 staging 树摘要，任何文件被改/增/删都会拒绝。
+
+```text
+plugin.toml.sig
+  xtervo-plugin-signature-v2
+  <base64(64 字节 Ed25519 signature，签的是树摘要)>
+  <base64(32 字节 SHA-256 树摘要)>
+```
+
+**v1（兼容）** 只覆盖 `plugin.toml` 原始字节，安装仍接受，但 UI 会显示
+`verified · manifest only`，不能证明载荷文件未被替换：
 
 ```text
 plugin.toml.sig
@@ -240,7 +253,7 @@ xtervo plugins keygen
 # 或指定目录；--force 覆盖已有 key
 xtervo plugins keygen --out-dir ~/.config/xtervo --force
 
-# 给插件目录的 plugin.toml 生成 plugin.toml.sig
+# 对插件目录做 v2 整包签名（先放好所有要发布的文件，再 sign）
 xtervo plugins sign /path/to/plugin --key ~/.config/xtervo/plugin-signing.key
 
 # 然后再打 zip/tar（签名文件必须在包内与 plugin.toml 同级）
