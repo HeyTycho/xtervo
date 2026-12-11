@@ -1002,31 +1002,39 @@ impl ProfileStore {
     }
 
     pub fn save(&self) {
-        self.save_to(&Self::path());
+        if let Err(e) = self.save_checked() {
+            eprintln!("[profile] 保存失败: {e}");
+        }
+    }
+
+    /// 保存并返回错误；调用方（Profile 表单）用它避免“保存失败却关窗/启动”。
+    pub fn save_checked(&self) -> Result<(), String> {
+        self.save_to_checked(&Self::path())
     }
 
     pub fn save_to(&self, path: &Path) {
+        if let Err(e) = self.save_to_checked(path) {
+            eprintln!("[profile] 保存失败: {e}");
+        }
+    }
+
+    pub fn save_to_checked(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(dir);
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("创建 {} 失败: {e}", dir.display()))?;
             }
         }
-        let text = match toml::to_string_pretty(self) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("[profile] 序列化失败: {e}");
-                return;
-            }
-        };
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| format!("序列化失败: {e}"))?;
         let tmp = path.with_extension("toml.tmp");
-        if let Err(e) = std::fs::write(&tmp, text) {
-            eprintln!("[profile] 写入 {} 失败: {e}", tmp.display());
-            return;
-        }
+        std::fs::write(&tmp, text)
+            .map_err(|e| format!("写入 {} 失败: {e}", tmp.display()))?;
         if let Err(e) = std::fs::rename(&tmp, path) {
-            eprintln!("[profile] 替换 {} 失败: {e}", path.display());
             let _ = std::fs::remove_file(&tmp);
+            return Err(format!("替换 {} 失败: {e}", path.display()));
         }
+        Ok(())
     }
 
     /// 新增 Profile（同名或空名拒绝），返回新 ID。
@@ -1427,6 +1435,18 @@ auth = "agent"
         assert!(s.add(sample("work")).is_err(), "同名要拒绝");
         assert!(s.add(sample("   ")).is_err(), "空名要拒绝");
         assert_eq!(s.profiles.len(), 2);
+    }
+
+    #[test]
+    fn save_checked_reports_failure() {
+        let dir = tmpdir("savefail");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("profiles.toml");
+        let store = ProfileStore::default();
+        let err = store.save_to_checked(&path).unwrap_err();
+        assert!(!err.is_empty(), "错误信息不能为空");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

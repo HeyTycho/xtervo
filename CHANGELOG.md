@@ -6,6 +6,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- Profile 表单保存改为先落盘：`ProfileStore::save_checked` 返回错误时回滚内存、
+  保留表单并显示原因，不再出现“界面已保存、重启后消失”或新建重试重复 Profile。
+  新增写入失败单测。
+
+
+
+### Fixed
+
 - 自动重连计数不再在“首段输出”时清零（SSH 密码提示/错误输出也会触发），改为
   保持连接 5s 后清零；断线未恢复则继续累计退避与上限。
 

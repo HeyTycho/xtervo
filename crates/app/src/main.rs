@@ -8408,6 +8408,7 @@ fn save_profile_form(st: &mut AppState) {
         return;
     }
 
+    let before = st.profiles.borrow().clone();
     let result = if edit_id > 0 {
         st.profiles
             .borrow_mut()
@@ -8418,6 +8419,17 @@ fn save_profile_form(st: &mut AppState) {
     };
     match result {
         Ok(id) => {
+            // 先落盘再写 Vault/启动：磁盘失败时回滚内存并保留表单，避免
+            // “界面已保存、重启后消失”以及新建重试产生重复 Profile。
+            let save_result = st.profiles.borrow().save_checked();
+            if let Err(e) = save_result {
+                *st.profiles.borrow_mut() = before;
+                refresh_profiles(st);
+                let msg = format!("保存 Profile 失败: {e}");
+                st.ui.set_form_error(msg.as_str().into());
+                eprintln!("[profile] {msg}");
+                return;
+            }
             if save_key_passphrase && st.vault_pending_key_passphrase_remove == Some(id) {
                 st.vault_pending_key_passphrase_remove = None;
             }
