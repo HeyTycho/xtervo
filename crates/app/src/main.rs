@@ -7547,9 +7547,23 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                             .iter()
                             .position(|p| p.id == pid);
                         if let Some(index) = index {
-                            eprintln!("[session] 自动重连触发 profile={pid}");
-                            // 自动路径不走 manual 入口：那里会清空计数，退避/上限会失效。
-                            open_profile_tab(st, index);
+                            eprintln!("[session] 自动重连触发 profile={pid} pane={pane}");
+                            // 优先在原 pane 里重启：旧实现每次重试都新开 Tab，断网时会
+                            // 堆一列失败 Tab。pane 已被用户关闭才回退到新开。
+                            if st.panes.contains_key(&pane) {
+                                restart_exited_pane(
+                                    st,
+                                    SshExitNotice {
+                                        pane: Some(pane),
+                                        profile_id: Some(pid),
+                                        text: String::new(),
+                                        retry: RetryAction::RestartPane,
+                                    },
+                                );
+                            } else {
+                                // 自动路径不走 manual 入口：那里会清空计数，退避/上限会失效。
+                                open_profile_tab(st, index);
+                            }
                         }
                     });
                 }

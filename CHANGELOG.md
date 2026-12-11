@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 自动重连复用原 pane：timer 到点优先 `restart_exited_pane`，断网重试不再每次
+  新开一列失败 Tab；只有原 pane 已被关闭才回退新开。
+
+
+
+### Fixed
+
 - GPU 图片纹理缓存改为保留**所有 pane 的并集**：此前每个 pane 渲染时只保留
   自己的 source，会把其它 pane 正在用的图片淘汰，来回切 pane 反复重传。
   新增并集单测；关闭 pane 时同步清理。
