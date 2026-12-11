@@ -13,6 +13,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 OUT=${SETTINGS_HELP_OUT:-$ROOT/.logs/settings-help}
+# 测试实例隔离：禁止 single-instance 转发到用户正在用的 xtervo（否则会在 :1 弹窗）。
+export XTERVO_INSTANCE_DIR="$OUT/instance"
+export XTERVO_SINGLE_INSTANCE=0
+export XDG_RUNTIME_DIR="$OUT/runtime"
+mkdir -p "$XTERVO_INSTANCE_DIR" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
 SHOTS=$OUT/shots
 mkdir -p "$SHOTS" "$OUT/home" "$OUT/logs" "$OUT/nobin" /tmp/.X11-unix
 
@@ -201,7 +207,7 @@ im = Image.open(path).convert('RGB')
 px = im.load()
 iw, ih = im.size
 surface = (22, 22, 30)  # Palette.surface (#16161e) = SettingsCard 背景
-sidebar = 220 if W >= 900 else min(164, max(156, int(W * 0.32)))
+sidebar = max(180, min(300, int(W * 0.24)))
 content_w = W - sidebar - 40
 content_x = sidebar + 20
 cols = []
@@ -245,8 +251,8 @@ rust = open(sys.argv[2], encoding='utf-8').read()
 has_cjk = lambda s: bool(re.search(r'[\u4e00-\u9fff]', s))
 
 assert re.search(r'enum SettingsIconKind \{[^}]*\bhelp,', slint, re.S), 'SettingsIconKind.help 缺失'
-icon = slint.split('// Help：圆形问号', 1)[1].split('// Gear：', 1)[0]
-assert 'commands:' in icon and 'border-radius: 6.4px' in icon, '圆形问号不是手绘 Path/Rectangle'
+icon = slint.split('if root.kind == SettingsIconKind.help : Path {', 1)[1].split('if root.kind ==', 1)[0]
+assert 'commands:' in icon and 'stroke:' in icon, 'Help 图标不是 Path/Stroke'
 assert 'Text {' not in icon, 'Help 图标不能依赖文字/emoji'
 
 sec = slint.split('// ---------------- Help ----------------', 1)[1].split('// ---------------- 搜索结果浮层', 1)[0]
@@ -294,7 +300,7 @@ echo "  expected version=$CARGO_VERSION head=$HEAD_SHORT"
 echo "== en：Help 页面 / 路径 / 复制诊断 / 搜索 =="
 start_app en en
 open_settings
-click_nav 492
+click_nav 698
 wait_log "[ui] settings category=8"
 wait_log "[help] info version=$CARGO_VERSION"
 grep -Eq '\[help\] info .*commit=[0-9a-f]{7,12}' "$LOG" || {
@@ -373,7 +379,7 @@ stop_app
 echo "== zh：Help 页面 / 搜索帮助 =="
 start_app zh zh
 open_settings
-click_nav 492
+click_nav 698
 wait_log "[ui] settings category=8"
 wait_log "[help] info version=$CARGO_VERSION"
 shot 10_zh_help_top
@@ -416,7 +422,7 @@ stop_app
 echo "== 无 xdg-open：可见错误且不 panic =="
 start_app noxdg en "$OUT/nobin"
 open_settings
-click_nav 492
+click_nav 698
 wait_log "[ui] settings category=8"
 open_search
 "$XKEY" diagnostic >/dev/null 2>&1 || true

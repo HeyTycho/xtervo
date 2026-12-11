@@ -18,6 +18,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 OUT=${E2E_OUT:-$ROOT/.logs/render-damage}
+# 测试实例隔离：禁止 single-instance 转发到用户正在用的 xtervo（否则会在 :1 弹窗）。
+export XTERVO_INSTANCE_DIR="$OUT/instance"
+export XTERVO_SINGLE_INSTANCE=0
+export XDG_RUNTIME_DIR="$OUT/runtime"
+mkdir -p "$XTERVO_INSTANCE_DIR" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
 DISPLAY_NUM=${E2E_DISPLAY:-:137}
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 BIN=${E2E_BIN:-$TARGET_DIR/debug/xtervo}
