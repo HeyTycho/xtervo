@@ -312,6 +312,11 @@ impl PluginEntry {
 
 /// 发现插件目录；不启动任何进程。旧 v1/v2 清单会进入列表但 `supported=false`。
 pub fn discover_plugins(dir: &Path) -> Vec<PluginEntry> {
+    discover_plugins_with_required(dir, false)
+}
+
+/// 发现插件并按设置页的“要求签名”策略校验；reload 使用同一策略。
+pub fn discover_plugins_with_required(dir: &Path, require_signature: bool) -> Vec<PluginEntry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -330,7 +335,7 @@ pub fn discover_plugins(dir: &Path) -> Vec<PluginEntry> {
             continue;
         }
         if path.is_dir() && path.join("plugin.toml").is_file() {
-            plugins.push(parse_package_dir(&path));
+            plugins.push(parse_package_dir(&path, require_signature));
         } else if path.is_file() && path.extension().is_some_and(|ext| ext == "toml") {
             plugins.push(parse_flat_manifest(&path));
         }
@@ -407,7 +412,7 @@ fn parse_flat_manifest(path: &Path) -> PluginEntry {
     entry
 }
 
-fn parse_package_dir(dir: &Path) -> PluginEntry {
+fn parse_package_dir(dir: &Path, require_signature: bool) -> PluginEntry {
     let manifest_path = dir.join("plugin.toml");
     let dir_label = dir_name(dir);
     let mut entry = PluginEntry {
@@ -424,7 +429,8 @@ fn parse_package_dir(dir: &Path) -> PluginEntry {
         supported: false,
         reason: String::new(),
         install_meta: install::installed_meta(dir),
-        signature_status: signature::inspect_plugin_dir(dir),
+        // 只在最终解析成功后校验一次；成功路径不再重复读整棵树。
+        signature_status: signature::SignatureStatus::Unsigned,
     };
     let value = match read_manifest_value(&manifest_path) {
         Ok(value) => value,
@@ -505,7 +511,15 @@ fn parse_package_dir(dir: &Path) -> PluginEntry {
     entry.supported = true;
     entry.reason.clear();
     entry.install_meta = install::installed_meta(dir);
-    entry.signature_status = signature::inspect_plugin_dir(dir);
+    entry.signature_status = signature::inspect_plugin_dir_with_required(dir, require_signature);
+    if matches!(
+        entry.signature_status,
+        signature::SignatureStatus::Invalid { .. }
+            | signature::SignatureStatus::Unverifiable { .. }
+    ) {
+        entry.supported = false;
+        entry.reason = format!("签名校验失败：{}", entry.signature_status.label());
+    }
     entry
 }
 
@@ -623,6 +637,8 @@ pub struct PluginStore {
     index: HashMap<String, usize>,
     state: PersistedState,
     state_error: Option<String>,
+    /// 发现时使用的签名策略；reload 继续沿用，避免策略在运行中漂移。
+    require_signature: bool,
     supervisors: HashMap<String, SupervisorHandle>,
     /// 已启用 WASM 输出过滤器的实例；按插件 id 索引。
     wasm_filters: HashMap<String, Arc<WasmFilterRuntime>>,
@@ -681,7 +697,8 @@ impl PluginStore {
 
     /// 测试钩子：允许缩短超时；生产只使用默认值。
     pub fn load_with_options(dir: &Path, state_path: &Path, options: SupervisorOptions) -> Self {
-        let entries = discover_plugins(dir);
+        let require_signature = crate::config::Config::load().plugin_require_signature;
+        let entries = discover_plugins_with_required(dir, require_signature);
         let (state, state_error) = load_state(state_path);
         if let Some(error) = &state_error {
             eprintln!("[plugin-v3] 状态文件: {error}");
@@ -715,6 +732,7 @@ impl PluginStore {
             index,
             state,
             state_error,
+            require_signature,
             supervisors: HashMap::new(),
             wasm_filters: HashMap::new(),
             wasm_host: Arc::new(WasmOutputHost::default()),
@@ -1035,6 +1053,13 @@ impl PluginStore {
                     .map(|meta| meta.source.clone())
                     .unwrap_or_else(|| "manual (not installed by xtervo)".to_string());
                 let signature_label = match (&entry.signature_status, &entry.install_meta) {
+                    (signature::SignatureStatus::Unsigned, Some(meta))
+                        if meta.signature == "verified"
+                            || meta.signature == "verified-payload"
+                            || meta.signature == "verified-manifest-only" =>
+                    {
+                        "unsigned now · install metadata claimed verified (reinstall)".to_string()
+                    }
                     (signature::SignatureStatus::Unsigned, Some(meta)) => meta.signature_label(),
                     (signature::SignatureStatus::Unsigned, None) => {
                         "unsigned · installed manually".to_string()
@@ -1287,6 +1312,9 @@ impl PluginStore {
             let Some(manifest) = self.entries[position].manifest.clone() else {
                 continue;
             };
+            if !self.entries[position].supported {
+                continue;
+            }
             if !self.state.is_enabled(&manifest.id) {
                 continue;
             }
@@ -1312,10 +1340,16 @@ impl PluginStore {
     }
 
     fn start_plugin_at(&mut self, position: usize) -> Result<(), String> {
-        let manifest = self
+        let entry = self
             .entries
             .get(position)
-            .and_then(|entry| entry.manifest.as_ref())
+            .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
+        if !entry.supported {
+            return Err(format!("{} 不受支持: {}", entry.name, entry.reason));
+        }
+        let manifest = entry
+            .manifest
+            .as_ref()
             .ok_or_else(|| "插件索引越界或不是 v3 插件".to_string())?;
         if manifest.is_wasm() {
             self.start_wasm_at(position)
@@ -1487,7 +1521,7 @@ impl PluginStore {
             .ok_or_else(|| format!("插件不存在: {key}"))?;
         let dir = self.entries[position].dir.clone();
         let old_id = self.entries[position].v3_key().map(str::to_string);
-        let replacement = parse_package_dir(&dir);
+        let replacement = parse_package_dir(&dir, self.require_signature);
         let new_id = replacement.v3_key().map(str::to_string);
         self.entries[position] = replacement.clone();
         self.rebuild_index();
@@ -1711,7 +1745,7 @@ impl PluginStore {
                 // 未启用插件没有运行中的 supervisor：只重解析条目，不触发
                 // “权限需要重新确认”的 reload 通知（首次 Enable 时仍会确认）。
                 let dir = self.entries[position].dir.clone();
-                self.entries[position] = parse_package_dir(&dir);
+                self.entries[position] = parse_package_dir(&dir, self.require_signature);
                 self.rebuild_index();
                 self.bump_runtime();
             }
@@ -1732,7 +1766,7 @@ impl PluginStore {
                 }
             }
         }
-        self.entries.push(parse_package_dir(&target));
+        self.entries.push(parse_package_dir(&target, self.require_signature));
         self.entries.sort_by(|a, b| {
             a.name
                 .to_lowercase()

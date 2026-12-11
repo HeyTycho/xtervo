@@ -774,6 +774,83 @@ fn payload_signature_rejects_files_added_after_signing() {
 }
 
 #[test]
+fn required_signature_marks_unsigned_plugin_unsupported() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.unsigned", "1.0.0", None);
+    let plugins = temp.path().join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::rename(&source, plugins.join("dev.test.unsigned")).unwrap();
+    let entries = super::discover_plugins_with_required(&plugins, true);
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].supported, "要求签名时未签名插件不能启动");
+    assert!(entries[0].reason.contains("签名"), "{}", entries[0].reason);
+}
+
+#[test]
+fn manifest_only_v1_is_unsupported_under_required_policy() {
+    let key = test_key();
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.v1req", "1.0.0", None);
+    let manifest = fs::read(source.join("plugin.toml")).unwrap();
+    fs::write(
+        source.join(signature::SIG_FILE_NAME),
+        signature::sign_manifest(&manifest, &key),
+    )
+    .unwrap();
+    let plugins = temp.path().join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(
+        plugins
+            .parent()
+            .unwrap()
+            .join(signature::DEFAULT_PUBKEY_FILE),
+        signature::public_key_file_text(&key.verifying_key()),
+    )
+    .unwrap();
+    fs::rename(&source, plugins.join("dev.test.v1req")).unwrap();
+    let entries = super::discover_plugins_with_required(&plugins, true);
+    assert_eq!(entries.len(), 1);
+    assert!(
+        !entries[0].supported,
+        "required 策略只接受 v2 整包签名: {:?}",
+        entries[0].signature_status
+    );
+}
+
+#[test]
+fn payload_signature_covers_reserved_names_in_subdirectories() {
+    let key = test_key();
+    let temp = tempfile::tempdir().unwrap();
+    let source = write_plugin_dir(&temp.path().join("src"), "dev.test.subsig", "1.0.0", None);
+    fs::create_dir_all(source.join("sub")).unwrap();
+    fs::write(source.join("sub").join(signature::SIG_FILE_NAME), b"payload").unwrap();
+    sign_plugin_dir(&source, &key);
+    fs::write(source.join("sub").join(signature::SIG_FILE_NAME), b"tampered").unwrap();
+    let plugins = temp.path().join("plugins");
+    let err = inspect_package(
+        &plugins,
+        &source,
+        &signature_options(false, Some(&key.verifying_key())),
+    )
+    .unwrap_err();
+    assert!(err.contains("内容与签名摘要不一致"), "{err}");
+}
+
+#[test]
+fn tree_digest_does_not_collapse_backslash_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let flat = temp.path().join("flat");
+    let nested = temp.path().join("nested");
+    fs::create_dir_all(&flat).unwrap();
+    fs::create_dir_all(nested.join("a")).unwrap();
+    fs::write(flat.join("a\\b"), b"x").unwrap();
+    fs::write(nested.join("a").join("b"), b"x").unwrap();
+    let d1 = signature::package_tree_digest(&flat).unwrap();
+    let d2 = signature::package_tree_digest(&nested).unwrap();
+    assert_ne!(d1, d2, "反斜杠文件名不能被编码成路径分隔符");
+}
+
+#[test]
 fn manifest_only_v1_signature_still_installs_with_scope_label() {
     let key = test_key();
     let temp = tempfile::tempdir().unwrap();

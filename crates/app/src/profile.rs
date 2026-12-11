@@ -1026,6 +1026,14 @@ impl ProfileStore {
         }
     }
 
+    /// 导出前检查加载状态；损坏/未来版本库不能把空列表导出覆盖真实文件。
+    pub fn export_bundle_checked(&self) -> Result<String, String> {
+        if let Some(error) = &self.load_error {
+            return Err(format!("Profile 库加载失败，拒绝导出: {error}"));
+        }
+        export_bundle(self)
+    }
+
     /// 保存并返回错误；调用方（Profile 表单）用它避免“保存失败却关窗/启动”。
     pub fn save_checked(&self) -> Result<(), String> {
         self.save_to_checked(&Self::path())
@@ -1472,6 +1480,17 @@ auth = "agent"
         let err = store.save_to_checked(&path).unwrap_err();
         assert!(err.contains("拒绝覆盖"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "原文件不能被覆盖");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_store_cannot_be_exported() {
+        let dir = tmpdir("profile-corrupt-export");
+        let path = dir.join("profiles.toml");
+        std::fs::write(&path, b"not toml").unwrap();
+        let store = ProfileStore::load_from(&path);
+        let err = store.export_bundle_checked().unwrap_err();
+        assert!(err.contains("拒绝导出"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

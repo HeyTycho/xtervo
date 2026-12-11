@@ -572,20 +572,30 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
         file.write_all(&json)?;
         file.sync_all()?;
     }
-    // 保留上一代。只在主快照**可解析**时轮换，避免“从 .bak 恢复后第一次保存
-    // 把坏主文件复制到好备份”；备份先写同目录临时文件再原子替换，失败不动旧备份。
-    if path.is_file() && parse_snapshot(path).is_some() {
+    // 保留上一代。先把主文件复制到唯一的同目录临时文件，再对**复制出来的字节**
+    // 做解析校验；只有解析和 fsync 都成功才原子替换 .bak。这样既避免检查/复制
+    // 之间的竞态，也不会在备份 fsync 失败时用可能未落盘的文件替换好备份。
+    if path.is_file() {
+        static BACKUP_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let backup = backup_path(path);
+        let seq = BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let backup_tmp = backup.with_file_name(format!(
-            "{}.tmp",
-            backup.file_name().unwrap_or_default().to_string_lossy()
+            ".{}.{}.{seq}.tmp",
+            backup.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
         ));
         let copied = std::fs::copy(path, &backup_tmp).is_ok();
-        if copied {
-            if let Ok(file) = std::fs::File::open(&backup_tmp) {
-                let _ = file.sync_all();
-            }
-            if std::fs::rename(&backup_tmp, &backup).is_err() {
+        let valid = copied && parse_snapshot(&backup_tmp).is_some();
+        if valid {
+            let synced = std::fs::File::open(&backup_tmp)
+                .and_then(|file| file.sync_all())
+                .is_ok();
+            if synced {
+                if std::fs::rename(&backup_tmp, &backup).is_err() {
+                    let _ = std::fs::remove_file(&backup_tmp);
+                }
+            } else {
                 let _ = std::fs::remove_file(&backup_tmp);
             }
         } else {

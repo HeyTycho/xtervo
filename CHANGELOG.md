@@ -4,6 +4,21 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- v2 树摘要只排除**根目录**的 `plugin.toml.sig`/`.xtervo-install.toml`，子目录同名
+  文件仍参与签名；路径改用 Unix 原始字节，反斜杠不再被编码成 `/`。
+- 插件发现传入 `plugin_require_signature`；`Invalid`/`Unverifiable` 一律
+  `supported=false`，自动启动/Enable 拒绝；强制签名只接受 v2（v1 显示 manifest only）。
+- 用户手动 Restart/关闭分屏/关闭其他标签会取消对应 pane 的待触发自动重连 timer。
+- Profile 导出（CLI/设置页）检查 `load_error`；设置页导入先克隆 store，保存失败
+  回滚并显示错误；`--import-tabby` 落盘失败退出非零。
+- session 备份先复制到唯一临时文件，再对复制字节解析 + fsync，全部成功才原子替换
+  `.bak`，消除检查/复制竞态与 fsync 失败污染。
+- 安装/校验/回滚的 WASM 入口统一走 `resolve_wasm_entry`，与发现规则一致。
+
+
+
 ### Security
 
 - 插件签名升级为 **v2 整包树摘要**：签名覆盖安装目录内除 `plugin.toml.sig`

@@ -29,6 +29,7 @@
 //! （`plugin_require_signature`）决定。默认不强制；但没有公钥时，带
 //! `plugin.toml.sig` 的包会被拒绝（无法验证的签名不能被当成“通过”）。
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -246,6 +247,11 @@ impl SignatureConfig {
         };
         match parse_signature_any(sig_bytes)? {
             ParsedSignature::Manifest(signature) => {
+                if self.required {
+                    return Err(format!(
+                        "当前配置要求整包签名，但 {SIG_FILE_NAME} 是 v1（只覆盖 plugin.toml）；请用 `xtervo plugins sign` 重新生成 v2 签名"
+                    ));
+                }
                 key.verify_strict(manifest, &signature).map_err(|_| {
                     "Ed25519 签名校验失败（plugin.toml 被修改或签名不匹配）".to_string()
                 })?;
@@ -291,6 +297,11 @@ impl SignatureConfig {
 
 /// 读取已安装插件目录的签名状态（不做安装，不执行任何代码）。
 pub fn inspect_plugin_dir(dir: &Path) -> SignatureStatus {
+    inspect_plugin_dir_with_required(dir, false)
+}
+
+/// 同上，但允许发现路径传入“设置页要求签名”的策略。
+pub fn inspect_plugin_dir_with_required(dir: &Path, require_signature: bool) -> SignatureStatus {
     let manifest_path = dir.join("plugin.toml");
     let manifest = match read_limited_file(
         &manifest_path,
@@ -309,7 +320,7 @@ pub fn inspect_plugin_dir(dir: &Path) -> SignatureStatus {
         None
     };
     let plugins_dir = dir.parent().unwrap_or_else(|| Path::new("."));
-    let config = match SignatureConfig::resolve(plugins_dir, false, None) {
+    let config = match SignatureConfig::resolve(plugins_dir, require_signature, None) {
         Ok(config) => config,
         Err(error) => return SignatureStatus::Invalid { reason: error },
     };
@@ -560,7 +571,8 @@ pub fn parse_signature_any(bytes: &[u8]) -> Result<ParsedSignature, String> {
 }
 
 /// 安装包树摘要：按路径排序，对每个文件的“路径长度 + 路径 + 内容长度 + 内容”
-/// 做 SHA-256；排除签名文件与安装器元数据。符号链接直接拒绝。
+/// 做 SHA-256；只在**根目录**排除签名文件与安装器元数据，子目录里的同名文件
+/// 仍是载荷；路径使用 Unix 原始字节（不替换反斜杠），避免两个路径编码相同。
 pub fn package_tree_digest(root: &Path) -> Result<[u8; 32], String> {
     fn walk(root: &Path, rel: &Path, hasher: &mut Sha256) -> Result<(), String> {
         let mut entries = std::fs::read_dir(root)
@@ -571,7 +583,10 @@ pub fn package_tree_digest(root: &Path) -> Result<[u8; 32], String> {
         for entry in entries {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if name_str == SIG_FILE_NAME || name_str == INSTALL_META_FILE {
+            // 只保留顶层两个保留名；子目录里的同名文件是普通载荷。
+            if rel.as_os_str().is_empty()
+                && (name_str == SIG_FILE_NAME || name_str == INSTALL_META_FILE)
+            {
                 continue;
             }
             let path = entry.path();
@@ -586,7 +601,11 @@ pub fn package_tree_digest(root: &Path) -> Result<[u8; 32], String> {
             } else if meta.is_file() {
                 let bytes = std::fs::read(&path)
                     .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
-                let rel_bytes = child_rel.to_string_lossy().replace('\\', "/").into_bytes();
+                let mut rel_bytes = rel.as_os_str().as_bytes().to_vec();
+                if !rel_bytes.is_empty() {
+                    rel_bytes.push(b'/');
+                }
+                rel_bytes.extend_from_slice(name.as_bytes());
                 hasher.update((rel_bytes.len() as u64).to_le_bytes());
                 hasher.update(&rel_bytes);
                 hasher.update((bytes.len() as u64).to_le_bytes());

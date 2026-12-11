@@ -7681,6 +7681,10 @@ fn reconnect_ssh_exit(st: &mut AppState) {
     let Some(notice) = st.ssh_exit.take() else {
         return;
     };
+    // 用户已接管：取消该 pane 的待触发自动重连，避免几秒后覆盖手动重启的 runtime。
+    if let Some(pane) = notice.pane {
+        forget_pane_reconnect(st, pane);
+    }
     st.ui.set_ssh_exit_open(false);
     match notice.retry {
         RetryAction::None => {}
@@ -10203,6 +10207,7 @@ fn close_other_tabs(st: &mut AppState, keep: usize) {
     }
     let background = st.cfg.borrow().close_action == "background";
     for id in dropped {
+        forget_pane_reconnect(st, id);
         if background {
             detach_runtime(st, id);
         } else {
@@ -10335,6 +10340,7 @@ fn close_pane_inner(st: &mut AppState, id: PaneId) {
     };
     let tab_title = st.ws.tabs[tab_index].title.clone();
     let emptied = st.ws.tabs[tab_index].remove(id);
+    forget_pane_reconnect(st, id);
     if st.cfg.borrow().close_action == "background" {
         detach_runtime(st, id);
     } else {
@@ -20040,7 +20046,14 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     ui.on_profile_export(move || {
         runtime::with_window(window_id, |st| {
             let path = profile_bundle_path();
-            let status = match profile::export_bundle(&st.profiles.borrow()) {
+            let load_error = st.profiles.borrow().load_error.clone();
+            if let Some(e) = load_error {
+                let msg = format!("导出失败：Profile 库加载失败（{e}）");
+                eprintln!("[profile] {msg}");
+                st.ui.set_profile_io_status(msg.as_str().into());
+                return;
+            }
+            let status = match st.profiles.borrow().export_bundle_checked() {
                 Ok(text) => match std::fs::write(&path, text) {
                     Ok(()) => {
                         let vault_refs = st
@@ -20094,10 +20107,19 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             let path = profile_bundle_path();
             let status = match std::fs::read_to_string(&path) {
                 Ok(text) => {
+                    let before = st.profiles.borrow().clone();
                     let imported = profile::import_bundle(&text, &mut st.profiles.borrow_mut());
                     match imported {
                     Ok(report) => {
-                        st.profiles.borrow().save();
+                        let saved = st.profiles.borrow().save_checked();
+                        if let Err(e) = saved {
+                            *st.profiles.borrow_mut() = before;
+                            refresh_profiles(st);
+                            let msg = format!("导入未写入（{e}）");
+                            eprintln!("[profile] {msg}");
+                            st.ui.set_profile_io_status(msg.as_str().into());
+                            return;
+                        }
                         refresh_profiles(st);
                         let lang = app_lang(st);
                         let mut msg = if lang == "zh" {
@@ -22042,7 +22064,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 自有 Profile 交换格式（SESS-001）：无 UI 导入/导出，便于脚本与复现。
     if let Some(path) = arg_value("--export-profiles") {
         let store = profile::ProfileStore::load();
-        let text = match profile::export_bundle(&store) {
+        if let Some(e) = &store.load_error {
+            eprintln!("[profile] 拒绝导出：Profile 库加载失败（{e}）");
+            std::process::exit(1);
+        }
+        let text = match store.export_bundle_checked() {
             Ok(text) => text,
             Err(e) => {
                 eprintln!("[profile] 导出失败: {e}");
@@ -22123,6 +22149,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(path) = arg_value("--export-tabby") {
         let store = profile::ProfileStore::load();
+        if let Some(e) = &store.load_error {
+            eprintln!("[tabby] 拒绝导出：Profile 库加载失败（{e}）");
+            std::process::exit(1);
+        }
         let yaml = tabby_import::export_yaml(&store);
         std::fs::write(&path, yaml)?;
         println!(
@@ -22139,7 +22169,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let themes_dir = ThemeRegistry::default_dir();
         match tabby_import::import_yaml(&text, &mut store, &mut cfg, &themes_dir) {
             Ok(report) => {
-                store.save();
+                if let Err(e) = store.save_checked() {
+                    eprintln!("[tabby] 导入后保存失败: {e}");
+                    std::process::exit(1);
+                }
                 if let Some(fs) = report.font_size {
                     cfg.font_size = fs.clamp(8.0, 40.0);
                 }
