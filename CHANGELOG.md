@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 拉帧控制消息投递失败时重新置位 `pull_needs_full`：跳帧后下一次 pull 强制
+  全量，不再把 skipped 空帧当作下一帧的增量基底；core 背压测试检查该不变量。
+
+
+
+### Fixed
+
 - Profile 库损坏/未来版本/读失败时进入**只读保护**：保留错误状态，`save_checked`
   拒绝覆盖原文件（新增损坏/未来版本单测），避免空库覆盖真实配置。
 - session 备份轮换只复制**可解析**的主快照，并先写同目录临时文件再原子替换；

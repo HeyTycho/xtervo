@@ -148,6 +148,10 @@ fn pull_after_actor_shutdown_is_bounded_and_skipped() {
             .load(std::sync::atomic::Ordering::Relaxed)
             >= 1
     );
+    assert!(
+        handle.pull_needs_full_pending(),
+        "跳帧后下一次 pull 必须要求全量，不能把空帧当增量基底"
+    );
 }
 
 #[test]

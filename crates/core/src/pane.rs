@@ -1269,6 +1269,9 @@ impl PaneHandle {
             force_full,
         }) {
             // actor 已退出/ctrl 队列堵住：返回跳过帧，UI 不阻塞。
+            // 这次 full 请求没有送达，必须把“下一次全量”重新置位；否则 app
+            // 会把 skipped 空帧当作下一帧的增量基底，恢复后只重绘 damage 行。
+            self.pull_needs_full.store(true, Ordering::SeqCst);
             self.stats.pull_timeouts.fetch_add(1, Ordering::Relaxed);
             return self.skipped_frame();
         }
@@ -1315,6 +1318,12 @@ impl PaneHandle {
         // 粘贴误判 bracketed paste 等模式。
         empty.mode = self.mode_bits.load(Ordering::Relaxed);
         empty
+    }
+
+    /// 测试/诊断：下一次 pull 是否已要求全量（送帧失败或超时后应为 true）。
+    #[doc(hidden)]
+    pub fn pull_needs_full_pending(&self) -> bool {
+        self.pull_needs_full.load(Ordering::SeqCst)
     }
 
     pub fn new_frame(&self) -> Box<Frame> {
