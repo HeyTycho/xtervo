@@ -4,10 +4,22 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- 自动重连状态改为 **per-pane**（attempts/timer/稳定 timer 都以 pane 为键）：
+  同一 Profile 的两个 pane 不再互相取消重试；关闭/转后台/重开 pane 会清理
+  自己的 timer，避免到点又开新 Tab。
+- Labs“持续自动重连”语义收口：把**总上限**提高到 20（含正常次数），
+  `reconnect_max_attempts = 0` 仍表示关闭；CHANGELOG/UI 文案与实现一致。
+- CLI `--import-profiles` 使用 `save_checked`，落盘失败返回非零并打印原因，
+  不再假成功。
+
+
+
 ### Added
 
-- 设置新增 **实验室（Labs）** 分类：首个实验开关为“持续自动重连”（超过正常
-  次数后最多再试 20 次，复用最后一档退避），配置持久化，可热更新；后续
+- 设置新增 **实验室（Labs）** 分类：首个实验开关为“持续自动重连”（把总上限提高到 20 次，包含正常次数；
+  正常次数为 0 时仍关闭，复用最后一档退避），配置持久化，可热更新；后续
   shaping/滚动恢复/跨窗口标签等实验项都放这里。
 
 

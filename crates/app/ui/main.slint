@@ -7871,7 +7871,7 @@ export component MainWindow inherits Window {
 
                             SettingRow {
                                 label: Lang.t("Persistent auto-reconnect", "持续自动重连");
-                                description: Lang.t("Keep retrying after the normal limit, up to 20 attempts and reusing the last backoff step. Useful for flaky links; disable if the host keeps rejecting auth.", "超过正常次数后继续重试，最多 20 次并复用最后一档退避。适合不稳定链路；主机持续拒绝认证时请关闭。");
+                                description: Lang.t("Raise the total retry cap to 20 (including normal attempts) and reuse the last backoff step. A reconnect limit of 0 still disables retries. Useful for flaky links; disable if the host keeps rejecting auth.", "把重试总上限提高到 20 次（包含正常次数），并复用最后一档退避；重连次数设为 0 时仍保持关闭。适合不稳定链路；主机持续拒绝认证时请关闭。");
                                 SettingsSwitch {
                                     on: root.labs-persistent-reconnect;
                                     toggled => {

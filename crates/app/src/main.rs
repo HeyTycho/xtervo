@@ -67,7 +67,7 @@ mod xconn;
 slint::include_modules!();
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -5797,6 +5797,7 @@ fn new_window() {
 
 /// 关视图但保留会话：运行时挪到后台池，PaneHandle 不被 Drop，子进程继续跑。
 fn detach_runtime(st: &mut AppState, id: PaneId) {
+    forget_pane_reconnect(st, id);
     let Some(rt) = st.panes.remove(&id) else {
         return;
     };
@@ -6424,11 +6425,6 @@ fn build_profile_launch_with(
 ///
 /// 自动重连自己调用 `open_profile_tab`（不清计数），否则计数被自己清零会无限重试。
 fn open_profile_tab_manual(st: &mut AppState, index: usize) {
-    if let Some(id) = st.profiles.borrow().profiles.get(index).map(|p| p.id) {
-        st.reconnect_attempts.remove(&id);
-        st.reconnect_timers.remove(&id);
-        st.stable_connection_timers.remove(&id);
-    }
     // 从设置页/Profile 菜单打开配置时收起设置视图（Tab 保留），
     // 否则新终端会被设置页盖住，看起来像“没打开”。
     if st.ui.get_settings_open() {
@@ -7501,6 +7497,13 @@ fn auto_reconnect_eligible(profile: &profile::Profile) -> bool {
     profile.kind != "local" && profile.auto_reconnect
 }
 
+/// 关闭/转后台/重开 pane 时清掉它自己的重连状态，避免 timer 到点又开新 Tab。
+fn forget_pane_reconnect(st: &mut AppState, pane: PaneId) {
+    st.reconnect_attempts.remove(&pane);
+    st.reconnect_timers.remove(&pane);
+    st.stable_connection_timers.remove(&pane);
+}
+
 /// 真正安排一次自动重连（`note_ssh_exit` 与串口 EOF 共用）。
 ///
 /// 计数按 Profile 在 app 会话内累计；到上限后把 pane 标成 Failed 并清计数。
@@ -7510,7 +7513,7 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
     }
     let policy = st.cfg.borrow().reconnect_policy();
     let attempt = {
-        let slot = st.reconnect_attempts.entry(profile.id).or_insert(0);
+        let slot = st.reconnect_attempts.entry(pane).or_insert(0);
         *slot = slot.saturating_add(1);
         *slot
     };
@@ -7587,7 +7590,7 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                     });
                 }
             });
-            st.reconnect_timers.insert(pid, timer);
+            st.reconnect_timers.insert(pane, timer);
         }
         None => {
             eprintln!(
@@ -7602,9 +7605,9 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
                     policy.max_attempts
                 );
             }
-            st.reconnect_attempts.remove(&profile.id);
-            st.reconnect_timers.remove(&profile.id);
-            st.stable_connection_timers.remove(&profile.id);
+            st.reconnect_attempts.remove(&pane);
+            st.reconnect_timers.remove(&pane);
+            st.stable_connection_timers.remove(&pane);
         }
     }
 }
@@ -10056,6 +10059,7 @@ fn close_tab_inner(st: &mut AppState, index: usize) {
     }
     let background = st.cfg.borrow().close_action == "background";
     for id in st.ws.tabs[index].panes() {
+        forget_pane_reconnect(st, id);
         if background {
             detach_runtime(st, id);
         } else {
@@ -17399,7 +17403,7 @@ fn poll_silent_exits(st: &mut AppState) {
 /// 解析的输出（`bytes_parsed > 0`）才算连接成功。本地 shell 不经过这里。
 fn poll_connections(st: &mut AppState) {
     let mut changed = false;
-    let mut connected_profiles: Vec<u64> = Vec::new();
+    let mut connected: Vec<(PaneId, u64)> = Vec::new();
     let ids: Vec<PaneId> = st.panes.keys().copied().collect();
     for id in ids {
         let Some(rt) = st.panes.get_mut(&id) else {
@@ -17411,7 +17415,7 @@ fn poll_connections(st: &mut AppState) {
             rt.connection.note_connected();
             changed = true;
             if let Some(profile_id) = rt.profile_id {
-                connected_profiles.push(profile_id);
+                connected.push((id, profile_id));
             }
             eprintln!("[connection] pane={id} state=connected source=first-output");
         }
@@ -17426,9 +17430,10 @@ fn poll_connections(st: &mut AppState) {
     }
     // SSH-015：只在收到首段输出（连接真正成功）后写历史，避免记下失败连接。
     let mut recorded = false;
-    for profile_id in connected_profiles {
+    let mut history_done: HashSet<u64> = HashSet::new();
+    for (pane, profile_id) in connected {
         // 不要用首段输出直接清零：SSH 密码提示/错误输出也会增加 bytes_parsed。
-        // 连接保持 5s 后再清零，失败重连才能继续累计退避与上限。
+        // 每个 pane 独立计时；同一 Profile 的另一条连接不能替它清零。
         let window_id = st.window_id;
         let mut stable = slint::Timer::default();
         stable.start(
@@ -17436,22 +17441,27 @@ fn poll_connections(st: &mut AppState) {
             Duration::from_secs(5),
             move || {
                 let _ = runtime::with_window(window_id, |st| {
-                    let still_connected = st.panes.values().any(|rt| {
-                        rt.profile_id == Some(profile_id)
-                            && rt.connection.state == connection::ConnectionState::Connected
-                    });
-                    st.stable_connection_timers.remove(&profile_id);
+                    let still_connected = st
+                        .panes
+                        .get(&pane)
+                        .is_some_and(|rt| {
+                            rt.connection.state == connection::ConnectionState::Connected
+                        });
+                    st.stable_connection_timers.remove(&pane);
                     if still_connected {
-                        st.reconnect_attempts.remove(&profile_id);
-                        st.reconnect_timers.remove(&profile_id);
+                        st.reconnect_attempts.remove(&pane);
+                        st.reconnect_timers.remove(&pane);
                         eprintln!(
-                            "[connection] profile={profile_id} stable 5s; reconnect attempts reset"
+                            "[connection] pane={pane} stable 5s; reconnect attempts reset"
                         );
                     }
                 });
             },
         );
-        st.stable_connection_timers.insert(profile_id, stable);
+        st.stable_connection_timers.insert(pane, stable);
+        if !history_done.insert(profile_id) {
+            continue;
+        }
         let profile = st
             .profiles
             .borrow()
@@ -22059,7 +22069,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         };
-        store.save();
+        if let Err(e) = store.save_checked() {
+            eprintln!("[profile] 导入后保存失败: {e}");
+            std::process::exit(1);
+        }
         println!(
             "[profile] 从 {} 导入 {} 个 Profile（重命名 {}，跳过 {}，Vault 引用 {} 条需重新输入密码）",
             path.display(),

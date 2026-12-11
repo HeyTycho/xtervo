@@ -675,7 +675,10 @@ impl Config {
 
     /// SESS-007：生效的自动重连策略（次数/退避都在 config 里；读入时夹取）。
     pub fn reconnect_policy(&self) -> crate::connection::ReconnectPolicy {
-        let max_attempts = if self.labs_persistent_reconnect {
+        // Labs 只“提高上限”，不把原本关闭（0）变成开启。
+        let max_attempts = if self.labs_persistent_reconnect
+            && self.reconnect_max_attempts > 0
+        {
             crate::connection::MAX_ATTEMPTS_CAP
         } else {
             self.reconnect_max_attempts
@@ -1216,7 +1219,16 @@ mod tests {
         persistent.labs_persistent_reconnect = true;
         assert_eq!(
             persistent.reconnect_policy().max_attempts,
-            crate::connection::MAX_ATTEMPTS_CAP
+            crate::connection::MAX_ATTEMPTS_CAP,
+            "Labs 把总上限提高到 20"
+        );
+        let mut disabled = Config::default();
+        disabled.labs_persistent_reconnect = true;
+        disabled.reconnect_max_attempts = 0;
+        assert_eq!(
+            disabled.reconnect_policy().max_attempts,
+            0,
+            "0 仍表示关闭，Labs 不能把关闭变成开启"
         );
 
         let dir = tmpdir("reconnect-policy");
