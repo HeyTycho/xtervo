@@ -77,16 +77,16 @@ click() { "$XCLICK" $((AX+$1)) $((AY+$2)) >/dev/null 2>&1; }
 
 click $((W-118)) 16          # 齿轮
 sleep 1.1
-click 64 176                 # 终端
+click 64 206                 # 终端
 sleep 0.8
 shot 01_terminal
-click 640 199                # 字体下拉
+click 755 245                # 字体下拉
 sleep 0.7
 shot 02_dropdown
 kill -0 "$APP_PID" || { echo "打开字体下拉后进程退出" >&2; exit 2; }
 
 # 选第二行（Default 之下第一个真实字体）
-click 570 260
+click 755 312
 sleep 1.2
 kill -0 "$APP_PID" || { echo "选择字体后进程退出" >&2; exit 2; }
 FAM=$(grep -E '^font_family = "' "$OUT/home/.config/xtervo/config.toml" | sed -E 's/^font_family = "(.*)"/\1/' || true)
