@@ -197,13 +197,13 @@ shot() {
 echo "== 打开 设置 → 配置 =="
 click $((W - 118)) 16          # 齿轮
 sleep 0.6
-click 64 322                   # 左侧导航「配置」
+click 64 422                   # 左侧导航「配置」
 sleep 0.6
 shot 01-profiles-page
 
 echo "== 点「新建配置」：应打开配置表单 =="
 before=$(grep -c '打开新建表单' "$OUT/app.log" || true)
-click 448 278                  # 「新建配置」按钮中心（1080x780，两条配置时）
+click 356 326                  # 「新建配置」按钮中心（1080x780，两条配置时）
 sleep 0.3
 after=$(grep -c '打开新建表单' "$OUT/app.log" || true)
 [ "$after" -gt "$before" ] || fail "点「新建配置」没有打开表单（按钮被叠压/不可点）"

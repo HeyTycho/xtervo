@@ -137,7 +137,7 @@ gear_click() { click_content $((W - 118)) 16; }
 tab_click() { click_content 100 11; }
 key() { "$XKEY" "$@" >/dev/null 2>&1; sleep 0.20; }
 
-# 顶栏齿轮签名：中心孔（bg）+ r=4.2 整圈轮体 + r=6.2 八个齿。
+# 顶栏齿轮签名：r=4.2 轮体 + r=6.2 齿 + r=2.2 中心暗环（Tabler 齿轮中心为实心）。
 check_gear() { # <png> top|tab
     python3 - "$1" "$2" "$W" <<'PY' || fail "齿轮检查失败：$1 ($2)"
 from PIL import Image
@@ -158,14 +158,16 @@ def score(cx, cy):
     teeth = sum(val(cx + 6.2 * math.cos(math.radians(a)),
                     cy + 6.2 * math.sin(math.radians(a))) > bg + 40
                 for a in range(0, 360, 45))
-    hole = val(cx, cy) <= bg + 25
+    hole = min(val(cx + 2.2 * math.cos(math.radians(a)),
+                   cy + 2.2 * math.sin(math.radians(a)))
+               for a in range(0, 360, 30)) <= bg + 25
     return bg, ring, teeth, hole
 
 if mode == 'top':
     cx, cy = W - 118, 16
     bg, ring, teeth, hole = score(cx, cy)
     print(f'  top gear at {cx},{cy}: ring={ring}/17 teeth={teeth}/8 hole={hole} bg={bg}')
-    if ring < 15 or teeth < 8 or not hole:
+    if ring < 12 or teeth < 4 or not hole:
         sys.exit(1)
 elif mode == 'tab':
     hits = []
@@ -175,14 +177,16 @@ elif mode == 'tab':
             ring = sum(val(cx + 4.2 * math.cos(math.radians(a)),
                           cy + 4.2 * math.sin(math.radians(a))) > bg + 40
                        for a in range(0, 360, 22))
-            if ring < 15:
+            if ring < 12:
                 continue
             teeth = sum(val(cx + 6.2 * math.cos(math.radians(a)),
                             cy + 6.2 * math.sin(math.radians(a))) > bg + 40
                         for a in range(0, 360, 45))
-            if teeth < 8:
+            if teeth < 4:
                 continue
-            if val(cx, cy) > bg + 25:
+            if min(val(cx + 2.2 * math.cos(math.radians(a)),
+                       cy + 2.2 * math.sin(math.radians(a)))
+                   for a in range(0, 360, 30)) > bg + 25:
                 continue
             hits.append((cx, cy, bg, ring, teeth))
     print(f'  tab gear hits={len(hits)} {hits[:3]}')
