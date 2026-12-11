@@ -1033,6 +1033,8 @@ struct AppState {
     /// 待触发的重连定时器必须持有，Slint 的 Timer drop 后不再触发。
     /// 每个 Profile 独立持有待触发的重连 timer；第二个断线不能取消第一个。
     reconnect_timers: HashMap<u64, slint::Timer>,
+    /// 连接成功后延迟 5s 的稳定确认 timer；避免 SSH 密码提示等首段输出清零重连计数。
+    stable_connection_timers: HashMap<u64, slint::Timer>,
     /// Palette 当前展示项对应的命令 ID（与 palette_model 同序）
     palette_ids: Vec<String>,
     palette_model: Rc<VecModel<slint::SharedString>>,
@@ -6406,6 +6408,7 @@ fn open_profile_tab_manual(st: &mut AppState, index: usize) {
     if let Some(id) = st.profiles.borrow().profiles.get(index).map(|p| p.id) {
         st.reconnect_attempts.remove(&id);
         st.reconnect_timers.remove(&id);
+        st.stable_connection_timers.remove(&id);
     }
     // 从设置页/Profile 菜单打开配置时收起设置视图（Tab 保留），
     // 否则新终端会被设置页盖住，看起来像“没打开”。
@@ -7568,6 +7571,7 @@ fn schedule_auto_reconnect(st: &mut AppState, pane: PaneId, profile: profile::Pr
             }
             st.reconnect_attempts.remove(&profile.id);
             st.reconnect_timers.remove(&profile.id);
+            st.stable_connection_timers.remove(&profile.id);
         }
     }
 }
@@ -17369,9 +17373,31 @@ fn poll_connections(st: &mut AppState) {
     // SSH-015：只在收到首段输出（连接真正成功）后写历史，避免记下失败连接。
     let mut recorded = false;
     for profile_id in connected_profiles {
-        // 真正连上才清零：失败重连继续累计，退避/上限才有效。
-        st.reconnect_attempts.remove(&profile_id);
-        st.reconnect_timers.remove(&profile_id);
+        // 不要用首段输出直接清零：SSH 密码提示/错误输出也会增加 bytes_parsed。
+        // 连接保持 5s 后再清零，失败重连才能继续累计退避与上限。
+        let window_id = st.window_id;
+        let mut stable = slint::Timer::default();
+        stable.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_secs(5),
+            move || {
+                let _ = runtime::with_window(window_id, |st| {
+                    let still_connected = st.panes.values().any(|rt| {
+                        rt.profile_id == Some(profile_id)
+                            && rt.connection.state == connection::ConnectionState::Connected
+                    });
+                    st.stable_connection_timers.remove(&profile_id);
+                    if still_connected {
+                        st.reconnect_attempts.remove(&profile_id);
+                        st.reconnect_timers.remove(&profile_id);
+                        eprintln!(
+                            "[connection] profile={profile_id} stable 5s; reconnect attempts reset"
+                        );
+                    }
+                });
+            },
+        );
+        st.stable_connection_timers.insert(profile_id, stable);
         let profile = st
             .profiles
             .borrow()
@@ -18161,6 +18187,7 @@ fn build_window_state(
         save_workspace: None,
         reconnect_attempts: HashMap::new(),
         reconnect_timers: HashMap::new(),
+        stable_connection_timers: HashMap::new(),
         profile_model,
         profile_row_targets: Vec::new(),
         collapsed_groups: std::collections::BTreeSet::new(),

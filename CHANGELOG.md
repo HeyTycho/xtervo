@@ -6,6 +6,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ### Fixed
 
+- 自动重连计数不再在“首段输出”时清零（SSH 密码提示/错误输出也会触发），改为
+  保持连接 5s 后清零；断线未恢复则继续累计退避与上限。
+
+
+
+### Fixed
+
 - 自动重连改成 **每个 Profile 独立 timer**（`reconnect_timers: HashMap`），第二个
   连接断线不会再取消第一个的待重连；连接成功/手动打开/耗尽时清理对应 timer。
 
