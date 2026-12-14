@@ -5738,7 +5738,8 @@ fn create_pane_inner(
         theme.spec.bg,
         theme.spec.cursor,
         renderer_opacity(st),
-    );
+    )
+    .with_ligatures(cpu_ligatures_requested());
     renderer.set_cursor_style(
         appearance.cursor_shape(&st.cfg.borrow()),
         st.cfg.borrow().cursor_color_rgb(),
@@ -13566,7 +13567,8 @@ fn apply_font_settings(st: &mut AppState) -> bool {
         // IIP 的 width/height 以 cell 为单位时需要最新字号；Sixel 可见性也用 cell 高。
         rt.handle
             .set_cell_size(fonts.cell_w as u16, fonts.cell_h as u16);
-        rt.renderer = Renderer::new(fonts, cols, rows, theme.spec.bg, theme.spec.cursor, opacity);
+        rt.renderer = Renderer::new(fonts, cols, rows, theme.spec.bg, theme.spec.cursor, opacity)
+            .with_ligatures(cpu_ligatures_requested());
         let shape = rt
             .appearance
             .cursor_shape
@@ -13594,6 +13596,19 @@ fn redraw_all() {
 /// 环境变量是否被设置为“开”（任意非空值都可，`0` 视为关）。
 fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v != "0")
+}
+
+/// CPU 主字体 ASCII 连字 shaping 开关（默认关）。
+///
+/// 与 GPU 的 `XTERVO_GPU_LIGATURES` 保持一致的 truthy 解析：
+/// 仅 `1`/`true`/`on`/`yes`（忽略大小写和首尾空白）开启，其余值保持关闭。
+fn cpu_ligatures_requested() -> bool {
+    std::env::var("XTERVO_CPU_LIGATURES").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
 }
 
 fn snapshot_path(base: &Path, suffix: &str) -> PathBuf {

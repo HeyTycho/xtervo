@@ -477,6 +477,250 @@ pub struct CursorOverlay {
     pub height: f32,
 }
 
+/// One glyph belonging to a shaped ligature group on the CPU path.
+#[derive(Clone, Copy, Debug)]
+struct PlannedGlyph {
+    glyph_id: u16,
+    /// Horizontal offset from the group's first cell, in pixels.
+    x: f32,
+}
+
+/// What CPU shaping decided for one cell. Mirrors Slice A's `CellShape`.
+#[derive(Clone, Debug)]
+enum CellShape {
+    /// Draw the shaped cluster starting at this cell, clipped to `span_cells`.
+    Start {
+        glyphs: Vec<PlannedGlyph>,
+        span_cells: u16,
+    },
+    /// A preceding multi-cell cluster covers this cell's glyph. Backgrounds,
+    /// selection, underline and strikeout are still drawn.
+    Covered,
+}
+
+/// Resolves cell colors with the exact same order as `draw_row` / the scene
+/// builder: inverse, then selection swap, then search highlight override.
+fn resolved_cell_colors(cell: &CellData, selected: bool, searched: bool) -> (u32, u32) {
+    let mut fg = pack(cell.fg);
+    let mut bg = pack(cell.bg);
+    if cell.has(flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if selected {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if searched {
+        bg = pack(0xf9e2af);
+        fg = pack(0x11111b);
+    }
+    (fg, bg)
+}
+
+/// A cell can participate in CPU shaping only when it is exactly one
+/// printable, non-space ASCII character in a normal one-column cell, is covered
+/// by the primary face for its style, and has no combining/zero-width marks.
+/// This mirrors Slice A's `shape_candidate`; wide/CJK/combining/fallback/emoji
+/// cells keep the established per-character path.
+fn row_shape_candidate(
+    fonts: &FontSet,
+    frame: &Frame,
+    row: usize,
+    col: usize,
+    sel: Option<Span>,
+    search: Option<Span>,
+) -> Option<(char, Style, u32)> {
+    let cell = frame.cell(row, col);
+    if cell.has(flags::WIDE_CHAR) || cell.has(flags::WIDE_CHAR_SPACER) || cell.has(flags::HIDDEN) {
+        return None;
+    }
+    if frame.has_zerowidth() && !frame.zerowidth_at(row, col).is_empty() {
+        return None;
+    }
+    let ch = cell.char();
+    if !('!'..='~').contains(&ch) {
+        return None;
+    }
+    let style = Renderer::style_of(cell);
+    if !fonts.face(style).has_glyph(ch) {
+        return None;
+    }
+    let (r16, c16) = (row as u16, col as u16);
+    let selected = sel.is_some_and(|span| span.contains(r16, c16));
+    let searched = search.is_some_and(|span| span.contains(r16, c16));
+    let (fg, _bg) = resolved_cell_colors(cell, selected, searched);
+    Some((ch, style, fg))
+}
+
+/// Groups contiguous same-row ASCII cells by style + resolved foreground,
+/// shapes each run once, and maps clusters back to source cells.
+///
+/// This is intentionally the same algorithm as Slice A's `build_shape_plans`
+/// (`crates/render-wgpu/src/text.rs`): non-substituted clusters keep the
+/// per-character path, conventional multi-cell ligatures become one `Start`
+/// over their cluster span, and contextual (`calt`) substitutions group
+/// contiguous changed cells into one clipped span. Covered cells suppress
+/// their own glyph while backgrounds/selection/underline geometry stay.
+fn build_row_shape_plans(
+    fonts: &FontSet,
+    glyphs: &mut GlyphCache,
+    cell_w: usize,
+    font_size_px: u16,
+    frame: &Frame,
+    row: usize,
+    cols: usize,
+    sel: Option<Span>,
+    search: Option<Span>,
+) -> Vec<Option<CellShape>> {
+    let mut plans: Vec<Option<CellShape>> = vec![None; cols];
+    let mut col = 0usize;
+    while col < cols {
+        let Some((first_ch, style, foreground)) =
+            row_shape_candidate(fonts, frame, row, col, sel, search)
+        else {
+            col += 1;
+            continue;
+        };
+
+        let run_start = col;
+        let mut text = String::new();
+        text.push(first_ch);
+        let mut end = col + 1;
+        while end < cols {
+            let Some((ch, next_style, next_foreground)) =
+                row_shape_candidate(fonts, frame, row, end, sel, search)
+            else {
+                break;
+            };
+            if next_style != style || next_foreground != foreground {
+                break;
+            }
+            text.push(ch);
+            end += 1;
+        }
+        col = end;
+        let run_cells = end - run_start;
+        if run_cells < 2 {
+            continue;
+        }
+
+        let Some(run) = glyphs.shape_run(fonts, &text, font_size_px, style) else {
+            continue;
+        };
+        let cw = cell_w as f32;
+
+        struct ShapedCell {
+            glyphs: Vec<PlannedGlyph>,
+            changed: bool,
+        }
+
+        let mut shaped_cells: Vec<Option<ShapedCell>> = (0..run_cells).map(|_| None).collect();
+        let mut merged: Vec<(usize, usize, Vec<PlannedGlyph>)> = Vec::new();
+
+        for cluster in &run.clusters {
+            let start = cluster.source_start as usize;
+            let stop = cluster.source_end as usize;
+            if stop <= start || stop > run_cells {
+                continue;
+            }
+            let span = stop - start;
+            if span >= 2 {
+                if let Some(glyph) = cluster.ligature() {
+                    let expected_advance = span as f32 * cw;
+                    if start + span <= run_cells && (glyph.advance - expected_advance).abs() <= 2.0
+                    {
+                        if glyph.x.is_finite() {
+                            merged.push((
+                                start,
+                                span,
+                                vec![PlannedGlyph {
+                                    glyph_id: glyph.id,
+                                    x: glyph.x,
+                                }],
+                            ));
+                        }
+                    }
+                }
+            } else {
+                let ch = text.as_bytes()[start] as char;
+                let nominal = fonts.face(style).lookup_glyph_index(ch);
+                let changed = cluster.glyphs.len() == 1 && cluster.glyphs[0].id != nominal;
+                let glyphs = cluster
+                    .glyphs
+                    .iter()
+                    .map(|glyph| PlannedGlyph {
+                        glyph_id: glyph.id,
+                        x: glyph.x,
+                    })
+                    .collect();
+                shaped_cells[start] = Some(ShapedCell { glyphs, changed });
+            }
+        }
+
+        for (start, span, glyphs) in merged {
+            let range = run_start + start..run_start + start + span;
+            if range.end <= plans.len() && range.clone().all(|cell| plans[cell].is_none()) {
+                plans[run_start + start] = Some(CellShape::Start {
+                    glyphs,
+                    span_cells: span as u16,
+                });
+                for covered in 1..span {
+                    plans[run_start + start + covered] = Some(CellShape::Covered);
+                }
+            }
+        }
+
+        // Contextual substitutions (JetBrains Mono `=>`/`!=`): HarfBuzz emits
+        // one cluster per source character; the leading character becomes an
+        // empty glyph and the last becomes a ligature glyph with negative
+        // bearing. Group contiguous changed cells into one clipped span.
+        let mut cell = 0usize;
+        while cell < run_cells {
+            let changed = shaped_cells[cell].as_ref().is_some_and(|info| info.changed);
+            if !changed || plans[run_start + cell].is_some() {
+                cell += 1;
+                continue;
+            }
+            let group_start = cell;
+            let mut group_end = cell + 1;
+            while group_end < run_cells
+                && plans[run_start + group_end].is_none()
+                && shaped_cells[group_end]
+                    .as_ref()
+                    .is_some_and(|info| info.changed)
+            {
+                group_end += 1;
+            }
+            let span = group_end - group_start;
+            if span < 2 {
+                cell += 1;
+                continue;
+            }
+            let mut glyphs = Vec::new();
+            for (offset, info) in shaped_cells[group_start..group_end].iter().enumerate() {
+                let Some(info) = info else {
+                    continue;
+                };
+                let base = offset as f32 * cw;
+                for glyph in &info.glyphs {
+                    glyphs.push(PlannedGlyph {
+                        glyph_id: glyph.glyph_id,
+                        x: base + glyph.x,
+                    });
+                }
+            }
+            plans[run_start + group_start] = Some(CellShape::Start {
+                glyphs,
+                span_cells: span as u16,
+            });
+            for covered in 1..span {
+                plans[run_start + group_start + covered] = Some(CellShape::Covered);
+            }
+            cell = group_end;
+        }
+    }
+    plans
+}
+
 pub struct Renderer {
     pub cols: usize,
     pub rows: usize,
@@ -518,9 +762,16 @@ pub struct Renderer {
     hold_depth: usize,
     /// 上一帧参与合成（含透明像素）的内联图片。
     prev_images: Vec<ImageLayerEntry>,
+    /// Opt-in primary-face ASCII run shaping (Slice B). Defaults to `false`
+    /// so the disabled path stays byte-identical to the per-character CPU
+    /// renderer; app opts in via `XTERVO_CPU_LIGATURES=1`.
+    ligatures: bool,
     /// 统计
     pub last_draw_cells: u32,
     pub last_draw_rows: u32,
+    /// 最近一帧 CPU shaping 产生的连字组数 / 被覆盖抑制的 cell 数。
+    pub last_ligature_groups: u32,
+    pub last_suppressed_cells: u32,
     /// 本次 draw 是否走了整屏路径（不是 frame.full，而是渲染器的最终判定）。
     pub last_draw_full: bool,
     /// 轮换时从旧 buffer 复制过来的行数。
@@ -581,8 +832,11 @@ impl Renderer {
             dirty_flags: vec![false; rows],
             dirty_rows: Vec::with_capacity(rows),
             prev_images: Vec::new(),
+            ligatures: false,
             last_draw_cells: 0,
             last_draw_rows: 0,
+            last_ligature_groups: 0,
+            last_suppressed_cells: 0,
             last_draw_full: false,
             last_copied_rows: 0,
             full_redraws: 0,
@@ -594,6 +848,21 @@ impl Renderer {
             last_image_us: 0.0,
             last_buffer_detached: false,
         }
+    }
+
+    /// Opts into CPU primary-face ASCII run shaping (Slice B). Default is off;
+    /// enabling after construction never happens in production because the app
+    /// decides the switch before the renderer is created.
+    #[must_use]
+    pub fn with_ligatures(mut self, ligatures: bool) -> Self {
+        self.ligatures = ligatures;
+        self
+    }
+
+    /// Whether CPU primary-face shaping/ligatures are enabled.
+    #[allow(dead_code)]
+    pub fn ligatures_enabled(&self) -> bool {
+        self.ligatures
     }
 
     /// 切换主题：更新默认背景与光标色，下一帧整屏重绘。
@@ -1507,6 +1776,68 @@ impl Renderer {
         }
     }
 
+    /// Draws selection/search overlays for the whole row before any shaped
+    /// glyph. CPU glyphs are normally clipped to their own cell, so the legacy
+    /// loop could interleave overlays and glyphs per cell; a shaped ligature can
+    /// span into the next cell, so all opaque overlays must be painted first
+    /// (matching the GPU's solid-then-glyph order).
+    fn draw_shaped_row_overlays(
+        &mut self,
+        frame: &Frame,
+        row: usize,
+        cols: usize,
+        sel: Option<Span>,
+        search: Option<Span>,
+    ) {
+        let y0 = row * self.cell_h;
+        for col in 0..cols {
+            let cell = frame.cell(row, col);
+            if cell.has(flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let span = if cell.has(flags::WIDE_CHAR) { 2 } else { 1 };
+            let cell_px = span * self.cell_w;
+            let x0 = col * self.cell_w;
+            let (r16, c16) = (row as u16, col as u16);
+            let selected = sel.is_some_and(|s| s.contains(r16, c16));
+            let searched = search.is_some_and(|s| s.contains(r16, c16));
+            let (_fg, bg) = resolved_cell_colors(cell, selected, searched);
+            if selected || searched {
+                self.fill_rect(x0, y0, cell_px, self.cell_h, bg);
+            }
+        }
+    }
+
+    /// Draws one shaped glyph group clipped to its cell span, matching Slice A's
+    /// GPU quad geometry (`x0 + planned.x`, clipped to `span * cell_w`).
+    #[allow(clippy::too_many_arguments)]
+    fn blit_shaped_cluster(
+        &mut self,
+        x0: usize,
+        y0: usize,
+        span_cells: u16,
+        glyphs: &[PlannedGlyph],
+        style: Style,
+        color: u32,
+    ) {
+        let clip_x0 = x0 as i32;
+        let clip_x1 = (x0 + usize::from(span_cells) * self.cell_w) as i32;
+        let clip_y0 = y0 as i32;
+        let clip_y1 = (y0 + self.cell_h) as i32;
+        let baseline = y0 as i32 + self.fonts.baseline;
+        for planned in glyphs {
+            let Some(g) = self
+                .glyphs
+                .get_glyph_id(&self.fonts, planned.glyph_id, style)
+            else {
+                continue;
+            };
+            let gx = (x0 as f32 + planned.x + g.left as f32).round() as i32;
+            let gy = baseline + g.top as i32;
+            self.blit_bitmap(gx, gy, g, color, clip_x0, clip_x1, clip_y0, clip_y1);
+        }
+    }
+
     fn draw_row(
         &mut self,
         frame: &Frame,
@@ -1547,6 +1878,30 @@ impl Renderer {
         // 图层 3：负 z / below-text 图片，位于 cell 背景之上、文字之下。
         self.draw_image_row(row, below_images);
 
+        // CPU shaping (opt-in): build one row plan before drawing glyphs. The
+        // disabled path never allocates plans or touches the shaper.
+        let shape_plans = if self.ligatures {
+            let font_size_px = self.fonts.size.round().clamp(1.0, u16::MAX as f32) as u16;
+            build_row_shape_plans(
+                &self.fonts,
+                &mut self.glyphs,
+                self.cell_w,
+                font_size_px,
+                frame,
+                row,
+                cols,
+                sel,
+                search,
+            )
+        } else {
+            Vec::new()
+        };
+        if self.ligatures {
+            // Shaped glyphs may span into the next cell; paint all selection /
+            // search overlays before any glyph so they cannot cover ligature ink.
+            self.draw_shaped_row_overlays(frame, row, cols, sel, search);
+        }
+
         // 图层 4/5：选区/搜索覆盖 + 文字字形。背景已经画过，这里不再重复铺
         // 普通 cell 背景；只补选区/搜索这类必须位于图片之上的高亮。
         for col in 0..cols {
@@ -1568,12 +1923,16 @@ impl Renderer {
             if selected {
                 // 选区是覆盖层：必须压在图片上，否则图片区域选不中/看不见高亮。
                 std::mem::swap(&mut fg, &mut bg);
-                self.fill_rect(x0, y0, cell_px, self.cell_h, bg);
+                if !self.ligatures {
+                    self.fill_rect(x0, y0, cell_px, self.cell_h, bg);
+                }
             }
             if searched {
                 bg = pack(0xf9e2af);
                 fg = pack(0x11111b);
-                self.fill_rect(x0, y0, cell_px, self.cell_h, bg);
+                if !self.ligatures {
+                    self.fill_rect(x0, y0, cell_px, self.cell_h, bg);
+                }
             }
             if cell.has(flags::HIDDEN) {
                 continue;
@@ -1585,47 +1944,65 @@ impl Renderer {
             } else {
                 &[][..]
             };
-            if ch != ' ' {
-                // 块元素是几何图形，直接填 cell；不要走字体栅格化。
-                if self.draw_block_element(ch, x0, y0, cell_px, self.cell_h, fg, bg) {
-                    // 继续处理 underline/strikeout，但不画字形。
-                } else {
-                    // 彩色 emoji 优先；彩色字体缺失/不支持时回落到单色轮廓，再回落到占位框。
-                    // 只对 emoji 码位查彩色缓存，ASCII/CJK 不增加字体探测；文本默认的
-                    // 几何图形（dsh 侧栏 ◀/▶）没有 VS16 时不查彩色字体。
-                    let color = if prefers_color_emoji(ch, marks) {
-                        self.glyphs.get_color(&self.fonts, ch, style, span)
-                    } else {
-                        None
-                    };
-                    if let Some(g) = color {
-                        self.blit_color(x0, y0, &g, span);
-                        if !marks.is_empty() {
-                            let center = x0 as i32 + g.x_off as i32 + g.w as i32 / 2;
-                            self.blit_marks(x0 as i32, baseline, center, marks, style, fg, span);
-                        }
-                    } else {
-                        match self.blit(x0 as i32, baseline, ch, style, fg, span) {
-                            Some(center) => {
+            let shape = if self.ligatures {
+                shape_plans.get(col).and_then(Option::as_ref)
+            } else {
+                None
+            };
+            match shape {
+                Some(CellShape::Covered) => {
+                    self.last_suppressed_cells += 1;
+                }
+                Some(CellShape::Start { glyphs, span_cells }) => {
+                    self.last_ligature_groups += 1;
+                    self.blit_shaped_cluster(x0, y0, *span_cells, glyphs, style, fg);
+                }
+                None => {
+                    if ch != ' ' {
+                        // 块元素是几何图形，直接填 cell；不要走字体栅格化。
+                        if self.draw_block_element(ch, x0, y0, cell_px, self.cell_h, fg, bg) {
+                            // 继续处理 underline/strikeout，但不画字形。
+                        } else {
+                            // 彩色 emoji 优先；彩色字体缺失/不支持时回落到单色轮廓，再回落到占位框。
+                            // 只对 emoji 码位查彩色缓存，ASCII/CJK 不增加字体探测；文本默认的
+                            // 几何图形（dsh 侧栏 ◀/▶）没有 VS16 时不查彩色字体。
+                            let color = if prefers_color_emoji(ch, marks) {
+                                self.glyphs.get_color(&self.fonts, ch, style, span)
+                            } else {
+                                None
+                            };
+                            if let Some(g) = color {
+                                self.blit_color(x0, y0, &g, span);
                                 if !marks.is_empty() {
+                                    let center = x0 as i32 + g.x_off as i32 + g.w as i32 / 2;
                                     self.blit_marks(
                                         x0 as i32, baseline, center, marks, style, fg, span,
                                     );
                                 }
-                            }
-                            // 回退链完全画不出来：emoji/PUA 图标画明确占位框，其它缺字留空。
-                            None => {
-                                if let Some(kind) = placeholder_kind(ch) {
-                                    self.draw_placeholder(x0, y0, cell_px, fg, kind);
+                            } else {
+                                match self.blit(x0 as i32, baseline, ch, style, fg, span) {
+                                    Some(center) => {
+                                        if !marks.is_empty() {
+                                            self.blit_marks(
+                                                x0 as i32, baseline, center, marks, style, fg, span,
+                                            );
+                                        }
+                                    }
+                                    // 回退链完全画不出来：emoji/PUA 图标画明确占位框，其它缺字留空。
+                                    None => {
+                                        if let Some(kind) = placeholder_kind(ch) {
+                                            self.draw_placeholder(x0, y0, cell_px, fg, kind);
+                                        }
+                                    }
                                 }
                             }
                         }
+                    } else if !marks.is_empty() {
+                        // 空格上挂了组合音标（行首等边角情况）：居中叠在空格上。
+                        let center = x0 as i32 + cell_px as i32 / 2;
+                        self.blit_marks(x0 as i32, baseline, center, marks, style, fg, span);
                     }
                 }
-            } else if !marks.is_empty() {
-                // 空格上挂了组合音标（行首等边角情况）：居中叠在空格上。
-                let center = x0 as i32 + cell_px as i32 / 2;
-                self.blit_marks(x0 as i32, baseline, center, marks, style, fg, span);
             }
             if cell.has(flags::UNDERLINE_MASK) {
                 let uy = y0 + self.cell_h - 2;
@@ -1779,6 +2156,8 @@ impl Renderer {
         self.buffer.detached = false;
         self.last_draw_cells = 0;
         self.last_draw_rows = 0;
+        self.last_ligature_groups = 0;
+        self.last_suppressed_cells = 0;
         self.last_copied_rows = 0;
         self.last_draw_full = false;
 
@@ -3195,5 +3574,575 @@ mod tests {
         let (beam, _) = renderer.cursor_buffer(&frame).unwrap();
         let (n, _) = opaque(&beam);
         assert_eq!(n, cell_h * 2, "beam overlay 只应有两列不透明");
+    }
+
+    // ---- Slice B: CPU primary-face ASCII shaping/ligatures ----
+
+    fn require_jetbrains_fonts() -> Option<Rc<FontSet>> {
+        let fonts = crate::test_support::require_test_fonts();
+        if !fonts.font_path.to_lowercase().contains("jetbrains") {
+            eprintln!(
+                "跳过 JetBrains Mono 连字断言：主字体为 {}（主机未安装 JetBrains Mono）",
+                fonts.font_path
+            );
+            return None;
+        }
+        Some(fonts)
+    }
+
+    fn put_ascii(frame: &mut Frame, row: usize, col: usize, ch: char, fg: u32, bg: u32) {
+        let mut cell = CellData::default();
+        cell.ch = ch as u32;
+        cell.fg = fg;
+        cell.bg = bg;
+        frame.cells[row * frame.cols + col] = cell;
+    }
+
+    fn put_line(frame: &mut Frame, row: usize, text: &str, fg: u32, bg: u32) {
+        for (col, ch) in text.chars().enumerate() {
+            put_ascii(frame, row, col, ch, fg, bg);
+        }
+    }
+
+    #[test]
+    fn cpu_ligatures_default_off_and_disabled_path_unchanged() {
+        let fonts = crate::test_support::require_test_fonts();
+        let theme = Theme::default();
+        let cols = 8;
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        put_line(&mut frame, 0, "=>", 0x00ff_ffff, theme.bg());
+
+        let mut disabled = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+        assert!(!disabled.ligatures_enabled(), "CPU shaping 必须默认关闭");
+        disabled.draw_without_cursor(&frame);
+        assert_eq!(disabled.last_ligature_groups, 0);
+        assert_eq!(disabled.last_suppressed_cells, 0);
+        assert_eq!(
+            disabled.glyphs.shape_cache_len(),
+            0,
+            "关闭 shaping 时绝不能调用 shaper"
+        );
+
+        // 同一个关闭配置的第二个 Renderer 输出逐像素一致（确定性基线）。
+        let mut again = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+        again.draw_without_cursor(&frame);
+        assert_eq!(
+            disabled.pixels(),
+            again.pixels(),
+            "关闭 shaping 的 CPU 路径输出必须稳定可复现"
+        );
+
+        // 关闭时 `=>` 仍是两个独立逐字符字形，而不是一个跨格连字：每一格
+        // 的像素必须与只渲染该字符的单格画面完全一致。
+        let cell_w = disabled.cell_w;
+        let cell_h = disabled.cell_h;
+        assert!(ink(&disabled, 0, cell_w, 0, cell_h) > 0);
+        assert!(ink(&disabled, cell_w, 2 * cell_w, 0, cell_h) > 0);
+        assert_eq!(ink(&disabled, 2 * cell_w, cols * cell_w, 0, cell_h), 0);
+        for (col, ch) in [(0usize, '='), (1usize, '>')] {
+            let mut single = blank_frame(cols, 1);
+            single.full = true;
+            put_ascii(&mut single, 0, col, ch, 0x00ff_ffff, theme.bg());
+            let mut single_renderer =
+                Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+            single_renderer.draw_without_cursor(&single);
+            for y in 0..cell_h {
+                for x in col * cell_w..(col + 1) * cell_w {
+                    assert_eq!(
+                        disabled.pixels()[y * disabled.width + x],
+                        single_renderer.pixels()[y * single_renderer.width + x],
+                        "关闭 shaping 时 {ch:?} 在第 {col} 格的像素必须与逐字符一致 (x={x}, y={y})"
+                    );
+                }
+            }
+        }
+
+        // 开启 shaping 后（JBM 才有替换）输出必须不同；若主机字体无连字则跳过。
+        if fonts.font_path.to_lowercase().contains("jetbrains") {
+            let mut enabled =
+                Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+                    .with_ligatures(true);
+            enabled.draw_without_cursor(&frame);
+            assert_eq!(enabled.last_ligature_groups, 1);
+            assert_eq!(enabled.last_suppressed_cells, 1);
+            assert_ne!(
+                disabled.pixels(),
+                enabled.pixels(),
+                "JBM 开启 shaping 应改变 `=>` 的像素"
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_shaping_disabled_matches_enabled_for_no_ligature_font() {
+        let opts = crate::glyph::FontOptions {
+            family: "DejaVu Sans Mono".into(),
+            ..Default::default()
+        };
+        let Some(fonts) = FontSet::load_with(15.0, &opts) else {
+            eprintln!("跳过：系统没有 DejaVu Sans Mono");
+            return;
+        };
+        if !fonts.font_path.to_lowercase().contains("dejavu") {
+            eprintln!("跳过：族名 DejaVu Sans Mono 未解析到 DejaVu 字体");
+            return;
+        }
+        let fonts = Rc::new(fonts);
+        let theme = Theme::default();
+        let line = "=> != -> == === <=> [a] (b)";
+        let cols = line.chars().count() + 2;
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        put_line(&mut frame, 0, line, 0x00ff_ffff, theme.bg());
+
+        let mut disabled = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+        let mut enabled = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        assert!(!disabled.ligatures_enabled());
+        assert!(enabled.ligatures_enabled());
+        disabled.draw_without_cursor(&frame);
+        enabled.draw_without_cursor(&frame);
+        assert_eq!(disabled.last_ligature_groups, 0);
+        assert_eq!(
+            enabled.last_ligature_groups, 0,
+            "DejaVu 无替换不应产生连字组"
+        );
+        assert_eq!(enabled.last_suppressed_cells, 0);
+        assert_eq!(
+            disabled.pixels(),
+            enabled.pixels(),
+            "无连字字体开启/关闭 shaping 必须逐像素一致"
+        );
+    }
+
+    #[test]
+    fn cpu_jetbrains_mono_ligatures_span_two_cells() {
+        let Some(fonts) = require_jetbrains_fonts() else {
+            return;
+        };
+        let theme = Theme::default();
+        let cols = 6;
+        let px = fonts.size.round().clamp(1.0, u16::MAX as f32) as u16;
+        for text in ["=>", "!="] {
+            let mut frame = blank_frame(cols, 1);
+            frame.full = true;
+            put_line(&mut frame, 0, text, 0x00ff_ffff, theme.bg());
+
+            // Plan-level proof: one Start group spans both cells, covered cell
+            // is suppressed, and exactly one rasterized glyph is non-empty.
+            let mut probe = GlyphCache::default();
+            let plans = build_row_shape_plans(
+                &fonts,
+                &mut probe,
+                fonts.cell_w,
+                px,
+                &frame,
+                0,
+                cols,
+                None,
+                None,
+            );
+            let mut visible = 0usize;
+            match plans[0].as_ref() {
+                Some(CellShape::Start { glyphs, span_cells }) => {
+                    assert_eq!(*span_cells, 2, "{text:?} 应跨两格");
+                    for glyph in glyphs {
+                        if probe
+                            .get_glyph_id(&fonts, glyph.glyph_id, Style::Regular)
+                            .is_some()
+                        {
+                            visible += 1;
+                        }
+                    }
+                }
+                other => panic!("{text:?} 首格应是 shaping Start，实际 {other:?}"),
+            }
+            assert_eq!(visible, 1, "{text:?} 只应画一个可见 glyph");
+            assert!(
+                matches!(plans[1].as_ref(), Some(CellShape::Covered)),
+                "{text:?} 第二格应被抑制"
+            );
+            assert!(plans[2..].iter().all(Option::is_none));
+
+            let mut enabled =
+                Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+                    .with_ligatures(true);
+            enabled.draw_without_cursor(&frame);
+            assert_eq!(enabled.last_ligature_groups, 1, "{text:?} 应生成一个连字组");
+            assert_eq!(enabled.last_suppressed_cells, 1, "{text:?} 应抑制覆盖格");
+            let cell_w = enabled.cell_w;
+            let cell_h = enabled.cell_h;
+            assert!(
+                ink(&enabled, 0, cell_w, 0, cell_h) > 0
+                    && ink(&enabled, cell_w, 2 * cell_w, 0, cell_h) > 0,
+                "{text:?} 连字墨迹必须覆盖两格"
+            );
+            assert_eq!(ink(&enabled, 2 * cell_w, cols * cell_w, 0, cell_h), 0);
+
+            let mut disabled =
+                Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+            disabled.draw_without_cursor(&frame);
+            assert_eq!(disabled.last_ligature_groups, 0);
+            assert_ne!(
+                enabled.pixels(),
+                disabled.pixels(),
+                "{text:?} 开启连字必须改变像素"
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_ligature_preserves_backgrounds_selection_underline_and_cursor() {
+        let Some(fonts) = require_jetbrains_fonts() else {
+            return;
+        };
+        let theme = Theme::default();
+        let cols = 6;
+
+        // 1) Per-cell backgrounds survive shaping; ink spans both cells.
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        let bg0 = 0x0011_2233;
+        let bg1 = 0x0044_5566;
+        put_ascii(&mut frame, 0, 0, '=', 0x00ff_ffff, bg0);
+        put_ascii(&mut frame, 0, 1, '>', 0x00ff_ffff, bg1);
+        let mut renderer = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        renderer.draw_without_cursor(&frame);
+        assert_eq!(renderer.last_ligature_groups, 1);
+        assert_eq!(renderer.last_suppressed_cells, 1);
+        let cell_w = renderer.cell_w;
+        let cell_h = renderer.cell_h;
+        assert_eq!(pixel(&renderer, 0, cell_h - 1), pack(bg0), "左格背景被覆盖");
+        assert_eq!(
+            pixel(&renderer, cell_w, cell_h - 1),
+            pack(bg1),
+            "被抑制的右格背景必须保留"
+        );
+        let non_bg = |x0: usize, x1: usize, bg: u32| {
+            (0..cell_h).any(|y| (x0..x1).any(|x| pixel(&renderer, x, y) != bg))
+        };
+        assert!(non_bg(0, cell_w, pack(bg0)), "连字左半无墨迹");
+        assert!(non_bg(cell_w, 2 * cell_w, pack(bg1)), "连字右半无墨迹");
+
+        // 2) Selection overlay on the covered cell is painted before the shaped
+        // glyph and survives in the covered cell's background; underline is
+        // still drawn across both cells.
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        let bg0 = 0x0033_4455;
+        let sel_bg = 0x0011_2233;
+        // Selection swaps fg/bg: right cell resolves to white foreground on
+        // the selection background `sel_bg`, matching the left cell's white
+        // foreground so the two cells stay in one shaped run.
+        put_ascii(&mut frame, 0, 0, '=', 0x00ff_ffff, bg0);
+        put_ascii(&mut frame, 0, 1, '>', 0x0011_2233, 0x00ff_ffff);
+        frame.cells[0].flags |= flags::UNDERLINE;
+        frame.cells[1].flags |= flags::UNDERLINE;
+        frame.selection = Some(Span {
+            start_line: 0,
+            start_col: 1,
+            end_line: 0,
+            end_col: 1,
+        });
+        let mut renderer = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        renderer.draw_without_cursor(&frame);
+        assert_eq!(renderer.last_ligature_groups, 1);
+        assert_eq!(renderer.last_suppressed_cells, 1);
+        assert_eq!(pixel(&renderer, 0, cell_h - 1), pack(bg0));
+        assert_eq!(
+            pixel(&renderer, cell_w, cell_h - 1),
+            pack(sel_bg),
+            "覆盖格的选区背景必须保留"
+        );
+        let selected_pixels = (0..cell_h)
+            .flat_map(|y| (cell_w..2 * cell_w).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(&renderer, x, y) == pack(sel_bg))
+            .count();
+        assert!(
+            selected_pixels > cell_w * cell_h / 2,
+            "右格大部分应是选区背景，实际 {selected_pixels}/{}",
+            cell_w * cell_h
+        );
+        assert!(
+            non_bg(cell_w, 2 * cell_w, pack(sel_bg)),
+            "选区背景上应能看到连字墨迹"
+        );
+        let fg = pack(0x00ff_ffff);
+        for x in 0..2 * cell_w {
+            assert_eq!(
+                pixel(&renderer, x, cell_h - 2),
+                fg,
+                "覆盖格也必须保留 underline（x={x}）"
+            );
+        }
+
+        // 3) Cursor geometry/overlay is unchanged on a ligature row; a block
+        // cursor on the covered cell is still painted.
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        put_line(&mut frame, 0, "=>", 0x00ff_ffff, theme.bg());
+        frame.cursor = xtervo_core::CursorState {
+            line: 0,
+            col: 1,
+            shape: CursorShape::Block,
+            visible: true,
+        };
+        let cursor_color = 0x00ff_0000;
+        let mut renderer = Renderer::new(fonts.clone(), cols, 1, theme.bg(), cursor_color, 1.0)
+            .with_ligatures(true);
+        renderer.draw(&frame);
+        assert_eq!(renderer.last_ligature_groups, 1);
+        assert_eq!(renderer.last_suppressed_cells, 1);
+        let cursor_pixels = (0..cell_h)
+            .flat_map(|y| (cell_w..2 * cell_w).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(&renderer, x, y) == pack(cursor_color))
+            .count();
+        assert!(cursor_pixels > 0, "被连字覆盖的格子上 block 光标仍须绘制");
+        let (_buffer, rect) = renderer.cursor_buffer(&frame).expect("光标 overlay");
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (cell_w as f32, 0.0, cell_w as f32, cell_h as f32)
+        );
+    }
+
+    #[test]
+    fn cpu_ligature_row_damage_matches_full_redraw() {
+        let Some(fonts) = require_jetbrains_fonts() else {
+            return;
+        };
+        let theme = Theme::default();
+        let (cols, rows) = (8, 2);
+        let mut frame = blank_frame(cols, rows);
+        frame.full = true;
+        put_line(&mut frame, 0, "=>", 0x00ff_ffff, theme.bg());
+        put_line(&mut frame, 1, "!=", 0x00ff_ffff, theme.bg());
+
+        let mut incremental =
+            Renderer::new(fonts.clone(), cols, rows, theme.bg(), theme.cursor(), 1.0)
+                .with_ligatures(true);
+        incremental.draw_without_cursor(&frame);
+        assert_eq!(incremental.last_ligature_groups, 2);
+        assert_eq!(incremental.last_suppressed_cells, 2);
+
+        // Row 0 loses its ligature (`=>` -> `=a`); row 1 keeps `!=` untouched.
+        frame.cells[1].ch = 'a' as u32;
+        frame.full = false;
+        frame.damage = vec![xtervo_core::LineDamage {
+            line: 0,
+            left: 0,
+            right: (cols - 1) as u16,
+        }];
+        incremental.draw_without_cursor(&frame);
+        assert_eq!(incremental.last_draw_rows, 1, "单行 damage 只重绘一行");
+        assert_eq!(incremental.last_ligature_groups, 0, "第 0 行已无连字");
+
+        let mut fresh = Renderer::new(fonts.clone(), cols, rows, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        let mut reference = frame.clone();
+        reference.full = true;
+        reference.damage.clear();
+        fresh.draw_without_cursor(&reference);
+        assert_eq!(
+            incremental.pixels(),
+            fresh.pixels(),
+            "连字行局部重绘必须与整屏重绘逐像素一致"
+        );
+    }
+
+    #[test]
+    fn cpu_shaping_keeps_wide_combining_fallback_and_emoji_unchanged() {
+        let fonts = crate::test_support::require_test_fonts();
+        let theme = Theme::default();
+        let cols = 12;
+        let mut frame = blank_frame(cols, 1);
+        frame.full = true;
+        let mut wide = CellData::default();
+        wide.ch = '你' as u32;
+        wide.fg = 0x00ff_ffff;
+        wide.bg = theme.bg();
+        wide.flags = flags::WIDE_CHAR;
+        frame.put(0, wide, None);
+        let mut spacer = CellData::default();
+        spacer.flags = flags::WIDE_CHAR_SPACER;
+        spacer.bg = theme.bg();
+        frame.put(1, spacer, None);
+        let mut comb = CellData::default();
+        comb.ch = 'x' as u32;
+        comb.fg = 0x00ff_ffff;
+        comb.bg = theme.bg();
+        frame.put_zerowidth(2, comb, None, &['\u{301}']);
+        let mut arrow = CellData::default();
+        arrow.ch = '→' as u32;
+        arrow.fg = 0x00ff_ffff;
+        arrow.bg = theme.bg();
+        frame.put(3, arrow, None);
+        let mut emoji = CellData::default();
+        emoji.ch = '😀' as u32;
+        emoji.fg = 0x00ff_ffff;
+        emoji.bg = theme.bg();
+        emoji.flags = flags::WIDE_CHAR;
+        frame.put(4, emoji, None);
+        let mut spacer2 = CellData::default();
+        spacer2.flags = flags::WIDE_CHAR_SPACER;
+        spacer2.bg = theme.bg();
+        frame.put(5, spacer2, None);
+
+        let mut disabled = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0);
+        let mut enabled = Renderer::new(fonts.clone(), cols, 1, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        disabled.draw_without_cursor(&frame);
+        enabled.draw_without_cursor(&frame);
+        assert_eq!(enabled.last_ligature_groups, 0);
+        assert_eq!(enabled.last_suppressed_cells, 0);
+        assert_eq!(
+            disabled.pixels(),
+            enabled.pixels(),
+            "CJK/宽字符/组合音标/回退/emoji 必须保持原逐字符路径"
+        );
+    }
+
+    #[test]
+    fn cpu_ligature_matches_gpu_reference_geometry_and_ink() {
+        let Some(fonts) = require_jetbrains_fonts() else {
+            return;
+        };
+        let theme = Theme::default();
+        let (cols, rows) = (4, 1);
+        let mut frame = blank_frame(cols, rows);
+        frame.full = true;
+        put_line(&mut frame, 0, "=>", 0x00ff_ffff, theme.bg());
+
+        let mut cpu = Renderer::new(fonts.clone(), cols, rows, theme.bg(), theme.cursor(), 1.0)
+            .with_ligatures(true);
+        cpu.draw_without_cursor(&frame);
+        assert_eq!(cpu.last_ligature_groups, 1);
+        assert_eq!(cpu.last_suppressed_cells, 1);
+
+        let Ok(gpu) = xtervo_render_wgpu::request_headless_gpu() else {
+            eprintln!("跳过 CPU/GPU 参考对比：当前环境没有 headless wgpu adapter");
+            return;
+        };
+        let paths = cpu.font_paths();
+        let mut gpu_renderer = xtervo_render_wgpu::GpuTextRenderer::with_font_paths(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            paths[0],
+            Some(std::path::Path::new(paths[1])),
+            Some(std::path::Path::new(paths[2])),
+            Some(std::path::Path::new(paths[3])),
+            xtervo_render_wgpu::AtlasConfig::default().with_ligatures(true),
+        )
+        .expect("create GPU renderer with CPU font paths");
+        let width = cpu.width as u32;
+        let height = cpu.height as u32;
+        let target = xtervo_render_wgpu::TextTarget::new(
+            &gpu.device,
+            xtervo_scene::PhysicalSize { width, height },
+        )
+        .expect("GPU text target");
+        let viewport = xtervo_scene::Viewport {
+            cell_w: cpu.cell_w as f32,
+            cell_h: cpu.cell_h as f32,
+            cols,
+            rows,
+        };
+        let scene = xtervo_scene::scene_from_frame(&frame, viewport);
+        let batch = scene.text_batch().expect("scene text batch");
+        let layout = xtervo_render_wgpu::TextLayout {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            cell_width: cpu.cell_w as f32,
+            cell_height: cpu.cell_h as f32,
+            font_size_px: cpu.font_size().round().clamp(1.0, u16::MAX as f32) as u16,
+            baseline: cpu.baseline() as f32,
+            default_background: Some(theme.bg() & 0x00ff_ffff),
+        };
+        let bg = theme.bg();
+        let clear = [
+            ((bg >> 16) & 0xff) as u8,
+            ((bg >> 8) & 0xff) as u8,
+            (bg & 0xff) as u8,
+            255,
+        ];
+        let (stats, geometry) = gpu_renderer
+            .render_with_geometry(
+                &target,
+                clear,
+                &[xtervo_render_wgpu::TextSection::new(batch, layout)],
+            )
+            .expect("GPU render with shaping");
+        assert_eq!(stats.ligature_quads, 1);
+        assert_eq!(stats.suppressed_cells, 1);
+        assert_eq!(stats.glyph_quads, 1);
+        assert_eq!(geometry.glyphs.len(), 1);
+        let rect = geometry.glyphs[0].rect;
+        let second_x = (cpu.cell_w as f32).round();
+        assert!(
+            rect[0] < second_x && rect[0] + rect[2] > second_x,
+            "GPU 连字 quad {:?} 应跨过格边界 x={second_x}",
+            rect
+        );
+        assert!(rect[2] > cpu.cell_w as f32);
+
+        let reference = xtervo_render_wgpu::rasterize_reference(
+            width,
+            height,
+            clear,
+            &geometry,
+            gpu_renderer.atlas(),
+        );
+        let bg_px = pack(theme.bg());
+        let mut cpu_left = 0usize;
+        let mut cpu_right = 0usize;
+        let mut gpu_left = 0usize;
+        let mut gpu_right = 0usize;
+        let mut xor = 0usize;
+        let mut either = 0usize;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let index = y * width as usize + x;
+                let cpu_ink = cpu.pixels()[index] != bg_px;
+                let off = index * 4;
+                let gpu_ink = &reference.rgba[off..off + 4] != &clear[..];
+                if cpu_ink {
+                    if x < cpu.cell_w {
+                        cpu_left += 1;
+                    } else if x < 2 * cpu.cell_w {
+                        cpu_right += 1;
+                    }
+                }
+                if gpu_ink {
+                    if x < cpu.cell_w {
+                        gpu_left += 1;
+                    } else if x < 2 * cpu.cell_w {
+                        gpu_right += 1;
+                    }
+                }
+                if cpu_ink || gpu_ink {
+                    either += 1;
+                    if cpu_ink != gpu_ink {
+                        xor += 1;
+                    }
+                }
+            }
+        }
+        assert!(cpu_left > 0 && cpu_right > 0, "CPU 连字应覆盖两格");
+        assert!(gpu_left > 0 && gpu_right > 0, "GPU 参考连字应覆盖两格");
+        let iou = if either == 0 {
+            0.0
+        } else {
+            (either - xor) as f64 / either as f64
+        };
+        eprintln!(
+            "CPU/GPU ref ligature ink: cpu=({cpu_left},{cpu_right}) \
+             gpu=({gpu_left},{gpu_right}) iou={iou:.4} xor={xor} either={either}"
+        );
+        assert!(
+            iou >= 0.95,
+            "CPU 与 GPU 参考几何的 ink mask IoU 过低: {iou:.4} (xor={xor}, either={either})"
+        );
     }
 }

@@ -18,8 +18,18 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   `=>`/`!=` 等）连字映射回 cell：首格画一个 shaped glyph、覆盖格抑制逐字符
   glyph，背景/选择/下划线/光标位置不变。atlas 增加 glyph-id key（字符 key
   保留），仍复用 R8 mask、分页/LRU/CPU mirror。关闭时逐字符路径逐字节一致；
-  开启时 partial damage 扩成脏行整宽横带，保证与 full redraw 一致。CPU 回退
-  路径仍未 shaping，COLR/COLRv1/SVG 未实现（Slice B/C/D）。
+  开启时 partial damage 扩成脏行整宽横带，保证与 full redraw 一致。
+  （Slice B 之前 CPU 路径未 shaping。）
+
+- CPU 回退文字新增**可选**主字体 ASCII 连字 shaping（默认关闭，
+  `XTERVO_CPU_LIGATURES=1` 开启；truthy 解析与 `XTERVO_GPU_LIGATURES` 一致，
+  其余值保持关闭）。复用同一 `harfrust 0.12` 与 Slice A 相同的 row run 聚合/
+  cluster→cell 映射：仅主字体覆盖的单列可打印 ASCII 参与 shaping；JetBrains
+  Mono `=>`/`!=` 等 conventional/contextual 连字跨两格只画一个可见 glyph，
+  覆盖格抑制逐字符 glyph，但背景/选区/下划线/光标位置和行级 damage 语义不变。
+  CJK/宽字符/组合音标/回退/emoji 保持原逐字符路径；关闭时逐字符路径逐字节
+  一致，不调用 shaper、不读/保留字体 bytes。新增 CPU 与 GPU 参考几何/ink
+  对比测试。COLR/COLRv1/SVG 仍未实现（Slice C/D）。
 
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab

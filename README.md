@@ -293,8 +293,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）。GPU-native 路径可用
   `XTERVO_GPU_LIGATURES=1` 开启主字体 ASCII 连字 shaping（默认关；关闭时与
-  逐字符路径逐字节一致）；CPU 回退路径仍不 shaping。COLR/COLRv1/SVG 彩色
-  emoji 仍会回落单色/占位。
+  逐字符路径逐字节一致）；CPU 回退路径提供同样的可选主字体 shaping（默认关），
+  用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR/COLRv1/SVG
+  彩色 emoji 仍会回落单色/占位。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
   ibus-libpinyin 与 X11 fcitx5 XIM 也已单独回归，Wayland 候选窗可见性和 Settings 焦点边界

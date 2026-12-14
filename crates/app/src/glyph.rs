@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use fontdue::{Font, FontSettings};
+use harfrust::{script, Direction, Feature, FontRef, ShapeOptions, ShaperData, Tag, UnicodeBuffer};
 use owned_ttf_parser::{AsFaceRef, OwnedFace, RasterImageFormat};
 
 pub const ATLAS_W: usize = 1024;
@@ -39,6 +40,50 @@ pub enum Style {
     Italic,
     BoldItalic,
 }
+
+/// One positioned glyph from a shaped primary-face run, in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapedGlyph {
+    pub id: u16,
+    /// Horizontal offset from the pen at the start of its cluster.
+    pub x: f32,
+    /// Advance width in pixels.
+    pub advance: f32,
+}
+
+/// One cluster emitted by the shaper, with its UTF-8 byte range in the run.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedCluster {
+    pub source_start: u32,
+    pub source_end: u32,
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+impl ShapedCluster {
+    /// A single-glyph cluster that consumed multiple source characters.
+    pub(crate) fn ligature(&self) -> Option<ShapedGlyph> {
+        if self.source_end.saturating_sub(self.source_start) < 2 || self.glyphs.len() != 1 {
+            return None;
+        }
+        self.glyphs.first().copied()
+    }
+}
+
+/// Result of shaping one text run with the primary face.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedRun {
+    pub clusters: Vec<ShapedCluster>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ShapeCacheKey {
+    px: u16,
+    style: Style,
+    text: String,
+}
+
+/// Bounds CPU shaping-cache host memory (same limit as Slice A on the GPU).
+const SHAPE_CACHE_CAPACITY: usize = 512;
 
 impl Style {
     #[inline]
@@ -857,12 +902,21 @@ fn resolve_family(family: &str, weight: u16) -> Option<[String; 4]> {
 }
 
 /// 取第 `index` 个 face，缺失时回退到 `fallback` 那份文件（不画 tofu、不 panic）。
-fn load_face(paths: &[String; 4], index: usize, fallback: usize) -> Option<Font> {
-    load_font(&paths[index]).or_else(|| load_font(&paths[fallback]))
+///
+/// 同时返回实际解析成功的文件路径，供 CPU shaping 读取**真正的** face bytes；
+/// 否则缺失字重时按请求路径读文件会失败或拿到错误 face 的 glyph id。
+fn load_face(paths: &[String; 4], index: usize, fallback: usize) -> Option<(Font, String)> {
+    if let Some(font) = load_font(&paths[index]) {
+        return Some((font, paths[index].clone()));
+    }
+    load_font(&paths[fallback]).map(|font| (font, paths[fallback].clone()))
 }
 
 pub struct FontSet {
     faces: [Font; 4],
+    /// 实际加载成功的四个 face 文件路径（样式缺失时指向回退文件），
+    /// CPU shaping 只在这里读取 bytes；默认关闭时不读、不保留。
+    face_paths: [String; 4],
     /// 回退链：首次遇到主字体缺字时才建立（只建立空壳，字体本身仍逐个按需解析）。
     fallback: OnceLock<Fallback>,
     /// 实际光栅化字号（逻辑字号 × `render_scale`）。
@@ -930,7 +984,7 @@ impl FontSet {
                 continue;
             };
 
-            let metrics = &regular;
+            let metrics = &regular.0;
             let adv = metrics.metrics('M', px).advance_width + opts.letter_spacing;
             let line = metrics.horizontal_line_metrics(px)?;
             let cell_w = adv.round().max(1.0) as usize;
@@ -942,16 +996,24 @@ impl FontSet {
             let baseline = line.ascent.round() as i32 + 1 + (extra / 2.0).round() as i32;
 
             // 字重 ≥600：默认文本也用粗体 face，配置字重才真的“看得见”。
-            let faces = if opts.weight >= 600 {
-                [load_face(&paths, 1, 0)?, bold, italic, bold_italic]
+            let (faces, face_paths) = if opts.weight >= 600 {
+                let (bold_regular, bold_regular_path) = load_face(&paths, 1, 0)?;
+                (
+                    [bold_regular, bold.0, italic.0, bold_italic.0],
+                    [bold_regular_path, bold.1, italic.1, bold_italic.1],
+                )
             } else {
-                [regular, bold, italic, bold_italic]
+                (
+                    [regular.0, bold.0, italic.0, bold_italic.0],
+                    [regular.1, bold.1, italic.1, bold_italic.1],
+                )
             };
 
             // 回退字体按需加载：这里连候选列表都还没建立，只显示 ASCII 的会话
             // 不解析任何 CJK/符号字体（wqy-microhei 解析后约占 170 MB）。
             return Some(Self {
                 faces,
+                face_paths,
                 fallback: OnceLock::new(),
                 size: px,
                 cell_w,
@@ -1376,9 +1438,18 @@ pub struct GlyphCache {
     row_h: usize,
     /// (字符, 样式, 占格数)：同一字符可能在 1 格/2 格上下文里缩放不同。
     map: HashMap<(char, Style, u8), Option<Glyph>>,
+    /// 主字体 shaping 后的 glyph id 缓存；与字符 key 分开，避免连字 glyph id
+    /// 和首字符的 char-key 缓存别名。与 `map` 共用 atlas 与清理生命周期。
+    glyph_id_map: HashMap<(u16, Style), Option<Glyph>>,
     /// 彩色 emoji 独立缓存：不占单通道 atlas，命中不重复读字体/解 PNG/缩放。
     /// 键不含样式：彩色位图没有字重/斜体，粗体 emoji 复用同一份像素。
     color_map: HashMap<(char, u8), Option<ColorGlyph>>,
+    /// 主字体 bytes / harfrust 数据只在真正运行 CPU shaping 时按 style 惰性加载。
+    shape_bytes: [Option<Vec<u8>>; 4],
+    shape_bytes_loaded: [bool; 4],
+    shape_data: [Option<ShaperData>; 4],
+    /// shaped run 缓存；`None` 记录“无法 shaping”，避免每帧重复运算。
+    shape_cache: HashMap<ShapeCacheKey, Option<ShapedRun>>,
     pub rasterized: u64,
     pub atlas_full: u64,
     pub color_decodes: u64,
@@ -1393,7 +1464,12 @@ impl Default for GlyphCache {
             pen_y: 0,
             row_h: 0,
             map: HashMap::with_capacity(512),
+            glyph_id_map: HashMap::with_capacity(64),
             color_map: HashMap::with_capacity(128),
+            shape_bytes: std::array::from_fn(|_| None),
+            shape_bytes_loaded: [false; 4],
+            shape_data: std::array::from_fn(|_| None),
+            shape_cache: HashMap::new(),
             rasterized: 0,
             atlas_full: 0,
             color_decodes: 0,
@@ -1409,7 +1485,12 @@ impl GlyphCache {
 
     #[allow(dead_code)]
     pub fn cached_count(&self) -> usize {
-        self.map.len()
+        self.map.len() + self.glyph_id_map.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shape_cache_len(&self) -> usize {
+        self.shape_cache.len()
     }
 
     /// 取字形；`span` 是该格在网格里占的格数（宽字符/emoji = 2）。
@@ -1434,6 +1515,7 @@ impl GlyphCache {
 
     fn clear_mono_atlas(&mut self) {
         self.map.clear();
+        self.glyph_id_map.clear();
         self.atlas.fill(0);
         self.pen_x = 0;
         self.pen_y = 0;
@@ -1445,12 +1527,154 @@ impl GlyphCache {
     /// 丢弃只会让后续字形多一次栅格化，不影响当前帧已经画出的像素；正常会话
     /// 远达不到上限，因此不会触发。
     fn enforce_limits(&mut self) {
-        if self.map.len() > MAX_MONO_GLYPHS {
+        if self.map.len() + self.glyph_id_map.len() > MAX_MONO_GLYPHS {
             self.clear_mono_atlas();
         }
         if self.color_map.len() > MAX_COLOR_GLYPHS {
             self.color_map.clear();
         }
+    }
+
+    /// 取主字体里按 glyph id 指定的字形（连字/上下文替换）。
+    ///
+    /// 与 Slice A GPU atlas 的 `ensure_glyph_id` 对齐：glyph id 只对主字体
+    /// face 有效，不走回退链；id 0/越界返回 `None` 而不是让 fontdue 越界。
+    pub fn get_glyph_id(&mut self, fonts: &FontSet, glyph_id: u16, style: Style) -> Option<Glyph> {
+        let key = (glyph_id, style);
+        if let Some(g) = self.glyph_id_map.get(&key) {
+            return *g;
+        }
+        if self.map.len() + self.glyph_id_map.len() >= MAX_MONO_GLYPHS {
+            self.clear_mono_atlas();
+        }
+        let font = &fonts.faces[style.idx()];
+        let glyph = if glyph_id == 0 || glyph_id >= font.glyph_count() {
+            None
+        } else {
+            let (metrics, bitmap) = font.rasterize_indexed(glyph_id, fonts.size);
+            if metrics.width == 0 || metrics.height == 0 {
+                None
+            } else {
+                self.insert_bitmap(metrics, &bitmap)
+            }
+        };
+        self.glyph_id_map.insert(key, glyph);
+        self.enforce_limits();
+        glyph
+    }
+
+    fn load_shape_bytes(&mut self, fonts: &FontSet, style: Style) {
+        let index = style.idx();
+        if self.shape_bytes_loaded[index] {
+            return;
+        }
+        self.shape_bytes_loaded[index] = true;
+        self.shape_bytes[index] = std::fs::read(&fonts.face_paths[index]).ok();
+    }
+
+    /// Shapes one primary-face run; returns `None` when shaping is unavailable
+    /// or the face has no valid bytes. Results (including `None`) are cached
+    /// per `(px, style, text)` with the same 512-entry cap as Slice A.
+    pub(crate) fn shape_run(
+        &mut self,
+        fonts: &FontSet,
+        text: &str,
+        px: u16,
+        style: Style,
+    ) -> Option<ShapedRun> {
+        if text.len() < 2 {
+            return None;
+        }
+        let px = px.max(1);
+        let key = ShapeCacheKey {
+            px,
+            style,
+            text: text.to_owned(),
+        };
+        if let Some(cached) = self.shape_cache.get(&key) {
+            return cached.clone();
+        }
+        let shaped = self.shape_run_uncached(fonts, text, px, style);
+        if self.shape_cache.len() >= SHAPE_CACHE_CAPACITY {
+            self.shape_cache.clear();
+        }
+        self.shape_cache.insert(key, shaped.clone());
+        shaped
+    }
+
+    fn shape_run_uncached(
+        &mut self,
+        fonts: &FontSet,
+        text: &str,
+        px: u16,
+        style: Style,
+    ) -> Option<ShapedRun> {
+        self.load_shape_bytes(fonts, style);
+        let index = style.idx();
+        let glyph_count = fonts.faces[index].glyph_count();
+        let bytes = self.shape_bytes[index].as_deref()?;
+        let font = FontRef::from_index(bytes, 0).ok()?;
+        // Match Slice A: HarfBuzz shapes in font units scaled to px with 6
+        // fractional bits, enabling the same liga/clig/calt features.
+        let scale = i32::from(px.max(1)) * 64;
+        let features = [
+            Feature::new(Tag::new(b"liga"), 1, ..),
+            Feature::new(Tag::new(b"clig"), 1, ..),
+            Feature::new(Tag::new(b"calt"), 1, ..),
+        ];
+        let data = self.shape_data[index].get_or_insert_with(|| ShaperData::new(&font));
+        let shaper = data.shaper(&font).build();
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.set_direction(Direction::LeftToRight);
+        buffer.set_script(script::LATIN);
+        let shaped = shaper.shape(
+            buffer,
+            ShapeOptions::new().scale(Some(scale)).features(&features),
+        );
+        let infos = shaped.glyph_infos();
+        let positions = shaped.glyph_positions();
+        if infos.len() != positions.len() {
+            return None;
+        }
+        let mut clusters = Vec::new();
+        let mut glyph_index = 0usize;
+        while glyph_index < infos.len() {
+            let start = infos[glyph_index].cluster;
+            let mut next = glyph_index + 1;
+            while next < infos.len() && infos[next].cluster == start {
+                next += 1;
+            }
+            let stop = if next < infos.len() {
+                infos[next].cluster
+            } else {
+                text.len() as u32
+            };
+            if stop <= start || stop as usize > text.len() {
+                return None;
+            }
+            let mut glyphs = Vec::with_capacity(next - glyph_index);
+            for index in glyph_index..next {
+                let id = u16::try_from(infos[index].glyph_id).ok()?;
+                if id == 0 || id >= glyph_count {
+                    return None;
+                }
+                let position = &positions[index];
+                let x = position.x_offset as f32 / 64.0;
+                let advance = position.x_advance as f32 / 64.0;
+                if !(x.is_finite() && advance.is_finite()) {
+                    return None;
+                }
+                glyphs.push(ShapedGlyph { id, x, advance });
+            }
+            clusters.push(ShapedCluster {
+                source_start: start,
+                source_end: stop,
+                glyphs,
+            });
+            glyph_index = next;
+        }
+        Some(ShapedRun { clusters })
     }
 
     /// 取彩色 emoji 位图；`span` 与单色字形一致（通常 2 格，`❤`+VS16 为 1 格）。
@@ -2203,5 +2427,61 @@ mod tests {
             "回退链候选过少: {}",
             fonts.fallback_len()
         );
+    }
+
+    #[test]
+    fn cpu_shape_run_jetbrains_mono_produces_ligatures() {
+        let Some(fonts) = fonts() else { return };
+        if !fonts.font_path.to_lowercase().contains("jetbrains") {
+            eprintln!("跳过：主字体不是 JetBrains Mono（{}）", fonts.font_path);
+            return;
+        }
+        let mut cache = GlyphCache::default();
+        let px = fonts.size.round().max(1.0) as u16;
+        for text in ["=>", "!="] {
+            let run = cache
+                .shape_run(&fonts, text, px, Style::Regular)
+                .unwrap_or_else(|| panic!("JetBrains Mono 应能 shape {text:?}"));
+            assert!(!run.clusters.is_empty());
+            assert_eq!(cache.shape_cache_len(), 1, "shaped run 应缓存");
+            let cached = cache
+                .shape_run(&fonts, text, px, Style::Regular)
+                .expect("缓存命中");
+            assert_eq!(cached.clusters.len(), run.clusters.len());
+            // JetBrains Mono `=>`/`!=` 走 calt contextual substitution：
+            // 每个 source cluster 一个 glyph（前导格变空 glyph，末格变 ligature）。
+            assert_eq!(
+                run.clusters.len(),
+                text.len(),
+                "contextual 替换应一字符一 cluster"
+            );
+            let mut visible = 0usize;
+            for (index, cluster) in run.clusters.iter().enumerate() {
+                assert_eq!(cluster.source_start as usize, index);
+                assert_eq!(cluster.source_end as usize, index + 1);
+                assert_eq!(cluster.glyphs.len(), 1, "每格应只有一个 shaped glyph");
+                let ch = text.as_bytes()[index] as char;
+                let nominal = fonts.face(Style::Regular).lookup_glyph_index(ch);
+                assert_ne!(
+                    cluster.glyphs[0].id, nominal,
+                    "{text:?} 的 {index} 格应被 shaping 替换"
+                );
+                if let Some(g) = cache.get_glyph_id(&fonts, cluster.glyphs[0].id, Style::Regular) {
+                    visible += 1;
+                    if index + 1 == text.len() {
+                        assert!(
+                            g.w as usize > fonts.cell_w,
+                            "ligature glyph 位图应宽于单格: g={g:?} cell_w={}",
+                            fonts.cell_w
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                visible, 1,
+                "{text:?} 应只有一个可见 glyph（前导格为空 glyph）"
+            );
+            cache.shape_cache.clear();
+        }
     }
 }
