@@ -42,7 +42,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use xtervo_graphics::{PlacementId, Rect, SourceId};
-use xtervo_scene::{DrawItem, ImageInstance, PhysicalSize, Scene};
+use xtervo_scene::{DamageRect, DrawItem, ImageInstance, PhysicalSize, Scene};
 
 use crate::text::{FrameStats, GpuTextRenderer, TextRenderError, TextSection, TextTarget};
 use crate::FRAME_FORMAT;
@@ -654,6 +654,48 @@ fn ensure_vertex_buffer(
     true
 }
 
+/// Expands a partial damage rectangle to full-width row bands whenever a
+/// shaped multi-cell ligature in the previous or current frame overlaps the
+/// damaged vertical range.
+///
+/// A ligature's ink can span neighbouring cells, and stale ink from a ligature
+/// that disappeared in the new frame can survive a cell-sized scissor. Clearing
+/// and redrawing the entire row guarantees the partial result matches a full
+/// redraw. Rows with no shaped clusters are returned untouched so per-cell
+/// damage scissoring keeps its incremental cost.
+fn expand_damage_for_shaped_rows(
+    rect: [u32; 4],
+    size: PhysicalSize,
+    previous: &[DamageRect],
+    current: &[DamageRect],
+) -> [u32; 4] {
+    let [_, damage_y, _, damage_h] = rect;
+    let damage_bottom = damage_y.saturating_add(damage_h);
+    let mut top = damage_y;
+    let mut bottom = damage_bottom;
+    let mut touched_shaped_row = false;
+    for region in previous.iter().chain(current.iter()) {
+        if region.is_empty() {
+            continue;
+        }
+        let region_bottom = region.y.saturating_add(region.h);
+        if region.y < damage_bottom && damage_y < region_bottom {
+            touched_shaped_row = true;
+            top = top.min(region.y);
+            bottom = bottom.max(region_bottom);
+        }
+    }
+    if !touched_shaped_row {
+        return rect;
+    }
+    let top = top.min(size.height);
+    let bottom = bottom.min(size.height);
+    if bottom <= top {
+        return rect;
+    }
+    [0, top, size.width, bottom - top]
+}
+
 /// Textured-quad renderer sharing the offscreen [`TextTarget`] and wgpu
 /// device/queue with [`GpuTextRenderer`].
 pub struct GpuImageRenderer {
@@ -1049,7 +1091,7 @@ impl GpuImageRenderer {
         // Damage-scissored path: the bounding rectangle is cleared and both
         // text and image passes are clipped to it. Undamaged pixels stay in the
         // target. A missing/empty damage region keeps the existing full path.
-        let damage_rect = if !scene.damage.full {
+        let base_damage_rect = if !scene.damage.full {
             scene
                 .damage
                 .bounds()
@@ -1060,6 +1102,24 @@ impl GpuImageRenderer {
         };
 
         let prepared = text.prepare(target, sections)?;
+        let ligature_regions = if text.ligatures_enabled() {
+            prepared.geometry().ligature_regions.clone()
+        } else {
+            Vec::new()
+        };
+        // Multi-cell ligatures paint outside a single changed cell (and old
+        // ligature ink may outlive the cluster that produced it). Expand
+        // partial damage to the full width of any touched shaped row here so
+        // direct callers of `render_scene` do not need to replicate shaping
+        // damage rules. Rows without shaped clusters keep their tight scissor.
+        let damage_rect = base_damage_rect.map(|rect| {
+            if text.ligatures_enabled() {
+                let previous = target.previous_ligature_regions();
+                expand_damage_for_shaped_rows(rect, size, &previous, &ligature_regions)
+            } else {
+                rect
+            }
+        });
         let text_passes = if prepared.glyph_count() > 0 { 2 } else { 1 };
         let (text_draw_calls, below, above) = if let Some(rect) = damage_rect {
             let backgrounds = text.draw_backgrounds_damaged(target, clear, &prepared, rect)?;
@@ -1075,6 +1135,24 @@ impl GpuImageRenderer {
             (calls, below, above)
         };
         let (text_stats, _geometry) = text.finish(prepared, text_draw_calls, text_passes);
+        // Keep the last ligature footprints per target. A partial frame only
+        // repaints its damaged rows, so old shaped regions on untouched rows
+        // must survive until a later frame damages those rows. Full frames
+        // overwrite the whole target and replace the set wholesale.
+        let next_ligature_regions = if let Some(rect) = damage_rect {
+            let drawn_top = rect[1];
+            let drawn_bottom = rect[1].saturating_add(rect[3]);
+            let overlaps_drawn_rows = |region: &DamageRect| {
+                region.y < drawn_bottom && drawn_top < region.y.saturating_add(region.h)
+            };
+            let mut next = target.previous_ligature_regions();
+            next.retain(|region| !overlaps_drawn_rows(region));
+            next.extend(ligature_regions.into_iter().filter(overlaps_drawn_rows));
+            next
+        } else {
+            ligature_regions
+        };
+        target.set_previous_ligature_regions(next_ligature_regions);
 
         Ok(SceneLayerStats {
             text: Some(text_stats),
@@ -1309,6 +1387,60 @@ mod tests {
         assert_eq!(layers.above[0].placement_id, PlacementId(3));
         assert!(layers.above[0].above_text);
         assert_eq!(layers.above[0].policy, CompositePolicy::AboveText);
+    }
+
+    #[test]
+    fn ligature_damage_expansion_only_touches_touched_shaped_rows() {
+        let size = PhysicalSize {
+            width: 200,
+            height: 100,
+        };
+        let shaped_row0 = DamageRect::new(10, 0, 20, 22);
+        let shaped_row2 = DamageRect::new(30, 44, 20, 22);
+        let current = [shaped_row0];
+
+        // No shaped clusters: the caller's cell damage stays tight.
+        let cell_damage = [20, 0, 10, 22];
+        assert_eq!(
+            expand_damage_for_shaped_rows(cell_damage, size, &[], &[]),
+            cell_damage
+        );
+
+        // Damage on a non-shaped row is not expanded even when another row
+        // contains a ligature cluster.
+        let other_row_damage = [40, 44, 10, 22];
+        assert_eq!(
+            expand_damage_for_shaped_rows(other_row_damage, size, &[], &[shaped_row0]),
+            other_row_damage
+        );
+        assert_eq!(
+            expand_damage_for_shaped_rows(other_row_damage, size, &[], &[shaped_row2]),
+            [0, 44, 200, 22]
+        );
+
+        // A current shaped row intersecting cell damage expands to full width
+        // over the whole shaped row, including pixels above a mid-row cursor
+        // damage rectangle.
+        let mid_row_damage = [20, 10, 10, 4];
+        assert_eq!(
+            expand_damage_for_shaped_rows(mid_row_damage, size, &[], &current),
+            [0, 0, 200, 22]
+        );
+
+        // Previous-frame shaped ink must be invalidated even after the new
+        // frame has no shaped cluster (`=>` -> `=a`).
+        assert_eq!(
+            expand_damage_for_shaped_rows(mid_row_damage, size, &current, &[]),
+            [0, 0, 200, 22]
+        );
+
+        // Expansion clamps to the target bounds.
+        let beyond_target = [20, 90, 10, 20];
+        let shaped_beyond = [DamageRect::new(10, 90, 20, 22)];
+        assert_eq!(
+            expand_damage_for_shaped_rows(beyond_target, size, &[], &shaped_beyond),
+            [0, 90, 200, 10]
+        );
     }
 
     #[test]

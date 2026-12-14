@@ -26,14 +26,17 @@
 - 默认关闭：`AtlasConfig.ligatures = false`；app 用
   `XTERVO_GPU_LIGATURES=1` 开启。关闭时 build_frame 不分配 shaping plan、
   不调用 shaper，输出与旧逐字符路径一致。
-- damage：开启 shaping 时 app 把 partial damage 扩成覆盖脏行的整宽横带，并
-  保留整行 cell；保证连字跨格时 partial redraw 与 full redraw 像素一致。
-  未开启时仍按 cell damage 过滤。
+- damage：开启 shaping 时公开合成入口 `GpuImageRenderer::render_scene` 自行把
+  命中 shaped 行（当前帧或上一帧的 shaped cluster）的 partial damage 扩成整行
+  整宽横带，非 shaped 行仍保持 cell 级 scissor；`=>` 改成 `=a` 只有第二格
+  damage 时也与 full redraw 逐像素一致。app 包装层仍保留整行 cell 过滤/横带
+  扩展；未开启时仍按 cell damage 过滤。
 - 缓存：shaped run 按 `(px, style, text)` 缓存（上限 512 条）；连续相同行不重复
   shaping。字体 bytes 只在开启 shaping 时保留（每 style 一份）。
 - 测试：`gpu_text.rs` 新增 no-ligature 字节一致、JBM `=>` 单 glyph 跨两格 +
-  选中背景 + GPU/CPU 参考像素、shaped damage 对齐；`gpu_native.rs` 新增整行
-  damage 过滤/横带扩展单测。
+  选中背景 + GPU/CPU 参考像素、公开 `render_scene` 入口 cell 级 damage（含旧
+  连字消失/新连字出现/跨过省略 shaped 行的 partial frame）与 full redraw 逐
+  像素一致；`gpu_native.rs` 新增整行 damage 过滤/横带扩展单测。
 - 仍未做：CPU path shaping（Slice B）、RGBA color atlas / COLR v0（Slice C）、
   COLR v1 / SVG（Slice D）；`config.toml` 尚无 ligatures 字段，仅 env。
 

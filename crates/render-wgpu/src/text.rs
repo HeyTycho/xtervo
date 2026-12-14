@@ -21,9 +21,10 @@
 //! cursor and z-order composition are intentionally out of scope.
 
 use std::fmt;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use xtervo_scene::{PhysicalSize, TextBatch, TextCell};
+use xtervo_scene::{DamageRect, PhysicalSize, TextBatch, TextCell};
 
 use crate::atlas::{
     discover_font_path, AtlasConfig, AtlasError, AtlasStats, FontMetrics, FontStyle, GlyphAtlas,
@@ -332,6 +333,12 @@ pub struct TextTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: PhysicalSize,
+    /// Known pixel footprints of multi-cell ligature clusters that may have
+    /// ink in this target's current pixels. Partial frames retain footprints
+    /// on untouched rows and replace drawn rows; full frames replace the set.
+    /// Used to invalidate old shaped ink that would otherwise survive outside
+    /// a cell-sized damage rectangle.
+    previous_ligature_regions: Mutex<Vec<DamageRect>>,
 }
 
 impl TextTarget {
@@ -356,6 +363,7 @@ impl TextTarget {
             texture,
             view,
             size,
+            previous_ligature_regions: Mutex::new(Vec::new()),
         })
     }
 
@@ -369,6 +377,22 @@ impl TextTarget {
 
     pub fn size(&self) -> PhysicalSize {
         self.size
+    }
+
+    /// Ligature footprints that may still be present in this target. Empty
+    /// unless shaping produced a multi-cell cluster in a rendered frame.
+    pub(crate) fn previous_ligature_regions(&self) -> Vec<DamageRect> {
+        self.previous_ligature_regions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_previous_ligature_regions(&self, regions: Vec<DamageRect>) {
+        *self
+            .previous_ligature_regions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = regions;
     }
 
     /// GPU memory of the RGBA target, in bytes.
@@ -408,6 +432,9 @@ pub struct TextGeometry {
     pub searched_cells: u64,
     pub placeholder_quads: u64,
     pub ligature_quads: u64,
+    /// Pixel footprint of each multi-cell ligature cluster in this frame.
+    /// Empty when shaping is disabled or no substitution merged cells.
+    pub ligature_regions: Vec<DamageRect>,
     pub suppressed_cells: u64,
 }
 
@@ -953,6 +980,18 @@ fn build_frame(
                 Some(CellShape::Start { glyphs, span_cells }) => {
                     frame.ligature_quads += 1;
                     let cluster_width = layout.cell_width * f32::from(*span_cells);
+                    let left = x0.max(0.0).floor() as u32;
+                    let top = y0.max(0.0).floor() as u32;
+                    let right = (x0 + cluster_width).max(0.0).ceil() as u32;
+                    let bottom = (y0 + layout.cell_height).max(0.0).ceil() as u32;
+                    if right > left && bottom > top {
+                        frame.ligature_regions.push(DamageRect::new(
+                            left,
+                            top,
+                            right - left,
+                            bottom - top,
+                        ));
+                    }
                     for planned in glyphs {
                         let ensured = ensure_glyph_id(
                             atlas,
@@ -1445,7 +1484,9 @@ impl GpuTextRenderer {
     ) -> Result<(FrameStats, TextGeometry), TextRenderError> {
         let prepared = self.prepare(target, sections)?;
         let draw_calls = self.draw_prepared_all(target, clear, &prepared)?;
-        Ok(self.finish(prepared, draw_calls, 1))
+        let (stats, geometry) = self.finish(prepared, draw_calls, 1);
+        target.set_previous_ligature_regions(geometry.ligature_regions.clone());
+        Ok((stats, geometry))
     }
 
     /// Builds and uploads one text frame without submitting any GPU work.
@@ -1580,6 +1621,7 @@ impl GpuTextRenderer {
             None,
         );
         self.queue.submit(Some(encoder.finish()));
+        target.set_previous_ligature_regions(prepared.geometry.ligature_regions.clone());
         Ok(draw_calls)
     }
 

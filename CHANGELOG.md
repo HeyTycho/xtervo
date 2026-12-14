@@ -18,8 +18,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   `=>`/`!=` 等）连字映射回 cell：首格画一个 shaped glyph、覆盖格抑制逐字符
   glyph，背景/选择/下划线/光标位置不变。atlas 增加 glyph-id key（字符 key
   保留），仍复用 R8 mask、分页/LRU/CPU mirror。关闭时逐字符路径逐字节一致；
-  开启时 partial damage 扩成脏行整宽横带，保证与 full redraw 一致。CPU 回退
-  路径仍未 shaping，COLR/COLRv1/SVG 未实现（Slice B/C/D）。
+  开启时公开 `render_scene` 入口按上一帧/当前帧 shaped 行把 partial damage
+  扩成整行横带（非 shaped 行保持 cell 级 scissor），app 包装层仍保留整行 cell
+  过滤，保证与 full redraw 逐像素一致。CPU 回退路径仍未 shaping，
+  COLR/COLRv1/SVG 未实现（Slice B/C/D）。
 
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab
