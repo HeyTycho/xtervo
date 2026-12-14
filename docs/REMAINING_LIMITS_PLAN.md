@@ -2,7 +2,8 @@
 
 更新时间：2026-12-14（Wayland DnD 取证）
 范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas 已完成；
-跨窗口 X11 已完成（Wayland DnD 仍缺）、发布签名/Flatpak 骨架已完成（发布分发仍缺）。
+跨窗口 X11 已完成（Wayland DnD 仍缺）、发布本地打包/容器验收与 Flatpak 元数据已完成
+（公开发布/账号/密钥/Flatpak 构建仍缺）。
 当前 **4 个未完成大项**：shaping+COLR/SVG、Wayland DnD、IME 矩阵、发布。
 滚动恢复已接线（session v3 opt-in；实现与剩余验收见 `docs/SCROLLBACK_RESTORE_PLAN.md`）。
 Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
@@ -97,11 +98,36 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
 
 - 已有 tar.gz/.deb/AppImage 脚本、AUR/Homebrew 文件；GPG 分离签名与
   `install-release.sh` 固定公钥验签已实现（默认未启用，需维护者 key）。
-- 待做：
-  - AppImage 上传 release + sha256；AUR/Homebrew 实际发布（账号）。
+- 2026-12-14 本地已验证（不发布、不联网下载 release 产物、无维护者账号/密钥）：
+  - `scripts/package.sh` 从当前树生成 tar.gz/.deb/`SHA256SUMS`，tar/.deb 内容、
+    `Depends` 与可复现性回归通过；
+  - AppImage：`packaging/appimage/build-appimage.sh` 固定 appimagetool 1.9.1 +
+    type2 runtime 20251108（SHA-256 校验），按 tarball
+    `SOURCE_DATE_EPOCH` 固定 AppDir mtime，二次构建逐字节一致；Ubuntu 22.04
+    干净容器（`--network none`）无 FUSE 运行 + Xvfb 首帧退出 GUI smoke 通过；
+  - tar.gz/.deb 在干净 Ubuntu 22.04 容器完成安装 → 升级（9.9.9 测试夹具）→
+    回滚/降级 → 卸载，配置保留；tar 默认 `~/.local` 与自定义 prefix、GUI
+    smoke 通过；
+  - `install-release.sh` 用本地 fake curl/release 目录离线验证安装 → 升级 →
+    `--rollback` → 二次回滚 → `--uninstall`（纯系统 PATH、不联网）、第二 prefix
+    （`XTERVO_PREFIX`/`--prefix`）与坏校验和拒绝安装；
+  - Flatpak 增加 `io.github.HeyTycho.Xtervo.metainfo.xml`，通过
+    `appstreamcli validate --no-net`（AppStream 0.15.2）、desktop 与 YAML
+    交叉校验；
+  - 新增可复现冒烟 `scripts/test_release_local.sh`（默认完整运行 85 项检查；跳过打包时 84 项）与干净容器镜像
+    `packaging/docker/Dockerfile.packaging-smoke`；`test_packaging.sh` /
+    `test_release_signing.sh` 回归通过；
+  - 确认 dist/target/AppImage/.deb/tar.gz/cargo-sources.json 未被 git 跟踪。
+- 待做（需要账号/密钥/网络/工具或真实环境）：
+  - AppImage 上传 release + 纳入 `SHA256SUMS`/签名顺序；AUR/Homebrew 实际发布
+    （账号）。
   - 发布签名落地：生成真实 key、配置 `XTERVO_GPG_PRIVATE_KEY` secret、发布
     公钥/指纹，并把签名设为 release 常规步骤（见 `docs/RELEASING.md` §4.6）。
   - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
-  - Flatpak：manifest 骨架已有（`packaging/flatpak/`），还缺 cargo-sources.json、
-    Flatpak CI、AppStream metainfo、宿主 shell/文件语义；Snap/APT 仓库后置。
-- 验收：干净容器安装/升级/回滚；签名失败拒绝安装；文档同步 packaging/README。
+  - Flatpak：manifest 与 metainfo 已就绪，但本地缺 `flatpak-builder`、
+    `org.freedesktop.Sdk//25.08`、`org.freedesktop.Sdk.Extension.rust-stable//25.08`
+    与 `cargo-sources.json`（生成器/依赖也不在）；还缺 Flatpak CI、宿主
+    shell/文件语义、`xdg_app_id` 统一；Snap/APT 仓库后置。不能宣称可安装。
+- 验收：干净容器安装/升级/回滚已本地验证；真实 release 上传/下载与签名失败
+  拒绝安装仍需在配置维护者账号/密钥后按 `docs/RELEASING.md` 补测；文档已同步
+  `packaging/README.md` 与 `packaging/flatpak/README.md`。

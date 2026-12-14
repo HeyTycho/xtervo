@@ -229,6 +229,7 @@ With `/dev/dri` xtervo uses the GPU (Skia); otherwise it falls back to `winit-so
 ./scripts/install.sh                  # install to $PREFIX (default ~/.local)
 ./scripts/install.sh --rollback       # roll back to the previous version
 ./scripts/test_packaging.sh           # package + clean-prefix install + upgrade/rollback/uninstall
+./scripts/test_release_local.sh       # local release smoke: AppImage + offline installer + Docker container + Flatpak metadata
 ```
 
 See [`docs/RELEASING.md`](docs/RELEASING.md) and [`packaging/README.md`](packaging/README.md)
@@ -387,12 +388,15 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   (curl | sh with SHA-256 verification), an AppImage build script, and AUR/Homebrew
   packaging files. Release artifacts optionally support detached GPG signatures
   (`SHA256SUMS.asc`; disabled by default, and `install-release.sh` can verify a
-  pinned public key/fingerprint). A Flatpak manifest skeleton lives in
-  `packaging/flatpak/` but is not built or published. AUR and Homebrew are **not
-  published yet**, and the AppImage is **not uploaded to a release**. Auto-update,
-  crash reporting/upload, Snap, and an APT repository are still not implemented;
-  release signing is implemented but off by default. Upgrades go through the new
-  tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
+  pinned public key/fingerprint). A Flatpak manifest skeleton with a locally
+  validated AppStream metainfo lives in `packaging/flatpak/`, but is not built or
+  published. Local verification covers reproducible AppImage builds and clean-container
+  runs, clean-container tar/.deb install/upgrade/rollback/uninstall, and the offline
+  `install-release.sh` flow (`scripts/test_release_local.sh`). AUR and Homebrew are
+  **not published yet**, and the AppImage is **not uploaded to a release**.
+  Auto-update, crash reporting/upload, Snap, and an APT repository are still not
+  implemented; release signing is implemented but off by default. Upgrades go through
+  the new tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
   Platform matrix: [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md). See
   [`packaging/README.md`](packaging/README.md).
 

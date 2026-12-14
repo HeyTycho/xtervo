@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Minimal clean Ubuntu image for local release/packaging smoke tests
+# (scripts/test_release_local.sh). It contains only the runtime libraries
+# declared by the .deb, the software-rendering fallbacks, and Xvfb for a
+# headless GUI smoke. The repository and release artifacts are mounted
+# read-only at test time; the container runs with --network none.
+ARG UBUNTU_VERSION=22.04
+FROM ubuntu:${UBUNTU_VERSION}
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        coreutils \
+        dpkg \
+        gzip \
+        tar \
+        libfontconfig1 \
+        libfreetype6 \
+        libgcc-s1 \
+        libgl1 \
+        libstdc++6 \
+        libudev1 \
+        libx11-6 \
+        libx11-xcb1 \
+        libxcursor1 \
+        libxi6 \
+        libxkbcommon0 \
+        libxkbcommon-x11-0 \
+        libxrandr2 \
+        fonts-dejavu-core \
+        xvfb \
+        x11-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --uid 1000 --shell /bin/bash tester
+USER tester
+ENV HOME=/home/tester
+WORKDIR /home/tester

@@ -109,15 +109,19 @@ field and opening a new tab returns to inheritance.
 ## Packaging and updates
 
 The repository ships tar.gz/.deb, `scripts/install-release.sh` (curl | sh with
-SHA-256 verification), an AppImage build script, and AUR/Homebrew packaging files.
-Release artifacts optionally support detached GPG signatures (`SHA256SUMS.asc`),
-and the installer can verify a pinned public key/fingerprint; signing is disabled
-by default until maintainers configure a key. A Flatpak manifest skeleton exists
-under `packaging/flatpak/` but is not built or published.
-AUR and Homebrew are **not published yet**, and the AppImage is **not uploaded to a
-release**. Auto-update, crash reporting/upload, Snap, an APT repository, and
-default-on release signing are still not implemented and have no buttons. Upgrades
-go through the new tarball's `install.sh` or a new `.deb`; rollback uses
+SHA-256 verification), an AppImage build script with pinned appimagetool/type2
+runtime versions, and AUR/Homebrew packaging files. Release artifacts optionally
+support detached GPG signatures (`SHA256SUMS.asc`), and the installer can verify a
+pinned public key/fingerprint; signing is disabled by default until maintainers
+configure a key. A Flatpak manifest skeleton with a locally validated AppStream
+metainfo exists under `packaging/flatpak/` but is not built or published (missing
+`flatpak-builder`, SDK/rust-stable extension, and `cargo-sources.json`).
+Local verification (`scripts/test_release_local.sh`) covers reproducible AppImage
+builds, clean-container AppImage/tar/.deb runs, and the offline `install-release.sh`
+lifecycle. AUR and Homebrew are **not published yet**, and the AppImage is **not
+uploaded to a release**. Auto-update, crash reporting/upload, Snap, an APT repository,
+and default-on release signing are still not implemented and have no buttons.
+Upgrades go through the new tarball's `install.sh` or a new `.deb`; rollback uses
 `install.sh --rollback`. See
 [Installation](installation.md), the
 [platform support matrix](https://github.com/HeyTycho/xtervo/blob/main/docs/PLATFORM_SUPPORT.md)

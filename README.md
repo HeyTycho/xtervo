@@ -207,6 +207,7 @@ export CARGO_HOME=$PWD/.cargo
 ./scripts/install.sh                  # 安装到 $PREFIX（默认 ~/.local）
 ./scripts/install.sh --rollback       # 回滚到上一版
 ./scripts/test_packaging.sh           # 打包 + 干净 prefix 安装 + 升级/回滚/卸载验证
+./scripts/test_release_local.sh       # 本地发布冒烟：AppImage + 离线安装器 + Docker 容器 + Flatpak 元数据
 ```
 
 发布流程、可复现构建细节见 [`docs/RELEASING.md`](docs/RELEASING.md) 与
@@ -313,9 +314,12 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；发布包支持可选 GPG 分离签名
   （`SHA256SUMS.asc`，默认未启用；安装器可用固定公钥+指纹验签），Flatpak
-  manifest 骨架在 `packaging/flatpak/`（未构建/未发布）。但 **AUR/Homebrew
-  尚未发布，AppImage 尚未上传 release**。自动更新、崩溃报告、Snap、APT 仓库
-  仍未实现；发布签名已实现但默认未启用。平台支持矩阵见
+  manifest 骨架在 `packaging/flatpak/`（AppStream metainfo 已通过本地校验，
+  未构建/未发布）。本地已验证 AppImage 可复现构建与干净容器运行，以及 tar/.deb
+  干净容器安装/升级/回滚/卸载、`install-release.sh` 离线流程
+  （`scripts/test_release_local.sh`）。但 **AUR/Homebrew 尚未发布，AppImage
+  尚未上传 release**。自动更新、崩溃报告、Snap、APT 仓库仍未实现；发布签名
+  已实现但默认未启用。平台支持矩阵见
   [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)。
 
 ## 反馈与许愿

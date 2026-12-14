@@ -202,6 +202,10 @@ sha256sum -c dist/SHA256SUMS
 3. 如果 Actions 不可用，手工上传 `dist/` 三个产物 + `SHA256SUMS`（如签名则再加
    `SHA256SUMS.asc`），body 粘贴同一份 release notes。
 4. 保留上一版本产物，不要覆盖同名文件。
+5. 当前 `release.yml` **仍不上传 AppImage**（只出 tar.gz/.deb/`xtervo-stripped`/
+   `SHA256SUMS`/可选 `.asc`）。AppImage 本地已可固定工具/runtime 复现构建并在
+   干净容器验证，但尚未接入 release 产物与 `SHA256SUMS`/签名顺序；本地验证命令
+   见 `packaging/README.md` 的「本地发布验证状态」。
 
 ### 4.6 可选发布签名（GPG detached）
 

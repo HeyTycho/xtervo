@@ -7,16 +7,22 @@
 #   XTERVO_APPIMAGE_OUT=/tmp/out ./packaging/appimage/build-appimage.sh
 #   XTERVO_TARBALL=dist/...tar.gz ./packaging/appimage/build-appimage.sh
 #   APPIMAGETOOL=/path/to/appimagetool ./packaging/appimage/build-appimage.sh
+#   APPIMAGETOOL_VERSION=1.9.1 ./packaging/appimage/build-appimage.sh
 #   KEEP_WORK=1 ./packaging/appimage/build-appimage.sh     # 保留 target/appimage-build/AppDir
 #
 # 说明：
 #   - 没有 dist tarball 时调用 scripts/package.sh（只出 tar.gz），与发布包同源；
 #   - AppDir 布局对齐 scripts/install.sh：usr/bin/xtervo、usr/share/xtervo、
 #     hicolor 图标与 desktop 项；
-#   - appimagetool 首次运行下载到 target/appimage-cache/（可执行文件，约 10MB），
-#     没有 FUSE 时用 APPIMAGE_EXTRACT_AND_RUN=1 运行；
+#   - appimagetool 固定为 1.9.1、type2 runtime 固定为 20251108，下载到
+#     target/appimage-cache/ 并校验 SHA-256；没有 FUSE 时用
+#     APPIMAGE_EXTRACT_AND_RUN=1 运行；
+#   - AppDir 内 mtime 固定为 tarball 的 SOURCE_DATE_EPOCH（缺省用 BUILD-INFO
+#     的 built 时间），同 tarball + 同工具/runtime 重复构建字节一致；
 #   - 不联网获取其它东西；脚本可在仓库根或任意目录运行。
 set -euo pipefail
+umask 022
+export LC_ALL=C TZ=UTC
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
@@ -39,9 +45,16 @@ usage() {
 环境变量:
   XTERVO_APPIMAGE_OUT  输出目录（默认 dist/）
   XTERVO_TARBALL       指定发布 tarball（默认 dist/xtervo-<version>-linux-x86_64.tar.gz）
-  APPIMAGETOOL         已有 appimagetool 可执行文件（跳过下载）
-  APPIMAGETOOL_URL     覆盖 appimagetool 下载地址
-  APPIMAGETOOL_CACHE   appimagetool 缓存目录（默认 target/appimage-cache）
+  APPIMAGETOOL         已有 appimagetool 可执行文件（跳过下载与哈希校验）
+  APPIMAGETOOL_VERSION appimagetool 版本（默认 1.9.1）
+  APPIMAGETOOL_URL     覆盖 appimagetool 下载地址（必须同时设置 APPIMAGETOOL_SHA256）
+  APPIMAGETOOL_SHA256  覆盖期望的 appimagetool SHA-256（默认 1.9.1 的固定值）
+  APPIMAGE_RUNTIME_VERSION  type2 runtime 版本（默认 20251108）
+  APPIMAGE_RUNTIME_URL      覆盖 runtime 下载地址（须同时设置 APPIMAGE_RUNTIME_SHA256）
+  APPIMAGE_RUNTIME_SHA256   覆盖期望的 runtime SHA-256
+  APPIMAGE_RUNTIME_FILE     已有 runtime 文件（跳过下载与哈希校验）
+  APPIMAGETOOL_CACHE   工具/runtime 缓存目录（默认 target/appimage-cache）
+  SOURCE_DATE_EPOCH    覆盖 AppDir 文件 mtime（默认取 tarball 的 BUILD-INFO）
   KEEP_WORK=1          保留 target/appimage-build/AppDir
   SKIP_SMOKE=1         跳过生成后的 --version 冒烟
 EOF
@@ -119,15 +132,32 @@ done
 [[ -x "$SRC/xtervo" ]] || die "找不到可执行文件：$SRC/xtervo"
 
 # 以产物自身的 BUILD-INFO 为准命名，避免把旧 tarball 标成当前 Cargo 版本。
+TARBALL_EPOCH=""
 if [[ -f "$SRC/BUILD-INFO" ]]; then
     TARBALL_VERSION="$(sed -n 's/^version=//p' "$SRC/BUILD-INFO" | sed -n '1p')"
     if [[ -n "$TARBALL_VERSION" && "$TARBALL_VERSION" != "$VERSION" ]]; then
         warn "tarball 版本是 $TARBALL_VERSION，Cargo.toml 是 $VERSION；按 $TARBALL_VERSION 命名"
         VERSION="$TARBALL_VERSION"
     fi
+    TARBALL_EPOCH="$(sed -n 's/^source_date_epoch=//p' "$SRC/BUILD-INFO" | sed -n '1p')"
+    if [[ -z "$TARBALL_EPOCH" ]]; then
+        TARBALL_BUILT="$(sed -n 's/^built=//p' "$SRC/BUILD-INFO" | sed -n '1p')"
+        if [[ -n "$TARBALL_BUILT" ]]; then
+            TARBALL_EPOCH="$(date -u -d "$TARBALL_BUILT" +%s 2>/dev/null || true)"
+        fi
+    fi
 fi
 printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)+([.-][0-9A-Za-z]+)*$' ||
     die "版本号不合法（无法安全用于文件名）：$VERSION"
+
+# 固定 AppDir 内所有文件 mtime；否则 squashfs 里每次构建时间不同，无法复现。
+BUILD_EPOCH="${SOURCE_DATE_EPOCH:-$TARBALL_EPOCH}"
+if [[ -z "$BUILD_EPOCH" ]]; then
+    BUILD_EPOCH="$(git -C "$ROOT" show -s --format=%ct HEAD 2>/dev/null || date +%s)"
+fi
+[[ "$BUILD_EPOCH" =~ ^[0-9]+$ ]] || die "SOURCE_DATE_EPOCH 必须是 Unix 秒：$BUILD_EPOCH"
+export SOURCE_DATE_EPOCH="$BUILD_EPOCH"
+info "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
 
 # ---- AppDir ---------------------------------------------------------------
 APPDIR="$WORK/AppDir"
@@ -207,43 +237,119 @@ exec "$APPDIR/usr/bin/xtervo" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
-# ---- appimagetool ---------------------------------------------------------
-APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage}"
+# 所有文件/目录 mtime 与 tarball 的 SOURCE_DATE_EPOCH 一致，保证 squashfs 可复现。
+find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+
+# ---- appimagetool / type2 runtime -----------------------------------------
+# 固定 release 版本 + SHA-256，避免 AppImage 工具和 runtime 的 `continuous`
+# 漂移导致不可复现/供应链风险。自定义 URL 必须显式提供对应 SHA-256。
+APPIMAGETOOL_VERSION="${APPIMAGETOOL_VERSION:-1.9.1}"
+APPIMAGETOOL_PINNED_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+APPIMAGETOOL_DEFAULT_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+APPIMAGE_RUNTIME_VERSION="${APPIMAGE_RUNTIME_VERSION:-20251108}"
+APPIMAGE_RUNTIME_PINNED_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+APPIMAGE_RUNTIME_DEFAULT_URL="https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
 CACHE_DIR="${APPIMAGETOOL_CACHE:-$ROOT/target/appimage-cache}"
 
+download_https() { # <url> <out> <label>
+    local url=$1 out=$2 label=$3
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --retry 3 --connect-timeout 15 -o "$out" "$url" ||
+            { rm -f -- "$out"; die "下载 $label 失败：$url"; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$out" "$url" ||
+            { rm -f -- "$out"; die "下载 $label 失败：$url"; }
+    else
+        die "需要 curl 或 wget 下载 $label（或本地指定已有文件）"
+    fi
+}
+
+verify_sha256() { # <label> <file> <expected>
+    local label=$1 file=$2 expected=$3 actual
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+        die "$label SHA-256 不匹配：$file
+  期望：$expected
+  实际：$actual
+  删除缓存文件后重试，或显式指定本地可信文件"
+    fi
+    printf '  %s SHA-256  %s\n' "$label" "$actual"
+}
+
+normalize_sha256() { # <label> <value>
+    local label=$1 value=$2 normalized
+    normalized="$(printf '%s' "$value" | tr 'A-F' 'a-f')"
+    printf '%s\n' "$normalized" | grep -Eq '^[0-9a-f]{64}$' ||
+        die "$label 必须是 64 位十六进制：$value"
+    printf '%s\n' "$normalized"
+}
+
+EXPLICIT_APPIMAGETOOL=0
 if [[ -n "${APPIMAGETOOL:-}" ]]; then
+    EXPLICIT_APPIMAGETOOL=1
     [[ -x "$APPIMAGETOOL" ]] ||
         die "APPIMAGETOOL 不可执行：$APPIMAGETOOL（去掉该变量则自动下载到 $CACHE_DIR）"
 else
-    APPIMAGETOOL="$CACHE_DIR/appimagetool-x86_64.AppImage"
-fi
-
-if [[ ! -x "$APPIMAGETOOL" ]]; then
-    info "下载 appimagetool（$APPIMAGETOOL_URL）"
-    mkdir -p -- "$CACHE_DIR"
-    TOOL_TMP="$CACHE_DIR/.appimagetool.$$"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --retry 3 --connect-timeout 15 -o "$TOOL_TMP" "$APPIMAGETOOL_URL" ||
-            { rm -f -- "$TOOL_TMP"; die "下载 appimagetool 失败"; }
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$TOOL_TMP" "$APPIMAGETOOL_URL" ||
-            { rm -f -- "$TOOL_TMP"; die "下载 appimagetool 失败"; }
+    if [[ -n "${APPIMAGETOOL_URL:-}" ]]; then
+        [[ -n "${APPIMAGETOOL_SHA256:-}" ]] ||
+            die "APPIMAGETOOL_URL 已覆盖；请同时设置 APPIMAGETOOL_SHA256（或改用 APPIMAGETOOL=/path/to/appimagetool）"
     else
-        die "需要 curl 或 wget 下载 appimagetool（或设置 APPIMAGETOOL=/path/to/appimagetool）"
+        APPIMAGETOOL_URL="$APPIMAGETOOL_DEFAULT_URL"
+        APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-$APPIMAGETOOL_PINNED_SHA256}"
     fi
-    chmod 755 -- "$TOOL_TMP"
-    mv -f -- "$TOOL_TMP" "$APPIMAGETOOL"
+    APPIMAGETOOL_SHA256="$(normalize_sha256 APPIMAGETOOL_SHA256 "$APPIMAGETOOL_SHA256")"
+    APPIMAGETOOL="$CACHE_DIR/appimagetool-${APPIMAGETOOL_VERSION}-x86_64.AppImage"
+    if [[ ! -x "$APPIMAGETOOL" ]]; then
+        info "下载 appimagetool $APPIMAGETOOL_VERSION（$APPIMAGETOOL_URL）"
+        mkdir -p -- "$CACHE_DIR"
+        TOOL_TMP="$CACHE_DIR/.appimagetool.$$"
+        download_https "$APPIMAGETOOL_URL" "$TOOL_TMP" appimagetool
+        chmod 755 -- "$TOOL_TMP"
+        verify_sha256 appimagetool "$TOOL_TMP" "$APPIMAGETOOL_SHA256"
+        mv -f -- "$TOOL_TMP" "$APPIMAGETOOL"
+    else
+        verify_sha256 appimagetool "$APPIMAGETOOL" "$APPIMAGETOOL_SHA256"
+    fi
 fi
 [[ -x "$APPIMAGETOOL" ]] || die "appimagetool 不可执行：$APPIMAGETOOL"
+
+RUNTIME_FILE="${APPIMAGE_RUNTIME_FILE:-}"
+if [[ -n "$RUNTIME_FILE" ]]; then
+    [[ -f "$RUNTIME_FILE" ]] || die "APPIMAGE_RUNTIME_FILE 不是文件：$RUNTIME_FILE"
+    RUNTIME_FILE="$(readlink -f -- "$RUNTIME_FILE")"
+else
+    if [[ -n "${APPIMAGE_RUNTIME_URL:-}" ]]; then
+        [[ -n "${APPIMAGE_RUNTIME_SHA256:-}" ]] ||
+            die "APPIMAGE_RUNTIME_URL 已覆盖；请同时设置 APPIMAGE_RUNTIME_SHA256（或改用 APPIMAGE_RUNTIME_FILE=/path）"
+    else
+        APPIMAGE_RUNTIME_URL="$APPIMAGE_RUNTIME_DEFAULT_URL"
+        APPIMAGE_RUNTIME_SHA256="${APPIMAGE_RUNTIME_SHA256:-$APPIMAGE_RUNTIME_PINNED_SHA256}"
+    fi
+    APPIMAGE_RUNTIME_SHA256="$(normalize_sha256 APPIMAGE_RUNTIME_SHA256 "$APPIMAGE_RUNTIME_SHA256")"
+    RUNTIME_FILE="$CACHE_DIR/runtime-${APPIMAGE_RUNTIME_VERSION}-x86_64"
+    if [[ ! -f "$RUNTIME_FILE" ]]; then
+        info "下载 type2 runtime $APPIMAGE_RUNTIME_VERSION（$APPIMAGE_RUNTIME_URL）"
+        mkdir -p -- "$CACHE_DIR"
+        RUNTIME_TMP="$CACHE_DIR/.runtime.$$"
+        download_https "$APPIMAGE_RUNTIME_URL" "$RUNTIME_TMP" "type2 runtime"
+        verify_sha256 "type2 runtime" "$RUNTIME_TMP" "$APPIMAGE_RUNTIME_SHA256"
+        mv -f -- "$RUNTIME_TMP" "$RUNTIME_FILE"
+    else
+        verify_sha256 "type2 runtime" "$RUNTIME_FILE" "$APPIMAGE_RUNTIME_SHA256"
+    fi
+fi
+[[ -f "$RUNTIME_FILE" ]] || die "type2 runtime 不可读：$RUNTIME_FILE"
 
 # ---- 生成 -----------------------------------------------------------------
 OUT="$OUT_DIR/xtervo-$VERSION-$APPIMAGE_ARCH.AppImage"
 rm -f -- "$OUT"
 info "生成 $OUT"
 # APPIMAGE_EXTRACT_AND_RUN 让 appimagetool 在无 FUSE 的构建机/容器里也能跑。
+# 显式传 --runtime-file，避免 appimagetool 自己再去拉 continuous runtime。
 ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 \
-    "$APPIMAGETOOL" "$APPDIR" "$OUT" || die "appimagetool 生成失败"
+    "$APPIMAGETOOL" --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT" ||
+    die "appimagetool 生成失败"
 chmod 755 -- "$OUT"
 
 if [[ "${SKIP_SMOKE:-0}" != 1 ]]; then
