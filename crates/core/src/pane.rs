@@ -832,7 +832,77 @@ pub struct PaneHandle {
     exited: bool,
 }
 
+fn send_ctrl_channel(ctrl_tx: &Sender<Ctrl>, stats: &Arc<PaneStats>, ctrl: Ctrl) -> bool {
+    match ctrl_tx.send_timeout(ctrl, CTRL_SEND_TIMEOUT) {
+        Ok(()) => true,
+        Err(SendTimeoutError::Timeout(_)) | Err(SendTimeoutError::Disconnected(_)) => {
+            let n = stats.ctrl_send_timeouts.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n % 128 == 0 {
+                eprintln!(
+                    "[pty] ctrl 队列投递超时（{}ms，累计 {} 次）；UI 不阻塞",
+                    CTRL_SEND_TIMEOUT.as_millis(),
+                    n
+                );
+            }
+            false
+        }
+    }
+}
+
+/// 不持有 `PaneHandle` 所有权的可克隆导出句柄。
+///
+/// 只保留 actor 的 control sender 与统计原子量，`Send + Clone`，供手动
+/// Restart Session 把 scrollback 导出/编码移到后台线程，避免 UI 线程逐个
+/// pane 等 actor 回复（2s/个）或同步 gzip。导出本身仍是只读请求，不消费帧
+/// damage；actor 不可用/超时按既有 [`SnapshotError::PaneUnavailable`] 处理。
+#[derive(Clone)]
+pub struct ScrollbackExportHandle {
+    ctrl_tx: Sender<Ctrl>,
+    stats: Arc<PaneStats>,
+}
+
+impl ScrollbackExportHandle {
+    /// 导出该 pane 的有界滚动/屏幕快照（最多等 actor 2s；超时返回错误）。
+    pub fn export_scrollback(
+        &self,
+        history_limit: usize,
+    ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        let (tx, rx) = bounded(1);
+        if !send_ctrl_channel(
+            &self.ctrl_tx,
+            &self.stats,
+            Ctrl::ExportScrollback {
+                history_limit,
+                reply: tx,
+            },
+        ) {
+            return Err(SnapshotError::PaneUnavailable);
+        }
+        match rx.recv_timeout(SNAPSHOT_REPLY_TIMEOUT) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(_) => {
+                self.stats
+                    .ctrl_reply_timeouts
+                    .fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "[pty] export_scrollback 回复超时（{}ms）",
+                    SNAPSHOT_REPLY_TIMEOUT.as_millis()
+                );
+                Err(SnapshotError::PaneUnavailable)
+            }
+        }
+    }
+}
+
 impl PaneHandle {
+    /// 取得可跨线程克隆的导出句柄（Restart Session 后台捕获用）。
+    pub fn export_handle(&self) -> ScrollbackExportHandle {
+        ScrollbackExportHandle {
+            ctrl_tx: self.ctrl_tx.clone(),
+            stats: self.stats.clone(),
+        }
+    }
+
     /// 后端进程 pid；插件 transport 没有子进程，返回 `None`。
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(|child| child.process_id())
@@ -876,24 +946,7 @@ impl PaneHandle {
     /// 返回 false = 未投递。调用方对 copy/search/contents 直接走“超时=空结果”
     /// 分支；滚动/选区等高频操作也可以安全丢弃（下一次事件会覆盖状态）。
     fn send_ctrl(&self, ctrl: Ctrl) -> bool {
-        match self.ctrl_tx.send_timeout(ctrl, CTRL_SEND_TIMEOUT) {
-            Ok(()) => true,
-            Err(SendTimeoutError::Timeout(_)) | Err(SendTimeoutError::Disconnected(_)) => {
-                let n = self
-                    .stats
-                    .ctrl_send_timeouts
-                    .fetch_add(1, Ordering::Relaxed)
-                    + 1;
-                if n == 1 || n % 128 == 0 {
-                    eprintln!(
-                        "[pty] ctrl 队列投递超时（{}ms，累计 {} 次）；UI 不阻塞",
-                        CTRL_SEND_TIMEOUT.as_millis(),
-                        n
-                    );
-                }
-                false
-            }
-        }
+        send_ctrl_channel(&self.ctrl_tx, &self.stats, ctrl)
     }
 
     /// 切换 Read Only。actor 侧也会检查同一个原子标志，已入队但未写的输入同样丢弃。
@@ -1270,26 +1323,7 @@ impl PaneHandle {
         &self,
         history_limit: usize,
     ) -> Result<ScrollbackSnapshot, SnapshotError> {
-        let (tx, rx) = bounded(1);
-        if !self.send_ctrl(Ctrl::ExportScrollback {
-            history_limit,
-            reply: tx,
-        }) {
-            return Err(SnapshotError::PaneUnavailable);
-        }
-        match rx.recv_timeout(SNAPSHOT_REPLY_TIMEOUT) {
-            Ok(snapshot) => Ok(snapshot),
-            Err(_) => {
-                self.stats
-                    .ctrl_reply_timeouts
-                    .fetch_add(1, Ordering::Relaxed);
-                eprintln!(
-                    "[pty] export_scrollback 回复超时（{}ms）",
-                    SNAPSHOT_REPLY_TIMEOUT.as_millis()
-                );
-                Err(SnapshotError::PaneUnavailable)
-            }
-        }
+        self.export_handle().export_scrollback(history_limit)
     }
 
     /// 把快照恢复到 pane 的**空** `Term`，返回截断/损坏单元格统计。

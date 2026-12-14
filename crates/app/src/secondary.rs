@@ -127,19 +127,27 @@ fn create_inproc_window_impl(
     // 窗口就自我累积成 `xtervo — 2 — 3 …`，任务栏/Alt-Tab 里很吵。
     opts.title = base_window_title(&opts.title).to_string();
     let cell = (fonts.cell_w, fonts.cell_h);
-    // v2 快照有像素几何时按快照开窗；v1/未知几何回退字符网格默认尺寸。
-    let (win_w, win_h) = match restore
+    // v2 快照 w/h 是物理像素；内容区/网格必须用保存时的 scale_factor 换算成
+    // 逻辑像素，与主窗口恢复一致（旧快照缺省 1.0）。
+    let restore_geometry = restore
         .map(|window| window.geometry)
-        .filter(|geometry| geometry.is_known())
-    {
-        Some(geometry) => (geometry.w as f32, geometry.h as f32),
-        None => {
-            let vertical = shared.cfg.with(|cfg| cfg.tabbar_pos().is_vertical());
-            (
-                opts.cols.max(20) as f32 * cell.0 as f32 + if vertical { TABBAR_W } else { 0.0 },
-                opts.rows.max(5) as f32 * cell.1 as f32 + if vertical { 0.0 } else { TABBAR_H },
-            )
+        .filter(|geometry| geometry.is_known());
+    let default_size = {
+        let vertical = shared.cfg.with(|cfg| cfg.tabbar_pos().is_vertical());
+        (
+            opts.cols.max(20) as f32 * cell.0 as f32 + if vertical { TABBAR_W } else { 0.0 },
+            opts.rows.max(5) as f32 * cell.1 as f32 + if vertical { 0.0 } else { TABBAR_H },
+        )
+    };
+    let (win_w, win_h) = match restore_geometry {
+        Some(geometry) => geometry.logical_size().unwrap_or(default_size),
+        None => default_size,
+    };
+    let initial_window_size = match restore_geometry {
+        Some(geometry) => {
+            slint::WindowSize::Physical(slint::PhysicalSize::new(geometry.w, geometry.h))
         }
+        None => slint::WindowSize::Logical(slint::LogicalSize::new(win_w, win_h)),
     };
     let content = {
         let cfg = shared.cfg.with(|cfg| cfg.clone());
@@ -181,8 +189,7 @@ fn create_inproc_window_impl(
         &opts,
         fonts,
         cell,
-        win_w,
-        win_h,
+        initial_window_size,
         content,
         initial_theme,
     );
