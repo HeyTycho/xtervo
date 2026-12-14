@@ -3,7 +3,7 @@
 [English](README.en.md) | **简体中文**
 
 **原生、轻量、GPU 加速的现代终端。**<br>
-基于 Rust 与 Slint 构建；GPU 原生渲染，无 GPU 自动回退软件光栅化。
+基于 Rust 与 Slint 构建；启动 56–81 ms，空闲 RSS 56 MB。
 
 > 产品定位与核心设计见 [根 README](../README.md)；
 > AI 工程实践见 [AI-native engineering](../README.md#ai-native-engineering)。

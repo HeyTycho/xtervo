@@ -1,7 +1,7 @@
 # xtervo
 
 **A native, lightweight, GPU-accelerated modern terminal.**<br>
-Built with Rust + Slint; native GPU rendering with automatic software fallback.
+Built with Rust + Slint; 56–81 ms startup, 56 MB idle RSS.
 
 > Product positioning and core design: [root README](https://github.com/HeyTycho/xtervo#core-design).
 > AI engineering practice: [AI-native engineering](https://github.com/HeyTycho/xtervo#ai-native-engineering).

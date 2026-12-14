@@ -13,14 +13,11 @@
 </p>
 
 <p align="center"><b>原生、轻量、GPU 加速的现代终端。</b><br>
-<sub>Rust + Slint · 原生 GPU 渲染 · 软件回退 · 56–81 ms 启动 · 56 MB 空闲 RSS</sub></p>
+<sub>Rust + Slint · 56–81 ms 启动 · 56 MB 空闲 RSS</sub></p>
 
 <p align="center"><sub><a href="README.en.md">English</a> · <b>简体中文</b>
 &nbsp;|&nbsp; 文档站：<a href="https://heytycho.github.io/xtervo/">中文</a> ·
 <a href="https://heytycho.github.io/xtervo/en/">English</a></sub></p>
-
-<p align="center">Rust + Slint 构建的 Linux 原生终端。目标是把日常终端做得顺滑、快、轻：
-低输入延迟、可脚本化控制，并内置多标签、分屏与连接管理。</p>
 
 <p align="center">
 <a href="#安装"><b>安装</b></a> &nbsp;·&nbsp;
