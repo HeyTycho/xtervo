@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>xtervo — A native-built modern terminal</title>
+  <meta name="description" content="xtervo is a native terminal built from scratch with Rust, Slint and wgpu: native GPU composition, lossless cross-window migration, signed extensions, and no web stack.">
+  <meta name="theme-color" content="#0b0b0c">
+  <meta property="og:title" content="xtervo — A native-built modern terminal">
+  <meta property="og:description" content="A native terminal built from scratch with Rust, Slint and wgpu.">
+  <meta property="og:image" content="../assets/terminal.png">
+  <link rel="icon" href="../assets/icon.png">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="alternate" hreflang="zh-Hans" href="../">
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+
+  <header class="nav" id="nav">
+    <a class="brand" href="#top" aria-label="xtervo home">
+      <img src="../assets/icon.png" width="28" height="28" alt="">
+      <span class="brand-name">xtervo</span>
+      <span class="brand-version">0.6.1</span>
+    </a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="#why">Design</a>
+      <a href="#render">Render</a>
+      <a href="#interface">Interface</a>
+      <a href="#start">Install</a>
+      <a href="#evidence">Evidence</a>
+      <a href="https://github.com/HeyTycho/xtervo/tree/main/docs" target="_blank" rel="noopener">Docs</a>
+    </nav>
+    <div class="nav-actions">
+      <div class="lang-switch" aria-label="Language">
+        <a href="../index.html" hreflang="zh-Hans" lang="zh-Hans">中</a><span class="sep">/</span><span class="active" aria-current="page">EN</span>
+      </div>
+      <span class="nav-status"><i></i> Linux · x86_64</span>
+      <a class="nav-github" href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub <span>↗</span></a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="wrap hero-grid">
+        <div class="hero-copy reveal">
+          <p class="eyebrow"><span class="dot"></span> Rust + Slint + wgpu <span class="slash">/</span> Native terminal</p>
+          <h1>A terminal.<br><em>Built native.</em></h1>
+          <p class="lede">Built from scratch with Rust, Slint and wgpu. Native GPU composition, lossless cross-window migration, signed extensions, and no web stack.</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">Download for Linux <span>↓</span></a>
+            <a class="btn btn-ghost" href="#render">See how it works <span>↘</span></a>
+          </div>
+          <ul class="hero-meta" aria-label="Product information">
+            <li>GPL-3.0</li>
+            <li>Linux x86_64</li>
+            <li>Pure Native</li>
+          </ul>
+        </div>
+
+        <div class="hero-stage reveal">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <figure class="screen hero-screen">
+            <div class="screen-top">
+              <span class="screen-label">LIVE SESSION</span>
+              <span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="screen-label">1260 × 868</span>
+            </div>
+            <div class="screen-body">
+              <img src="../assets/terminal.png" width="1260" height="868" alt="xtervo terminal running a real git log and shell session" fetchpriority="high">
+            </div>
+            <figcaption>Real run · Yaru Dark · 1× capture</figcaption>
+          </figure>
+          <div class="rail" aria-hidden="true">
+            <div class="rail-item"><span>GPU</span><strong>NATIVE</strong></div>
+            <div class="rail-item"><span>PTY</span><strong>ALIVE</strong></div>
+            <div class="rail-item"><span>PLUGIN</span><strong>ED25519</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <span>GPU NATIVE</span><b>·</b><span>DAMAGE REDRAW</span><b>·</b><span>REAL MULTI-WINDOW</span><b>·</b><span>ED25519 PLUGINS</span><b>·</b><span>SSH / SFTP / SERIAL / TELNET</span><b>·</b><span>SIXEL &amp; IIP</span><b>·</b><span>MCP CONTROL</span><b>·</b>
+        <span>GPU NATIVE</span><b>·</b><span>DAMAGE REDRAW</span><b>·</b><span>REAL MULTI-WINDOW</span><b>·</b><span>ED25519 PLUGINS</span><b>·</b><span>SSH / SFTP / SERIAL / TELNET</span><b>·</b><span>SIXEL &amp; IIP</span><b>·</b><span>MCP CONTROL</span><b>·</b>
+      </div>
+    </div>
+
+    <section class="section section-why" id="why">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <span class="index">01 / WHY</span>
+          <span class="rule"></span>
+          <span class="kicker">A terminal, engineered as software</span>
+        </div>
+        <div class="why-grid">
+          <div class="why-title reveal">
+            <h2>Native all the way down,<br><span>not another wrapper.</span></h2>
+          </div>
+          <div class="why-copy reveal">
+            <p>xtervo treats the terminal as a complete systems application: the render pipeline, window state and plugin sandbox are one transparent, verifiable stack.</p>
+            <p class="muted">Started from an empty repository: no WebView, no frontend framework, no hidden middle layer.</p>
+          </div>
+        </div>
+
+        <div class="principles">
+          <article class="principle reveal">
+            <span class="p-num">01</span>
+            <h3>Damage-aware redraw</h3>
+            <p>Frame → Scene → wgpu. Only changed cells and image regions are repainted, with a persistent glyph atlas and no redundant full-screen refreshes.</p>
+            <span class="p-tag">DAMAGE-AWARE</span>
+          </article>
+          <article class="principle reveal" style="--delay:.08s">
+            <span class="p-num">02</span>
+            <h3>Cross-window migration</h3>
+            <p>One process, many windows, each with independent state. Tabs can be dragged out or merged into another window while the underlying PTY keeps running.</p>
+            <span class="p-tag">PTY STAYS ALIVE</span>
+          </article>
+          <article class="principle reveal" style="--delay:.16s">
+            <span class="p-num">03</span>
+            <h3>Observability built in</h3>
+            <p>800+ unit tests, pixel-level end-to-end tests and a 15-minute memory soak. Build logs and benchmark data ship with the repository; evidence replaces adjectives.</p>
+            <span class="p-tag">EVIDENCE IN-TREE</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-render" id="render">
+      <div class="wrap feature-grid">
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">02 / RENDER</span><span class="rule"></span></div>
+          <h2>Native GPU<br><em>rendering pipeline.</em></h2>
+          <p class="feature-lede">A short, transparent path: the core produces a Frame, Scene describes only the damage, and wgpu composites glyphs and images into the window. No browser layer, no hidden intermediate buffer.</p>
+          <ul class="checks">
+            <li><i>✓</i><span><strong>Damage-aware.</strong> Only changed cells and image regions are repainted.</span></li>
+            <li><i>✓</i><span><strong>Persistent glyph atlas.</strong> Glyphs are rasterised once and reused by size and style.</span></li>
+            <li><i>✓</i><span><strong>CPU fallback.</strong> If the GPU is unavailable, software rendering keeps the window usable.</span></li>
+            <li><i>✓</i><span><strong>Sixel / iTerm2 IIP.</strong> Images render natively inside the terminal, no external viewer.</span></li>
+          </ul>
+          <div class="code-line" aria-label="Render pipeline">Frame <span>→</span> Scene <span>→</span> WGPU <span class="comment">// damage in pixels</span></div>
+        </div>
+        <figure class="screen screen-crop feature-shot reveal">
+          <div class="screen-top"><span class="screen-label">RENDER / LIVE</span><span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="screen-label">GPU ON</span></div>
+          <div class="screen-body"><img src="../assets/terminal.png" width="1260" height="868" alt="xtervo terminal rendered on the native GPU path" loading="lazy"></div>
+          <figcaption>Real run · type, colour and window chrome are drawn by xtervo</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-interface" id="interface">
+      <div class="wrap feature-grid reverse">
+        <figure class="screen screen-settings reveal">
+          <div class="screen-top"><span class="screen-label">SETTINGS / APPEARANCE</span><span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="screen-label">YARU DARK</span></div>
+          <div class="screen-body"><img src="../assets/settings.png" width="1260" height="868" alt="xtervo Settings → Appearance" loading="lazy"></div>
+          <figcaption>Real capture · Settings → Appearance</figcaption>
+        </figure>
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">03 / INTERFACE</span><span class="rule"></span></div>
+          <h2>Searchable,<br><em>keyboard-first<br>settings.</em></h2>
+          <p class="feature-lede">No pile of config files, no wall of form fields. Every setting follows one visual language, keyboard navigation is global, and search can focus the exact control.</p>
+          <ul class="checks">
+            <li><i>✓</i><span><strong>Search to control.</strong> Cursor colour, Sixel toggle and master-password field are focused directly.</span></li>
+            <li><i>✓</i><span><strong>Keyboard-first.</strong> Tab, arrows and Alt+1..9; the focus ring is always visible.</span></li>
+            <li><i>✓</i><span><strong>Theme-aware.</strong> Card icons, accents and focus rings follow the terminal theme.</span></li>
+            <li><i>✓</i><span><strong>Labs.</strong> Experimental capabilities live in a separate category and stay out of the way.</span></li>
+          </ul>
+          <div class="code-line" aria-label="Settings search focus implementation">SettingsFocus.target <span>=</span> "appearance.cursor.color"</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-windows" id="windows">
+      <div class="wrap windows-grid">
+        <div class="feature-copy reveal">
+          <div class="section-head compact"><span class="index">04 / WINDOWS</span><span class="rule"></span></div>
+          <h2>Drag across windows,<br><em>keep the PTY alive.</em></h2>
+          <p class="feature-lede">Drag a tab out, or merge it into another xtervo window: split tree, PTY and scroll position move with it while the child process stays alive. A window is a workspace, not a display shell.</p>
+          <div class="window-note">
+            <span class="note-label">PLATFORM NOTE</span>
+            <p>X11 supports drag-out and drop-into-existing-window. Native Wayland DnD is unavailable; use <code>Move Tab to New Window</code> for the same migration.</p>
+          </div>
+        </div>
+        <div class="window-art reveal" aria-label="Cross-window migration diagram">
+          <div class="mini-window back">
+            <div class="mini-bar"><span>window 01</span><i></i><i></i></div>
+            <div class="mini-tabs"><b class="on">build</b><b>git</b><b>tests</b></div>
+            <div class="mini-body"><span class="line w70"></span><span class="line w45"></span><span class="line w60"></span><span class="cursor"></span></div>
+          </div>
+          <div class="drag-tab"><span>tests</span><em>PTY</em></div>
+          <div class="mini-window front">
+            <div class="mini-bar"><span>window 02</span><i></i><i></i></div>
+            <div class="mini-tabs"><b>logs</b><b class="on">tests</b></div>
+            <div class="mini-body"><span class="line w55"></span><span class="line w80"></span><span class="line w35"></span><span class="cursor"></span></div>
+          </div>
+          <div class="art-caption"><span>drag</span><b>→</b><span>drop</span><b>→</b><span>same PTY</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-light section-craft" id="craft">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">05 / CRAFT</span><span class="rule"></span><span class="kicker">Attention to the sub-pixel</span></div>
+        <div class="craft-grid">
+          <blockquote class="reveal">“Developers spend hours<br>in a terminal every day.<br>It should feel sharp,<br><em>and stay quiet.</em>”</blockquote>
+          <div class="craft-aside reveal">
+            <p>From sub-pixel font rendering to the 1px focus ring in Settings, every default is calibrated as one system — no visual noise, just fewer interruptions.</p>
+            <div class="swatches" aria-label="Built-in theme colors">
+              <span style="--c:#e8873a" title="Yaru Dark"></span>
+              <span style="--c:#7aa2f7" title="Tokyo Night"></span>
+              <span style="--c:#d79921" title="Gruvbox"></span>
+              <span style="--c:#cba6f7" title="Catppuccin"></span>
+              <span style="--c:#88c0d0" title="Nord"></span>
+              <span style="--c:#dc8a78" title="Rosé Pine"></span>
+            </div>
+            <p class="tiny">16 built-in themes. Imports from Alacritty / iTerm2 / kitty / Windows Terminal are supported.</p>
+          </div>
+        </div>
+
+        <dl class="spec-grid">
+          <div><dt>Runtime</dt><dd>Rust</dd></div>
+          <div><dt>UI</dt><dd>Slint</dd></div>
+          <div><dt>Renderer</dt><dd>wgpu</dd></div>
+          <div><dt>PTY</dt><dd>alacritty_terminal</dd></div>
+          <div><dt>Plugins</dt><dd>Ed25519 + WASM</dd></div>
+          <div><dt>Control</dt><dd>MCP</dd></div>
+          <div><dt>License</dt><dd>GPL-3.0</dd></div>
+          <div><dt>Platform</dt><dd>Linux · x86_64</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section section-start" id="start">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">06 / START</span><span class="rule"></span><span class="kicker">Three steps, then it is yours</span></div>
+        <div class="start-head reveal">
+          <h2>Three steps,<br><em>into your daily<br>workflow.</em></h2>
+          <p>Install, connect, arrange. No account system, no onboarding funnel.</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step reveal"><span class="step-num">01</span><div><h3>Install</h3><p>Linux x86_64. Installer script, tar.gz or .deb.</p></div></li>
+          <li class="step reveal" style="--delay:.08s"><span class="step-num">02</span><div><h3>Connect</h3><p>SSH, SFTP, serial, Telnet. Credentials live in Vault behind a master password.</p></div></li>
+          <li class="step reveal" style="--delay:.16s"><span class="step-num">03</span><div><h3>Arrange</h3><p>Splits, tabs, command palette. Pin recurring sessions and spread windows across displays.</p></div></li>
+        </ol>
+
+        <div class="install-grid">
+          <div class="install-panel reveal">
+            <div class="install-head"><span>INSTALL / LINUX</span><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh">Copy</button></div>
+            <pre><code><span class="prompt">$</span> curl -fsSL \
+  https://raw.githubusercontent.com/HeyTycho/xtervo/main/scripts/install-release.sh | sh</code></pre>
+            <p class="install-note">Installs to <code>~/.local</code> by default; does not modify shell config. You can also download from GitHub Releases.</p>
+            <div class="install-log" aria-label="Install result example">
+              <div><i>✓</i><span>binary</span><code>~/.local/bin/xtervo</code></div>
+              <div><i>✓</i><span>config</span><code>~/.config/xtervo</code></div>
+              <div><i>✓</i><span>state</span><code>~/.local/state/xtervo</code></div>
+              <div><i>✓</i><span>sudo</span><code>none</code></div>
+            </div>
+          </div>
+          <div class="shortcuts reveal">
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd><span>New tab</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd><span>Split right</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd><span>Split down</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd><span>Command palette</span></div>
+            <div class="shortcut"><kbd>F2</kbd><span>Rename tab</span></div>
+            <div class="shortcut"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>N</kbd><span>Move to new window</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-evidence" id="evidence">
+      <div class="wrap">
+        <div class="section-head reveal"><span class="index">07 / EVIDENCE</span><span class="rule"></span><span class="kicker">Reproducible by default</span></div>
+        <div class="evidence-grid">
+          <div class="evidence-copy reveal">
+            <h2>Engineering quality,<br><em>measured by data.</em></h2>
+            <p>The full test suite, end-to-end screenshots, long-run memory reports and automated code-review records live in the repository — alongside known boundaries and platform limits.</p>
+            <div class="evidence-links">
+              <a href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub <span>↗</span></a>
+              <a href="https://github.com/HeyTycho/xtervo/tree/main/docs" target="_blank" rel="noopener">Docs <span>↗</span></a>
+              <a href="https://github.com/HeyTycho/xtervo#readme" target="_blank" rel="noopener">Known limits <span>↗</span></a>
+            </div>
+          </div>
+          <div class="metrics reveal">
+            <div class="metric"><strong>800<span>+</span></strong><span>unit tests</span></div>
+            <div class="metric"><strong>15<span>m</span></strong><span>memory soak</span></div>
+            <div class="metric"><strong>~60<span>ms</span></strong><span>cold first frame</span></div>
+            <div class="metric"><strong>0</strong><span>web runtime</span></div>
+          </div>
+        </div>
+        <p class="fine reveal">Numbers come from the current repository and the latest validation. Screenshots are real runs; appearance varies with theme, font and compositor.</p>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap closing-inner reveal">
+        <img src="../assets/icon.png" width="44" height="44" alt="">
+        <p class="closing-eyebrow">XTERVO 0.6.1 / LINUX</p>
+        <h2>A better terminal<br><em>for the work you do every day.</em></h2>
+        <div class="actions center">
+          <a class="btn btn-primary" href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">Download xtervo <span>↓</span></a>
+          <a class="btn btn-ghost" href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">View source <span>↗</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#top"><img src="../assets/icon.png" width="24" height="24" alt=""><span class="brand-name">xtervo</span></a>
+        <p>A native terminal, built from zero.<br>Built in public.</p>
+      </div>
+      <div class="footer-col"><span>PRODUCT</span><a href="#why">Design</a><a href="#render">Render</a><a href="#interface">Interface</a><a href="#start">Install</a><a href="#evidence">Evidence</a></div>
+      <div class="footer-col"><span>PROJECT</span><a href="https://github.com/HeyTycho/xtervo" target="_blank" rel="noopener">GitHub ↗</a><a href="https://github.com/HeyTycho/xtervo/releases/latest" target="_blank" rel="noopener">Releases ↗</a><a href="https://github.com/HeyTycho/xtervo#readme" target="_blank" rel="noopener">README ↗</a></div>
+      <div class="footer-col"><span>DOCS</span><a href="https://github.com/HeyTycho/xtervo/tree/main/docs" target="_blank" rel="noopener">Documentation ↗</a><a href="https://heytycho.github.io/xtervo/en/mcp/" target="_blank" rel="noopener">MCP docs ↗</a><a href="https://heytycho.github.io/xtervo/en/platform-support/" target="_blank" rel="noopener">Platform support ↗</a></div>
+    </div>
+    <div class="wrap footer-bottom">
+      <span>GPL-3.0 · © <span id="year">2026</span> xtervo</span>
+      <span class="mono">BUILT FROM SCRATCH IN RUST.</span>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

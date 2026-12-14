@@ -15,6 +15,7 @@ Contents:
 - `app.js` — scroll reveals, nav state, install-command copy
 - `assets/terminal.png` — real xtervo session (Yaru Dark, 1260×868)
 - `assets/settings.png` — real Settings → Appearance page (1260×868)
+- `en/index.html` — English version, served at `/en/` on Pages
 - `assets/icon.png` — application icon
 
 Both screenshots are actual captures of the app (private Xvfb, winit-software),

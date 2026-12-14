@@ -18,11 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "promo"
 SITE = ROOT / "site"
 PROMO = SITE / "promo"
+EN_INDEX = SRC / "en" / "index.html"
 
 
 def main() -> int:
     index = SRC / "index.html"
-    for required in (index, SRC / "styles.css", SRC / "app.js", SRC / "assets"):
+    for required in (index, EN_INDEX, SRC / "styles.css", SRC / "app.js", SRC / "assets"):
         if not required.exists():
             print(f"build_promo: missing {required.relative_to(ROOT)}", file=sys.stderr)
             return 1
@@ -48,7 +49,17 @@ def main() -> int:
     html = html.replace('href="styles.css"', 'href="promo/styles.css"')
     html = html.replace('src="app.js"', 'src="promo/app.js"')
     (SITE / "index.html").write_text(html, encoding="utf-8")
-    print(f"build_promo: installed {SITE / 'index.html'} (assets: site/promo/)")
+
+    # English homepage replaces site/en/index.html but keeps every English docs
+    # page below site/en/. Its source uses paths relative to promo/en/, so lift
+    # only the shared assets/styles/script into the promo directory.
+    en_html = EN_INDEX.read_text(encoding="utf-8")
+    en_html = en_html.replace('="../assets/', '="../promo/assets/')
+    en_html = en_html.replace('href="../styles.css"', 'href="../promo/styles.css"')
+    en_html = en_html.replace('src="../app.js"', 'src="../promo/app.js"')
+    (SITE / "en" / "index.html").write_text(en_html, encoding="utf-8")
+
+    print(f"build_promo: installed {SITE / 'index.html'} and en/index.html (assets: site/promo/)")
     return 0
 
 

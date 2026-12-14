@@ -56,6 +56,9 @@ jobs:
           test -f site/promo/assets/terminal.png
           grep -q 'promo/assets/terminal.png' site/index.html
           grep -q 'promo/styles.css' site/index.html
+          test -f site/en/index.html
+          grep -q 'promo/assets/terminal.png' site/en/index.html
+          grep -q 'A terminal.' site/en/index.html
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
