@@ -1629,15 +1629,26 @@ pub(crate) struct SvgXmlSummary {
     root_self_closing: bool,
 }
 
-/// Read an SVG attribute with no XML namespace, matching usvg's attribute
-/// filtering. `roxmltree::Node::attribute("d")` matches by local name and can
-/// return a foreign-namespaced `x:d` that usvg ignores.
+const SVG_ATTR_SVG_NS: &str = "http://www.w3.org/2000/svg";
+const SVG_ATTR_XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const SVG_ATTR_XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// usvg's attribute namespace filter: null, SVG, XLink and XML namespaces are
+/// accepted, then matched by local name.
+fn usvg_attr_namespace_allowed(namespace: Option<&str>) -> bool {
+    matches!(
+        namespace,
+        None | Some(SVG_ATTR_SVG_NS) | Some(SVG_ATTR_XLINK_NS) | Some(SVG_ATTR_XML_NS)
+    )
+}
+
+/// Read the first attribute accepted by usvg's namespace filter.
 fn svg_attr<'a, 'input>(
     node: resvg::usvg::roxmltree::Node<'a, 'input>,
     name: &str,
 ) -> Option<&'a str> {
     node.attributes()
-        .find(|attr| attr.name() == name && attr.namespace().is_none())
+        .find(|attr| attr.name() == name && usvg_attr_namespace_allowed(attr.namespace()))
         .map(|attr| attr.value())
 }
 
@@ -1661,30 +1672,40 @@ fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<
     };
     match name {
         "path" => {
-            let Some(d) = svg_attr(node, "d") else {
-                return Some(0);
-            };
-            let mut count = 0u64;
-            for segment in svgtypes::SimplifyingPathParser::from(d) {
-                if segment.is_err() {
-                    break;
+            let mut best = 0u64;
+            for attr in node.attributes().filter(|attr| {
+                attr.name() == "d" && usvg_attr_namespace_allowed(attr.namespace())
+            }) {
+                let mut count = 0u64;
+                for segment in svgtypes::SimplifyingPathParser::from(attr.value()) {
+                    if segment.is_err() {
+                        break;
+                    }
+                    count = count.checked_add(1)?;
+                    if count > MAX_SVG_PATH_SEGMENTS as u64 {
+                        return None;
+                    }
                 }
-                count = count.checked_add(1)?;
-                if count > MAX_SVG_PATH_SEGMENTS as u64 {
-                    return None;
-                }
+                best = best.max(count);
             }
-            Some(count)
+            Some(best)
         }
         "polyline" | "polygon" => {
-            let Some(points) = svg_attr(node, "points") else {
-                return Some(0);
-            };
-            charge(points.as_bytes())
+            let mut best = 0u64;
+            for attr in node.attributes().filter(|attr| {
+                attr.name() == "points" && usvg_attr_namespace_allowed(attr.namespace())
+            }) {
+                best = best.max(charge(attr.value().as_bytes())?);
+            }
+            Some(best)
         }
         "line" => Some(2),
         "rect" => {
-            if svg_attr(node, "rx").is_some() || svg_attr(node, "ry").is_some() {
+            let has_radius = node.attributes().any(|attr| {
+                (attr.name() == "rx" || attr.name() == "ry")
+                    && usvg_attr_namespace_allowed(attr.namespace())
+            });
+            if has_radius {
                 Some(32)
             } else {
                 Some(5)
@@ -1827,8 +1848,11 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     if root.tag_name().name() != "svg" {
         return None;
     }
-    if let Some(view_box) = svg_attr(root, "viewBox") {
-        let nums: Vec<f32> = view_box
+    for attr in root.attributes().filter(|attr| {
+        attr.name() == "viewBox" && usvg_attr_namespace_allowed(attr.namespace())
+    }) {
+        let nums: Vec<f32> = attr
+            .value()
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|s| !s.is_empty())
             .map(|s| s.parse::<f32>().ok())
@@ -1872,8 +1896,11 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         // clip children are re-converted per referencing shape, which could
         // multiply the tree beyond the XML/use-expansion budget.
         if name == "clipPath"
-            && svg_attr(node, "clipPathUnits")
-                .is_some_and(|units| units.trim() == "objectBoundingBox")
+            && node.attributes().any(|attr| {
+                attr.name() == "clipPathUnits"
+                    && usvg_attr_namespace_allowed(attr.namespace())
+                    && attr.value().trim() == "objectBoundingBox"
+            })
         {
             return None;
         }
@@ -1885,7 +1912,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         if depth > MAX_SVG_XML_DEPTH {
             return None;
         }
-        if let Some(id) = svg_attr(node, "id") {
+        if let Some(id) = node.attribute("id") {
             if is_explicit_glyph_id(id) {
                 has_explicit_glyph_ids = true;
             }
@@ -3156,6 +3183,47 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="10" height="10"><defs><path id="p" x:d="M0 0" d="{d}"/></defs><use href="#p"/></svg>"##
         );
         assert!(preflight_svg_xml(bounded.as_bytes(), None).is_some());
+    }
+
+    #[test]
+    fn svg_preflight_counts_supported_namespaced_path_attributes() {
+        let d = format!("M0 0{}", " L1 1".repeat(1000));
+        for (prefix, ns) in [
+            ("s", "http://www.w3.org/2000/svg"),
+            ("xl", "http://www.w3.org/1999/xlink"),
+        ] {
+            let uses = format!("<use href=\"#p\"/>").repeat(70);
+            let doc = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:{prefix}="{ns}" width="10" height="10"><defs><path id="p" {prefix}:d="{d}"/></defs>{uses}</svg>"##
+            );
+            assert!(
+                preflight_svg_xml(doc.as_bytes(), None).is_none(),
+                "usvg-supported {prefix}:d must be charged"
+            );
+            let bounded = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:{prefix}="{ns}" width="10" height="10"><defs><path id="p" {prefix}:d="{d}"/></defs><use href="#p"/></svg>"##
+            );
+            assert!(preflight_svg_xml(bounded.as_bytes(), None).is_some());
+        }
+    }
+
+    #[test]
+    fn svg_preflight_id_index_matches_usvg_local_name_rule() {
+        let d = format!("M0 0{}", " L1 1".repeat(1000));
+        let uses = "<use href=\"#q\"/>".repeat(70);
+        // usvg's roxmltree attribute("id") picks the first local-name id,
+        // even when it is foreign-namespaced. Preflight must index the same.
+        let doc = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:n="urn:x" width="10" height="10"><defs><path n:id="q" id="p" d="{d}"/></defs>{uses}</svg>"##
+        );
+        assert!(
+            preflight_svg_xml(doc.as_bytes(), None).is_none(),
+            "preflight id map must match usvg's local-name-first lookup"
+        );
+        let one = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:n="urn:x" width="10" height="10"><defs><path n:id="q" id="p" d="{d}"/></defs><use href="#q"/></svg>"##
+        );
+        assert!(preflight_svg_xml(one.as_bytes(), None).is_some());
     }
 
 }
