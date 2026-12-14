@@ -1,7 +1,9 @@
 # 打包、安装与升级
 
 本文覆盖 W-05 的交付：可复现的 tar.gz / `.deb` / `xtervo-stripped`、安装/升级/
-回滚/卸载、版本信息与配置迁移，以及明确列出的未完成项。
+回滚/卸载、版本信息与配置迁移，以及明确列出的未完成项。本地发布/分发冒烟见
+[`scripts/test_release_local.sh`](#本地发布验证状态2026-12-14)：覆盖 AppImage、
+离线 `install-release.sh`、Docker 干净容器 tar/.deb 生命周期与 Flatpak 元数据校验。
 
 ## 产物
 
@@ -18,6 +20,10 @@
 
 `target/release/xtervo` 仍是开发/性能分析二进制（`debug = 1`，保留符号），打包只
 strip 复制出来的一份；`dist/`、`*.stripped` 已在 `.gitignore`。
+
+`packaging/appimage/build-appimage.sh` 另外生成
+`dist/xtervo-<version>-x86_64.AppImage`（不属于 `package.sh` 产物，也**不在**
+`package.sh` 生成的 `SHA256SUMS` 中；见下文 AppImage）。
 
 ### 可复现
 
@@ -191,9 +197,13 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 
 # 发布签名/验签的离线测试（临时 key，不联网、不构建 Rust）
 ./scripts/test_release_signing.sh
+
+# 本地发布/分发冒烟：AppImage + 离线 install-release + Docker 干净容器 + Flatpak 元数据
+./scripts/test_release_local.sh
+SKIP_CONTAINER=1 ./scripts/test_release_local.sh   # 无 Docker 时只跑本机/静态项
 ```
 
-覆盖（当前 72 项断言）：
+`test_packaging.sh` 覆盖（断言数随 Xvfb/shellcheck 等可选环境项变化，以运行输出为准）：
 
 1. `package.sh` 产物存在、校验和自检；
 2. 同 commit 二次打包，二进制/tar/deb/校验和逐字节一致；
@@ -212,6 +222,37 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签名/缺签名/
 指纹不符/checksum-only 路径。CI job `packaging-signing` 会跑同一脚本。
 
+`scripts/test_release_local.sh` 是本地可复现的发布/分发冒烟（不发布、不联网下载
+release 产物、不需要账号或私钥）：
+
+- 校验 `dist/` 二进制/tar.gz/.deb/`SHA256SUMS`、tar 内容、`.deb` 字段与 `Depends`，
+  并检查 `dist/`、`target/`、AppImage、`.deb`、`.tar.gz`、`cargo-sources.json`
+  没有被 git 跟踪；
+- AppImage：固定 `appimagetool` 1.9.1（SHA-256
+  `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`）和
+  type2 runtime 20251108（SHA-256
+  `2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d`），按
+  tarball 的 `SOURCE_DATE_EPOCH` 固定 AppDir mtime；二次构建逐字节比较，并解包
+  核对 AppRun/desktop/图标/文档和内嵌二进制；
+- `install-release.sh` 离线端到端：用 fake curl 把 GitHub release URL 映射到本地
+  release 目录，真实当前 tar 包安装 → 升级到 9.9.9 测试夹具 → `--rollback` →
+  二次回滚 → `--uninstall`（纯系统 PATH、无 fake curl）→ 第二个 prefix
+  （`XTERVO_PREFIX` 环境变量与 `--prefix`）→ 篡改 `SHA256SUMS` 拒绝安装；全程
+  配置校验和不变；
+- Docker 干净容器（`packaging/docker/Dockerfile.packaging-smoke`，Ubuntu 22.04，
+  `docker run --network none`）：`.deb` `dpkg -i` 安装 → 升级 9.9.9 fixture →
+  `dpkg --force-downgrade -i` 回滚 → `dpkg -r` 卸载；tar 默认 `~/.local` 安装 →
+  Xvfb 首帧退出 GUI smoke → 升级 → 回滚 → 卸载 + 自定义 prefix；容器内
+  `install-release.sh` 离线生命周期；AppImage `--appimage-extract-and-run`（无
+  FUSE）+ Xvfb GUI smoke；
+- Flatpak：YAML 交叉校验、`desktop-file-validate`、`appstreamcli validate --no-net`；
+  缺 `flatpak-builder`/SDK/rust extension/`cargo-sources.json` 时只明确打印 SKIP
+  与缺失项，**不伪造构建**。
+
+9.9.9 只是只响应 `--version`/`--help` 的测试 wrapper，不是发布产物。容器镜像在
+首次运行（或 `REBUILD_SMOKE_IMAGE=1`）时 `docker build` 通过 apt 装运行库与 Xvfb；
+之后测试运行本身完全离线。`KEEP_TEST=1` 保留临时目录与容器日志。
+
 ## 未完成 / 明确不做
 
 以下能力**没有**实现，也没有对应的假按钮或占位 UI：
@@ -221,8 +262,11 @@ key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签�
 - **崩溃报告/上传**：不收集、不上传崩溃转储，也没有“发送报告”按钮。panic
   仍只写本地 stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
   日志轮转见 `docs/LOGGING.md`。
-- **Flatpak / Snap**：Flatpak 只有 manifest 骨架（`packaging/flatpak/`，未构建/
-  未发布，阻塞项见该目录 README）；Snap 未产出。AppImage 已有构建脚本（见下）。
+- **Flatpak / Snap**：Flatpak 有 manifest 骨架和已通过本地校验的 AppStream
+  metainfo（`packaging/flatpak/`），但仍未构建/未发布（缺 `flatpak-builder`、
+  SDK/rust extension、`cargo-sources.json`、CI 与宿主 shell 语义，见该目录 README）；
+  Snap 未产出。AppImage 构建脚本已固定工具/runtime 并在干净容器验证，但尚未上传
+  release（见下）。
 - **AUR / Homebrew**：仓库内已带 `PKGBUILD`/formula，但**尚未发布**到 AUR 或
   Homebrew tap（需要维护者账号；发布前不要对外宣称可安装）。
 - **发布签名 / 仓库元数据**：GPG detached 签名（`SHA256SUMS.asc`）和
@@ -252,8 +296,8 @@ key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签�
 
 ## 其它分发渠道
 
-`scripts/package.sh` 之外，仓库还带四条可安装通道（Flatpak 只有 manifest
-骨架，见下）。前两条已端到端实测，后两条只交付“可发布文件”，实际发布由维护者完成。
+`scripts/package.sh` 之外，仓库还带四条分发通道（Flatpak 仍是 manifest 骨架，
+见下）。前两条已端到端实测，后两条只交付“可发布文件”，实际发布由维护者完成。
 
 ### 一键安装（curl | sh）
 
@@ -274,7 +318,10 @@ curl -fsSL .../install-release.sh | sh -s -- --uninstall
 默认只校验 SHA-256（不验证来源）；设置 `XTERVO_GPG_KEY_FILE` / `XTERVO_GPG_KEY`
 后强制验签 `SHA256SUMS.asc`，缺签名/坏签名/指纹不符都会拒绝安装。
 （2026-12-04 实测：`ebd589ea…` 校验通过、安装到临时 prefix、`--version` 正常、
-`--uninstall` 只删程序文件；当时的实测是 checksum-only。）
+`--uninstall` 只删程序文件；当时的实测是 checksum-only。2026-12-14
+`scripts/test_release_local.sh` 用本地 release 目录 + fake curl 离线验证了
+安装/升级/回滚/二次回滚/卸载/第二 prefix/坏校验和拒绝；未联网重测真实 GitHub
+下载。）
 
 ### AppImage
 
@@ -284,9 +331,23 @@ APPIMAGETOOL=/path/to/appimagetool ./packaging/appimage/build-appimage.sh
 ```
 
 从发布 tarball 组装 AppDir（`usr/bin/xtervo`、图标、desktop、`usr/share/xtervo`），
-`appimagetool` 首次运行下载到 `target/appimage-cache/`，无 FUSE 时用
-`APPIMAGE_EXTRACT_AND_RUN=1`。构建完自动跑 `--version` 冒烟。
-**release 尚未上传 AppImage**；`appimagetool` 未 pin 版本/哈希，CI 复现前需补。
+无 FUSE 时用 `APPIMAGE_EXTRACT_AND_RUN=1`。工具链已固定并校验 SHA-256：
+
+- `appimagetool` 1.9.1，SHA-256 `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`；
+- type2 runtime `20251108`，SHA-256 `2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d`；
+- 默认缓存到 `target/appimage-cache/`（首次需网络下载，之后离线）；可用
+  `APPIMAGETOOL=/path`、`APPIMAGE_RUNTIME_FILE=/path` 显式指定本地可信文件；
+  自定义 URL 必须同时提供对应的 `*_SHA256`。
+
+AppDir 内文件 mtime 固定为 tarball `BUILD-INFO` 的 `SOURCE_DATE_EPOCH`，同
+tarball + 同工具/runtime 下重复构建逐字节一致（2026-12-14 实测；Ubuntu 22.04
+干净容器 `--network none` 下无 FUSE `--version`/解包/Xvfb GUI smoke 通过）。
+appimagetool 仍会打印缺少 AppImage 内 `usr/share/metainfo/xtervo.appdata.xml`
+的非致命警告：AppImage 的 desktop id 是 `xtervo`，与 Flatpak 的
+`io.github.HeyTycho.Xtervo` 尚未统一，当前没有放入 id 不匹配的 metainfo。
+**release 尚未上传 AppImage**，它也不在 `package.sh` 生成的 `SHA256SUMS` /
+可选签名里；接入 release workflow 时需把 AppImage 构建放到 `SHA256SUMS` 生成/签名
+之前，并上传对应校验和。
 
 ### AUR（`xtervo-bin`，未发布）
 
@@ -302,10 +363,50 @@ APPIMAGETOOL=/path/to/appimagetool ./packaging/appimage/build-appimage.sh
 `packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF）。需要先建
 `HeyTycho/homebrew-xtervo` tap，再 `brew audit --strict --online xtervo` / `brew test`。
 
-### Flatpak（manifest 骨架，未构建/未发布）
+### Flatpak（manifest 骨架 + 已校验 metainfo，未构建/未发布）
 
 `packaging/flatpak/io.github.HeyTycho.Xtervo.yaml` 声明了 app id
 `io.github.HeyTycho.Xtervo`、`org.freedesktop.Platform 25.08`、命令 `xtervo` 和
-源码构建步骤。它不是可安装产物：`cargo-sources.json` 未生成、没有 CI、没有
-AppStream metainfo，宿主 shell/文件语义与 `xdg_app_id` 也还没解决。详细阻塞项见
-[`packaging/flatpak/README.md`](flatpak/README.md)。不要对外宣称支持 Flatpak。
+源码构建步骤；已添加 AppStream
+`io.github.HeyTycho.Xtervo.metainfo.xml` 并写入 `/app/share/metainfo/`，通过
+`appstreamcli validate --no-net`（AppStream 0.15.2；仅 pedantic
+`cid-contains-uppercase-letter`）与 `desktop-file-validate`。它仍不是可安装产物：
+本机缺 `flatpak-builder`、`org.freedesktop.Sdk//25.08`、
+`org.freedesktop.Sdk.Extension.rust-stable//25.08` 与 `cargo-sources.json`，也没有
+Flatpak CI/发布，宿主 shell/文件语义与 `xdg_app_id` 也还没解决。详细阻塞项与本地
+校验命令见 [`packaging/flatpak/README.md`](flatpak/README.md)。不要对外宣称支持
+Flatpak。
+
+## 本地发布验证状态（2026-12-14）
+
+**已验证（本机 Ubuntu 22.04；Docker `ubuntu:22.04` + `--network none`；不发布、
+不用真实 GPG 密钥）**：
+
+```bash
+./scripts/test_packaging.sh                 # 宿主 tar/deb 生命周期 + 可复现性
+./scripts/test_release_signing.sh           # 临时 key 签名/验签/失败路径（离线）
+./scripts/test_release_local.sh             # 产物 + AppImage + 离线 install-release + 容器 + Flatpak 元数据
+```
+
+- `package.sh` 生成 `xtervo-stripped`、tar.gz、`.deb`、`SHA256SUMS`；tar/deb
+  可复现；`.deb` 的 `Depends` 与解包内容检查通过；
+- AppImage 固定工具/runtime 后可复现（二次构建逐字节一致），Ubuntu 22.04 干净
+  容器离线运行（`--version`/`--help`/无 FUSE 解包/Xvfb 首帧退出 GUI smoke）；
+- tar.gz 与 `.deb` 在干净容器里完成安装 → 升级（9.9.9 fixture）→ 回滚/降级 →
+  卸载，配置保持；tar 默认 `~/.local` 与自定义 prefix 均验证；
+- `install-release.sh` 离线（fake curl + 本地 release 目录）完成安装 → 升级 →
+  回滚 → 二次回滚 → 卸载、第二 prefix、坏校验和拒绝安装；
+- Flatpak manifest/desktop/AppStream metainfo 静态校验通过；
+- 无构建产物被 git 跟踪（`dist/`、`target/`、AppImage、`.deb`、`.tar.gz`）。
+
+**未验证 / 阻塞（需要维护者账号、真实密钥、公开发布或额外工具）**：
+
+- 真实 GitHub Release 上传/下载链路与 AppImage 上传（本次未推送、未 tag、未发
+  release）；AppImage 尚未进入 `SHA256SUMS`/签名/release workflow；
+- 真实发布签名 key、`XTERVO_GPG_PRIVATE_KEY` secret、公布公钥/指纹，以及
+  release workflow 的签名实际运行（临时 key 已验证安装器验签逻辑）；
+- AUR/Homebrew 实际发布（需要账号，未在 Arch/macOS 上构建）；
+- Flatpak 真实构建/运行：缺 `flatpak-builder`、`org.freedesktop.Sdk//25.08`、
+  `org.freedesktop.Sdk.Extension.rust-stable//25.08`、`cargo-sources.json`，且
+  CI、宿主 shell 语义、`xdg_app_id` 统一尚未完成；
+- 自动更新、崩溃上传、Snap、APT 仓库仍未实现。

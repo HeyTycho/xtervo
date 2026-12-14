@@ -191,6 +191,7 @@ export CARGO_HOME=$PWD/.cargo
 ./scripts/install.sh --rollback       # roll back to the previous version
 ./scripts/test_packaging.sh           # package + clean-prefix install + upgrade/rollback/uninstall
 ./scripts/test_release_signing.sh     # offline GPG signing/verification tests
+./scripts/test_release_local.sh       # AppImage + offline install-release + Docker container + Flatpak metadata
 ```
 
 - `scripts/package.sh` builds a release binary, strips a copy, and writes the binary,
@@ -209,6 +210,13 @@ export CARGO_HOME=$PWD/.cargo
   temporary `GNUPGHOME`: it covers signing, pinned-key verification, bad/missing
   signatures, fingerprint mismatch, the checksum-only path, and `bash -n` for all
   shell scripts.
+- `scripts/test_release_local.sh` builds/checks the package artifacts and a
+  reproducible AppImage (pinned appimagetool 1.9.1 and type2 runtime 20251108), runs
+  the offline `install-release.sh` install/upgrade/rollback/uninstall flow with local
+  artifacts, and (when Docker is available) exercises tar/.deb/AppImage/installer
+  lifecycles in a clean Ubuntu container with `--network none`. It also validates the
+  Flatpak manifest, desktop entry and AppStream metainfo without faking a Flatpak
+  build. Use `SKIP_CONTAINER=1` without Docker, and `KEEP_TEST=1` to keep logs.
 
 ## Runtime, GPU fallback, first run
 
