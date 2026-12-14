@@ -149,8 +149,8 @@ done
 
 # 检查没有构建产物/大块二进制被 git 跟踪。
 TRACKED_ARTIFACTS="$(git ls-files -- 'dist/*' '*.AppImage' '*.deb' '*.tar.gz' '*.stripped' \
-    'target/*' 'packaging/flatpak/cargo-sources.json' 2>/dev/null || true)"
-[[ -z "$TRACKED_ARTIFACTS" ]] && pass "dist/target/AppImage/.deb/tar.gz/cargo-sources.json 未被 git 跟踪" ||
+    'target/*' 2>/dev/null || true)"
+[[ -z "$TRACKED_ARTIFACTS" ]] && pass "dist/target/AppImage/.deb/tar.gz 未被 git 跟踪" ||
     fail "发现被 git 跟踪的构建产物：$TRACKED_ARTIFACTS"
 
 # ---- 2. 测试夹具（9.9.9 wrapper / fixture .deb） ----------------------------
@@ -442,6 +442,8 @@ else
 fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
     if python3 - "$MANIFEST" "$METAINFO" "$FLATPAK_DESKTOP" "$VERSION" <<'PY'
+import json
+import os
 import sys
 import yaml
 
@@ -459,9 +461,22 @@ assert mod["name"] == "xtervo"
 build_cmds = " ".join(mod["build-commands"])
 assert "/app/share/metainfo/io.github.HeyTycho.Xtervo.metainfo.xml" in build_cmds
 assert "/app/share/applications/io.github.HeyTycho.Xtervo.desktop" in build_cmds
-git_sources = [s for s in mod["sources"] if s.get("type") == "git"]
+git_sources = [s for s in mod["sources"] if isinstance(s, dict) and s.get("type") == "git"]
 assert git_sources, "manifest 缺 git 源"
-assert git_sources[0]["tag"] == f"v{version}", git_sources[0]["tag"]
+if "tag" in git_sources[0]:
+    assert git_sources[0]["tag"] == f"v{version}", git_sources[0]["tag"]
+else:
+    commit = git_sources[0].get("commit", "")
+    assert len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), commit
+assert any(isinstance(s, dict) and s.get("type") == "file"
+           and s.get("dest-filename") == "skia-binaries.tar.gz"
+           for s in mod["sources"]), "manifest 缺 Skia 预编译 archive 源"
+assert any(s == "cargo-sources.json" for s in mod["sources"]), "manifest 缺 cargo-sources.json"
+with open(os.path.join(os.path.dirname(manifest_path), "cargo-sources.json"), encoding="utf-8") as f:
+    cargo_sources = json.load(f)
+assert isinstance(cargo_sources, list) and len(cargo_sources) > 100, len(cargo_sources)
+assert any(isinstance(s, dict) and s.get("dest-filename") == "config"
+           and "[source.vendored-sources]" in s.get("contents", "") for s in cargo_sources)
 
 with open(metainfo_path, encoding="utf-8") as f:
     meta = f.read()

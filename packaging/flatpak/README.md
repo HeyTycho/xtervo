@@ -1,118 +1,160 @@
-# Flatpak（manifest 骨架 + 已校验 AppStream，未构建/未发布）
+# Flatpak（本地 Docker 构建/运行已验证，未发布 Flathub）
 
-`io.github.HeyTycho.Xtervo.yaml` 是 xtervo 的 Flatpak manifest **骨架**：
-app id、runtime/SDK、命令入口、构建步骤和 AppStream metainfo 已写好，本地静态
-校验通过；但还没有在 CI 或发行流程中启用，也没有做过 Flatpak 构建/运行验证。
-当前发布包仍然是 tar.gz / `.deb`，Flatpak 不是受支持的安装方式。
+`io.github.HeyTycho.Xtervo.yaml` 是 xtervo 的 Flatpak manifest。2026-12-14 已用
+Docker（Fedora 41 容器，不修改宿主系统包、不需要宿主 sudo）完成一次真实的
+本地构建、从本地 repo 安装并 `flatpak run` 验证。**尚不是受支持的安装方式**：
+未接入 release CI，未上传 Flathub，也未提供 `.flatpakref`/`.flatpakrepo` 仓库；
+当前发布包仍然是 tar.gz / `.deb` / AppImage 构建脚本。
 
 ## 已声明
 
 | 项 | 值 |
 |---|---|
 | app id | `io.github.HeyTycho.Xtervo` |
-| runtime | `org.freedesktop.Platform` `25.08`（Flathub 当前分支） |
-| SDK | `org.freedesktop.Sdk` + `org.freedesktop.Sdk.Extension.rust-stable` |
+| runtime | `org.freedesktop.Platform` `25.08`（freedesktop-sdk 25.08.20） |
+| SDK | `org.freedesktop.Sdk` + `org.freedesktop.Sdk.Extension.rust-stable` `25.08` |
 | command | `xtervo` |
 | desktop/icon | `packaging/flatpak/io.github.HeyTycho.Xtervo.desktop` + 512/64 图标 |
-| AppStream | `packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml`（manifest 安装到 `/app/share/metainfo/`） |
-| 源码 | `type: git`，tag `v0.6.1`（升级时同步 tag/commit） |
+| AppStream | `packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml`（安装到 `/app/share/metainfo/`） |
+| 源码 | `type: git`，pinned commit `3a10cb106cda03f86c4821ac6939208bf5ba9af9`（main；`v0.6.1` tag 早于 Flatpak 打包文件，发版时同步到实际 release commit/tag） |
+| cargo 依赖 | `cargo-sources.json`（424 KiB，由 pinned `flatpak-cargo-generator.py` 从 `Cargo.lock` 生成并提交） |
+| Skia 依赖 | 预编译 Skia archive 作为 `type: file` source（URL + SHA-256 固定），通过 `SKIA_BINARIES_URL=file:///run/build/xtervo/skia-binaries.tar.gz` 供离线 `skia-bindings` 构建脚本读取 |
 
-`finish-args` 只给了终端最小集：Wayland/X11 回退、GPU、网络（SSH）、`home`
-目录，以及 `org.freedesktop.Flatpak` 会话总线名（为将来 `flatpak-spawn --host`
-预留；当前程序不调用它）。
+`finish-args`：Wayland/X11 回退、GPU、网络（SSH）、`home` 目录，以及
+`org.freedesktop.Flatpak` 会话总线名（为将来 `flatpak-spawn --host` 预留；
+当前程序不调用它，宿主 shell 问题未解决）。
 
-## 本地已校验（2026-12-14，仅静态/元数据，不含 Flatpak 构建）
-
-以下命令不联网、不构建 Flatpak、不发布：
+## 本地复现（Docker，不装宿主包）
 
 ```bash
-python3 - <<'PY'
-import yaml
-m = yaml.safe_load(open("packaging/flatpak/io.github.HeyTycho.Xtervo.yaml"))
-assert m["app-id"] == "io.github.HeyTycho.Xtervo" and m["command"] == "xtervo"
-PY
-desktop-file-validate packaging/flatpak/io.github.HeyTycho.Xtervo.desktop
-appstreamcli validate --no-net packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml
-./scripts/test_release_local.sh   # 自动包含上述 manifest/metainfo/desktop 交叉校验
+./scripts/test_flatpak_build.sh
 ```
 
-实测结果：
+等价的手动关键步骤（全部在容器内、缓存放在 `target/flatpak-build/`）：
 
-- YAML 解析与 app-id/runtime `25.08`/SDK/rust-stable extension/command/源码 tag
-  `v0.6.1`/metainfo 安装路径交叉校验通过；
-- `desktop-file-validate` 通过；
-- `appstreamcli validate --no-net` 通过（AppStream `0.15.2`；仅有 pedantic
-  `P: cid-contains-uppercase-letter`，源自 app id 大小写，不是 error/warning）；
-- 截图的 `raw.githubusercontent.com/HeyTycho/xtervo/main/...` 与主页 URL 探测为
-  HTTP 200（仅连通性探测）。
+```bash
+IMAGE=xtervo-flatpak-builder:41
+docker build --network host -t "$IMAGE" \
+    -f packaging/docker/Dockerfile.flatpak-builder packaging/docker
+# 容器内（--privileged、uid 1000，HOME 挂载到 target/flatpak-build/home）
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user -y --noninteractive flathub \
+    org.freedesktop.Platform//25.08 \
+    org.freedesktop.Sdk//25.08 \
+    org.freedesktop.Sdk.Extension.rust-stable//25.08
+flatpak-builder --user --force-clean --disable-rofiles-fuse --keep-build-dirs \
+    --repo=/work/target/flatpak-build/repo \
+    --state-dir=/work/target/flatpak-build/state \
+    /work/target/flatpak-build/build-dir \
+    /work/packaging/flatpak/io.github.HeyTycho.Xtervo.yaml
+flatpak --user install --reinstall --noninteractive \
+    /work/target/flatpak-build/repo io.github.HeyTycho.Xtervo
+flatpak run --user --command=xtervo io.github.HeyTycho.Xtervo --version
+```
 
-## 当前环境具体缺什么（2026-12-14 实测）
+容器细节（脚本已处理）：
 
-Flatpak 端到端**没有执行**，也没有伪造成功结果。缺失/阻塞项：
+- 镜像 `packaging/docker/Dockerfile.flatpak-builder`（Fedora 41）带 `flatpak`
+  1.16.1、`flatpak-builder` 1.4.4、git/curl、生成器 Python 依赖、
+  `desktop-file-utils`、`appstream`、`dbus-daemon`/`dbus-run-session`、`Xvfb`。
+- Flatpak 1.16 安装 app 时会查询 parental controls，容器里没有 system bus 会报
+  `Could not connect: No such file or directory`；脚本在容器内起一个 user 可写
+  的 D-Bus 并设 `DBUS_SYSTEM_BUS_ADDRESS`，不需要 root。
+- 容器内 `rofiles-fuse` 挂载权限受限，`flatpak-builder` 需加
+  `--disable-rofiles-fuse`；这只影响容器内只读优化，不改变构建内容。
+- SDK/runtime/extension 约 5.8 GiB，首次 `flatpak install` 需要网络；之后复用
+  `target/flatpak-build/home/.local/share/flatpak` 缓存。`target/flatpak-build/`
+  全部被 `.gitignore` 忽略，不提交任何 SDK/构建产物。
 
-1. **`flatpak-builder` 未安装**：`command -v flatpak-builder` 为空（本机只有
-   Flatpak 1.18.4 CLI）。
-2. **SDK / rust extension 未安装**：`flatpak info org.freedesktop.Platform//25.08`
-   存在，但 `flatpak info org.freedesktop.Sdk//25.08` 与
-   `org.freedesktop.Sdk.Extension.rust-stable//25.08` 均失败。
-3. **没有 `cargo-sources.json` / 生成器**：`packaging/flatpak/cargo-sources.json`
-   不存在；`flatpak-cargo-generator.py` 不在本机；当前 Python 环境
-   `import aiohttp` 也因缺 `yarl` 失败，生成前需补齐脚本与依赖/网络。
-4. **没有 Flatpak CI / 发布流水线**：`release.yml` 只出 tar.gz/.deb/校验和/
-   可选签名，不构建 Flatpak；也没有 `.flatpakref`/`.flatpakrepo` 仓库。
-5. **没有真实 Flatpak 运行验证**：X11 fallback、Wayland、fcitx5、GPU、SSH
-   Agent、Vault 路径都需要在 `flatpak run` 下单独测；现有 e2e 不等价。
+## 本地实测结果（2026-12-14）
 
-## Rust / cargo 源码（必须先生成）
+环境：宿主 Ubuntu 22.04 + Docker 29.1.3；容器 Fedora 41（`--privileged`）；
+Flatpak 1.16.1 / flatpak-builder 1.4.4；`org.freedesktop.Platform//25.08`、
+`org.freedesktop.Sdk//25.08`、`org.freedesktop.Sdk.Extension.rust-stable//25.08`
+（freedesktop-sdk-25.08.20）。
 
-Flatpak 构建沙箱默认没有网络。仓库只 vendor 了 `alacritty_terminal` 补丁
-（`.cargo/config.toml`），其它 crates 没有 vendored，因此**不能**直接把
-`Cargo.lock` 里的依赖交给在线 cargo。
+- **`cargo-sources.json` 可复现**：pinned
+  `flatpak-cargo-generator.py`（`flatpak/flatpak-builder-tools` commit
+  `9d86d336a39b9af38b86f114b6ce5820fe260f91`，脚本 SHA-256
+  `0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380`）在离线
+  容器内重新生成，与提交的 424 KiB JSON 逐字节一致（1557 条 source：778 个
+  crates.io archive + 778 个 `.cargo-checksum.json` + vendored source config）。
+- **`flatpak-builder --repo=...` 构建通过**：第一次完整编译
+  `cargo build --locked --release --offline -p xtervo-app --bin xtervo`
+  在容器内耗时约 3m12s（release + thin LTO），`skia-bindings` 使用本地
+  `file://` Skia archive；构建结束导出本地 OSTree repo，并重新导出 debug info。
+  `scripts/test_flatpak_build.sh` 全流程（含重新生成比对 `cargo-sources.json`、
+  构建、安装、`--version`/`--help`、desktop/AppStream 校验、Xvfb GUI smoke）
+  19 项检查全部 PASS。
+- **本地安装与运行通过**：`flatpak --user install --reinstall <repo>
+  io.github.HeyTycho.Xtervo` 成功；
+  `flatpak run --user --command=xtervo io.github.HeyTycho.Xtervo --version` 输出：
 
-1. 安装/下载 `flatpak-cargo-generator.py`：
-   <https://github.com/flathub/flatpak-builder-tools/tree/master/cargo>
-   （并准备其 Python 依赖，本机当前 `aiohttp`/`yarl` 不可用）。
-2. 生成 source list：
-   ```bash
-   python3 flatpak-cargo-generator.py Cargo.lock \
-       -o packaging/flatpak/cargo-sources.json
-   ```
-   生成物可能很大，默认不提交；发布 Flatpak 时需要随 manifest 一起提供
-   （提交到仓库或作为构建输入）。
-3. 在 manifest 的 `sources:` 下取消注释：
-   ```yaml
-   - cargo-sources.json
-   ```
-4. 构建（需要 `flatpak-builder`、runtime/SDK、rust-stable extension 和网络）：
-   ```bash
-   flatpak-builder --user --install --force-clean \
-       build-dir packaging/flatpak/io.github.HeyTycho.Xtervo.yaml
-   flatpak run io.github.HeyTycho.Xtervo
-   ```
+  ```text
+  xtervo 0.6.1
+  commit:  3a10cb106cda
+  built:   2026-12-14T14:39:12Z
+  target:  x86_64-unknown-linux-gnu
+  ```
 
-## 构建/发布阻塞项
+  `--help` 正常；沙箱内 `/app/bin/xtervo`、desktop、metainfo、512/64 图标、
+  LICENSE 均已安装。
+- **元数据校验通过**：构建目录里的 desktop 通过 `desktop-file-validate`；
+  metainfo 通过 `appstreamcli validate --no-net`（仅 info/pedantic：developer
+  tag 提示与 app id 大写 pedantic）。
+- **Xvfb GUI smoke 通过（带字体配置）**：容器内 `Xvfb :99` +
+  `dbus-run-session`，`flatpak run --user --env=SLINT_BACKEND=winit-software
+  ... --exit-after-first` 首帧后退出码 0，日志含 `READY TIMING`、
+  `FIRST_DAMAGE_US`，`actual_renderer=winit-software`（headless 无 `/dev/dri`，
+  不验证 GPU）。GUI smoke 预先在用户配置写入
+  `font_family = "DejaVu Sans Mono"`；**不配置时默认启动失败**（见下）。
 
-1. **工具链缺项导致不能本地构建**：缺 `flatpak-builder`、SDK/rust-stable
-   extension 与 `cargo-sources.json`（详见上一节）。
-2. **没有 `cargo-sources.json`**：构建会卡在离线 cargo 拉 registry crates；
-   需要先跑 `flatpak-cargo-generator.py`。
-3. **没有 CI / 发布流水线**：`release.yml` 只出 tar.gz/.deb/校验和/可选签名，
-   不构建 Flatpak；也没有 `.flatpakref`/`.flatpakrepo` 仓库。
-4. **app id 与 Wayland app_id 不一致**：程序在 `crates/app` 里硬编码
-   `xdg_app_id=xtervo`（本次任务不改 Rust 代码），而 Flatpak 的 desktop 文件
-   和 Wayland 关联使用 `io.github.HeyTycho.Xtervo`。运行能起来，但 Wayland
-   下的任务栏/图标关联可能对不上；需要后续把 app id 改成可配置，或在 Flatpak
-   侧接受该限制。AppStream pedantic `cid-contains-uppercase-letter` 也来自同一
-   大小写约定。
-5. **终端需要“宿主 shell/文件”语义**：Flatpak 沙箱里的 `/bin/sh` 来自
-   runtime，不是用户的宿主 shell；Profile 里写 `/bin/bash`、`/usr/bin/fish`
-   等宿主路径会失败。要支持宿主命令，需要 `flatpak-spawn --host` 集成或
-   `--filesystem=host` 的明确产品决策（当前都没有做）。
-6. **AppStream metainfo 仍需真实构建验证**：已提供
-   `io.github.HeyTycho.Xtervo.metainfo.xml` 并通过本地校验，但尚未在
-   `flatpak-builder` 产物中确认安装路径/截图与 Flathub 审核要求；Flathub 若要求
-   全小写 app id 需要统一修改 app id/desktop/`xdg_app_id`。
-7. **runtime 版本会漂移**：`25.08` 是当前 Flathub 分支；需要随 runtime 支持
-   周期升级并重新验证。
+## 已知差距 / 仍阻塞发布项
 
-在这些项完成前，Flatpak 只能视为“manifest 设计稿”，不要对外宣称可安装。
+1. **默认字体链不匹配 freedesktop runtime**：`crates/app/src/glyph.rs` 的
+   `FONT_SETS` 硬编码 Debian/Ubuntu 路径
+   `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf`，而
+   `org.freedesktop.Platform//25.08` 的字体在
+   `/usr/share/fonts/dejavu/DejaVuSansMono.ttf`。未设置 `font_family` 时
+   `flatpak run ...` 直接报 `Error: "找不到等宽字体"`；设置
+   `font_family = "DejaVu Sans Mono"` 后可启动（GUI smoke 即此路径）。修复需要
+   在 Rust 侧补 runtime 字体路径（或改用 fontconfig），本次打包任务未改 Rust
+   代码。
+2. **终端宿主 shell/文件语义**：沙箱里 `SHELL=/bin/sh`、`/bin/sh` 来自 runtime，
+   不是用户的宿主 shell；Profile 里写 `/bin/bash`、`/usr/bin/fish` 等宿主路径
+   不会按宿主环境解析。要支持宿主命令需 `flatpak-spawn --host` 集成或明确的
+   产品决策；当前 `finish-args` 里的 `--talk-name=org.freedesktop.Flatpak`
+   只是预留，程序尚未调用。
+3. **app id 与 Wayland app_id 不一致**：程序在 `crates/app` 硬编码
+   `xdg_app_id=xtervo`（日志实测 X11 下仅保持 winit 默认 WM_CLASS），而
+   Flatpak desktop/AppStream 使用 `io.github.HeyTycho.Xtervo`；后续需要统一或
+   接受限制（AppStream 的 `cid-contains-uppercase-letter` pedantic 也来自 app id）。
+4. **未发布 / 无 Flatpak CI**：没有 Flathub 提交、`.flatpakref`/`.flatpakrepo`
+   仓库或 release workflow；`scripts/test_release_local.sh` 仍只做静态校验，
+   真实构建由独立 `scripts/test_flatpak_build.sh` 本地验证。Flathub 审核还需要
+   确认 `--filesystem=home` / `--share=network` 等权限是否符合政策。
+5. **未做真实桌面环境验收**：Flatpak 下的 Wayland、GPU/Skia/llvmpipe 组合、
+   fcitx5 IME、SSH Agent、Vault、Serial/Telnet、插件与自动更新均未在真实 Flatpak
+   运行中测试；现有 e2e 不等价。沙箱无宿主 shell 也会影响这些路径。
+6. **runtime 版本会漂移**：`25.08` 是当前 Flathub 分支；升级 runtime 或
+   `Cargo.lock`（尤其 `skia-bindings` 版本/Slint features）时，需要重新生成
+   `cargo-sources.json` 并核对 Skia archive URL/SHA-256，然后重跑
+   `./scripts/test_flatpak_build.sh`。
+
+在这些项完成前，Flatpak 只能视为“本地可构建/可启动的 manifest”，不要对外
+宣称已发布或受支持。
+
+## 维护 manifest / sources
+
+- `cargo-sources.json`：修改 `Cargo.lock` 后运行
+  `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh`；生成器 commit 与脚本 SHA-256
+  写死在 `scripts/test_flatpak_build.sh` 顶部，脚本默认会重新生成并逐字节比对，
+  不一致即失败。
+- Skia archive：`skia-bindings` build 输出里的 `FROM:` URL 即对应当前 features
+  （当前为 `skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz`，
+  SHA-256 `9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3`）。
+  升级 `skia-bindings`/Slint features 时同步更新 manifest 的 `file` source 与
+  `SKIA_BINARIES_URL`；可先用宿主已有构建的
+  `target/*/build/skia-bindings-*/output` 查看解析出的 URL。
+- 构建产物、日志与 repo 都在 `target/flatpak-build/`（`build.log`、
+  `install.log`、`run.log`、`gui-smoke.log`、`metadata-validate.log` 等），不提交。

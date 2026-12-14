@@ -120,9 +120,16 @@ SHA-256 verification), an AppImage build script with pinned appimagetool/type2
 runtime versions, and AUR/Homebrew packaging files. Release artifacts optionally
 support detached GPG signatures (`SHA256SUMS.asc`), and the installer can verify a
 pinned public key/fingerprint; signing is disabled by default until maintainers
-configure a key. A Flatpak manifest skeleton with a locally validated AppStream
-metainfo exists under `packaging/flatpak/` but is not built or published (missing
-`flatpak-builder`, SDK/rust-stable extension, and `cargo-sources.json`).
+configure a key. A Flatpak manifest with committed `cargo-sources.json` (pinned
+generator) and a pinned prebuilt Skia source exists under `packaging/flatpak/`.
+`scripts/test_flatpak_build.sh` builds it locally in a Docker container
+(flatpak-builder 1.4.4 with `org.freedesktop.Platform/Sdk/rust-stable` 25.08),
+installs from the local repo, and verifies `flatpak run --command=xtervo ...
+--version` plus an Xvfb first-frame smoke. The Flatpak is **not published to
+Flathub** (no CI or `.flatpakrepo`), and the GUI smoke needs
+`font_family = "DejaVu Sans Mono"` in the user config because the built-in font
+paths do not match the freedesktop runtime; host-shell semantics
+(`SHELL=/bin/sh`) and the hard-coded `xdg_app_id=xtervo` also remain unresolved.
 Local verification (`scripts/test_release_local.sh`) covers reproducible AppImage
 builds, clean-container AppImage/tar/.deb runs, and the offline `install-release.sh`
 lifecycle. AUR and Homebrew are **not published yet**, and the AppImage is **not

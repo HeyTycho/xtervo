@@ -7,7 +7,7 @@ v3（opt-in）已完成；跨窗口 X11 已完成（Wayland 原生 DnD 上游阻
 有界 SVG 子集；shaping 默认关闭，SVG/COLR v1 剩余边界见
 `docs/FONT_FALLBACK.md`）；IME 矩阵已完成 Ubuntu KVM Wayland fcitx5/ibus 与 Debian X11
 行（RIME/KDE/sway/真实会话待测）；本地发布打包/容器验收/签名验签/Flatpak
-元数据已完成（账号发布、真实签名 key、Flatpak 构建仍缺）。
+元数据与本地 Docker 构建/运行已完成（账号发布、真实签名 key、Flathub 发布仍缺）。
 Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
 
 ## 顺序
@@ -119,20 +119,34 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   - Flatpak 增加 `io.github.HeyTycho.Xtervo.metainfo.xml`，通过
     `appstreamcli validate --no-net`（AppStream 0.15.2）、desktop 与 YAML
     交叉校验；
+  - Flatpak 本地 Docker 构建/运行验证（`scripts/test_flatpak_build.sh` +
+    `packaging/docker/Dockerfile.flatpak-builder`，Fedora 41 容器，不装宿主包）：
+    安装 `org.freedesktop.Platform/Sdk/rust-stable 25.08`，生成并提交 424 KiB
+    `cargo-sources.json`（pinned `flatpak-cargo-generator.py`，重生成逐字节一致），
+    固定 Skia 预编译 archive source；`flatpak-builder --repo=...` 完整编译约
+    3m12s，本地 repo 安装后 `flatpak run --user --command=xtervo ... --version`
+    输出 `xtervo 0.6.1`、`--help` 与 `/app` 安装树检查通过，desktop/AppStream
+    校验通过；Xvfb 首帧 GUI smoke 在用户配置 `font_family = "DejaVu Sans Mono"`
+    后通过（winit-software）；产物/缓存全部留在 `target/flatpak-build/`；
   - 新增可复现冒烟 `scripts/test_release_local.sh`（默认完整运行 85 项检查；跳过打包时 84 项）与干净容器镜像
     `packaging/docker/Dockerfile.packaging-smoke`；`test_packaging.sh` /
     `test_release_signing.sh` 回归通过；
-  - 确认 dist/target/AppImage/.deb/tar.gz/cargo-sources.json 未被 git 跟踪。
+  - 确认 dist/target/AppImage/.deb/tar.gz 未被 git 跟踪；`cargo-sources.json`
+    作为 Flatpak 必需的 source metadata 已提交（424 KiB）。
 - 待做（需要账号/密钥/网络/工具或真实环境）：
   - AppImage 上传 release + 纳入 `SHA256SUMS`/签名顺序；AUR/Homebrew 实际发布
     （账号）。
   - 发布签名落地：生成真实 key、配置 `XTERVO_GPG_PRIVATE_KEY` secret、发布
     公钥/指纹，并把签名设为 release 常规步骤（见 `docs/RELEASING.md` §4.6）。
   - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
-  - Flatpak：manifest 与 metainfo 已就绪，但本地缺 `flatpak-builder`、
-    `org.freedesktop.Sdk//25.08`、`org.freedesktop.Sdk.Extension.rust-stable//25.08`
-    与 `cargo-sources.json`（生成器/依赖也不在）；还缺 Flatpak CI、宿主
-    shell/文件语义、`xdg_app_id` 统一；Snap/APT 仓库后置。不能宣称可安装。
+  - Flatpak：本地 `flatpak-builder` 构建、安装 repo、`--version` 与带字体配置
+    的 Xvfb GUI smoke 已验证；仍未发布 Flathub、无 Flatpak CI/`.flatpakrepo`。
+    待修/待测：未设置 `font_family` 时默认启动因 `FONT_SETS` 硬编码 Debian
+    字体路径报“找不到等宽字体”（需 Rust 侧补 freedesktop runtime 路径或改
+    fontconfig）；宿主 shell/文件语义（沙箱 `SHELL=/bin/sh`，无
+    `flatpak-spawn --host` 集成）；`xdg_app_id=xtervo` 与 app id 不一致；
+    Flatpak 下 Wayland/GPU/IME/SSH/Vault 等真实环境验收未做。Snap/APT 仓库后置。
+    不能对外宣称可安装/已发布。
 - 验收：干净容器安装/升级/回滚已本地验证；真实 release 上传/下载与签名失败
   拒绝安装仍需在配置维护者账号/密钥后按 `docs/RELEASING.md` 补测；文档已同步
   `packaging/README.md` 与 `packaging/flatpak/README.md`。
