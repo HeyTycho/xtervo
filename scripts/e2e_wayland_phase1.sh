@@ -21,9 +21,11 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 BIN=${XTERVO_BIN:-target/debug/xtervo}
 OUT=${XTERVO_E2E_OUT:-.logs/e2e-wayland-phase1}
+# Mutter/XDG 要求绝对路径；相对 OUT 会让 wayland socket、GVFS、keyring 全部错位。
+case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac
 VIRTUAL=${XTERVO_E2E_MONITOR:-1280x800}
 [ -x "$BIN" ] || { echo "缺少可执行文件 $BIN（先 cargo build -p xtervo-app --bin xtervo）"; exit 1; }
-BIN=$ROOT/$BIN
+case "$BIN" in /*) ;; *) BIN=$ROOT/$BIN ;; esac
 
 rm -rf "$OUT"
 mkdir -p "$OUT"/{rt,home,config,cache,data,state,logs,shots,instance,instance-x11}
@@ -57,7 +59,7 @@ start_nested() {
         GALLIUM_DRIVER=llvmpipe \
         dbus-run-session -- bash -c \
         "echo \"\$DBUS_SESSION_BUS_ADDRESS\" > '$nested/bus.env'; \
-         exec gnome-shell --headless --wayland --virtual-monitor $VIRTUAL" \
+         exec gnome-shell --headless --wayland ${XTERVO_WL_NO_X11:+--no-x11} --virtual-monitor $VIRTUAL" \
         >"$nested/gnome-shell.log" 2>&1 &
     NESTED_PID=$!
     for _ in $(seq 1 300); do
@@ -144,6 +146,8 @@ for arg in sys.argv[1:]:
             time.sleep(0.03)
 PY
 }
+
+start_nested
 
 echo "== 1. --diagnose（纯 Wayland，无 DISPLAY）=="
 if nested "$BIN" --diagnose >"$OUT/diagnose-wl.txt" 2>&1; then
@@ -263,7 +267,6 @@ EOF
     FCITX_PID=$!
     sleep 2
     DBUS_SESSION_BUS_ADDRESS="$BUS" fcitx5-remote -o >/dev/null 2>&1 || true
-    DBUS_SESSION_BUS_ADDRESS="$BUS" fcitx5-remote -s pinyin >/dev/null 2>&1 || true
     launch_wl "e2e-wl-ime" "$OUT/app-wl-ime.log" --shell /bin/cat
     # 先点一下终端再输入，避免首键丢焦点。
     DBUS_SESSION_BUS_ADDRESS="$BUS" python3 - "$BUS" <<'PY' 2>/dev/null || true
@@ -277,6 +280,11 @@ s.Start()
 s.NotifyKeyboardKeysym(0xff1b, True); s.NotifyKeyboardKeysym(0xff1b, False)
 time.sleep(0.3)
 PY
+    # fcitx5-remote 没有 -s 选项；必须用 D-Bus controller 设置当前 IM。
+    if command -v busctl >/dev/null 2>&1; then
+        DBUS_SESSION_BUS_ADDRESS="$BUS" busctl --user call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 SetCurrentIM s pinyin >/dev/null 2>&1 || true
+    fi
     inject nihao Space >/dev/null 2>&1 || true
     sleep 1.5
     if grep -q '\[ime\] "你好"' "$OUT/app-wl-ime.log"; then
