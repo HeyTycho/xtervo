@@ -14,6 +14,11 @@ Outputs (under crates/render-wgpu/tests/fixtures/):
       U+1F600 (gid 3 emoji): plain SVG red/blue split + white dot
       U+1F601 (gid 4 left):  plain SVG solid green (used as malformed target)
       U+1F602 (gid 5 right): gzip-compressed SVG yellow + magenta corner
+  - svg-shared-test.ttf: shared SVG document with distinct `glyph3`/`glyph4`
+    elements (U+1F600 red+white circle, U+1F601 green+blue triangle), plus
+    abusive pattern (U+1F602) and oversized absolute dimensions (U+1F603).
+  - colr-v1-oversized-test.ttf: COLR v1 paint graph whose raw bytes are tiny
+    but whose expanded traversal is 87381 nodes (4-way LayerList DAG, depth 8).
 
 Requires fontTools (dev host has 4.29.1). Fixture bytes are committed so the
 Rust tests do not need Python/fontTools.
@@ -235,6 +240,61 @@ def colr_v1_table():
     return bytes(header + base_list + layer_list + clip_list)
 
 
+def colr_v1_oversized_table():
+    """COLR v1 graph with an exponentially shared paint DAG.
+
+    A root PaintColrLayers points at 4 layers; each layer is another
+    PaintColrLayers pointing at the next 4 layers, 8 levels deep. The raw
+    font bytes are tiny but the expanded traversal skrifa would perform is
+    1 + 4 + ... + 4**8 = 87381 paint nodes. The rasterizer pre-validation must
+    reject this bounded traversal instead of relying only on a callback cap.
+    """
+    levels = 8
+    branch = 4
+    layer_blobs = []
+    for level in range(levels):
+        if level == levels - 1:
+            blob = paint_glyph(GLYPH["left"], solid(0))
+        else:
+            first = (level + 1) * branch
+            blob = struct.pack(">BBI", 1, branch, first)
+        layer_blobs.extend([blob] * branch)
+
+    layer_list = bytearray(struct.pack(">I", len(layer_blobs)))
+    offsets_pos = len(layer_list)
+    layer_list += b"\x00" * (4 * len(layer_blobs))
+    offsets = []
+    for blob in layer_blobs:
+        offsets.append(len(layer_list))
+        layer_list += blob
+    for i, off in enumerate(offsets):
+        struct.pack_into(">I", layer_list, offsets_pos + i * 4, off)
+
+    root_paint = struct.pack(">BBI", 1, branch, 0)
+    base_list = bytearray(struct.pack(">I", 1))
+    base_list += struct.pack(">HI", GLYPH["emoji"], len(base_list) + 6)
+    base_list += root_paint
+
+    # ClipList empty; header still points to all three lists.
+    clip_list = bytearray(struct.pack(">B", 1)) + struct.pack(">I", 0)
+    header_len = 34
+    base_off = header_len
+    layer_off = base_off + len(base_list)
+    clip_off = layer_off + len(layer_list)
+    header = bytearray()
+    header += struct.pack(">HH", 1, 0)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">H", 0)
+    header += struct.pack(">I", base_off)
+    header += struct.pack(">I", layer_off)
+    header += struct.pack(">I", clip_off)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">I", 0)
+    assert len(header) == header_len
+    return bytes(header + base_list + layer_list + clip_list)
+
+
 def add_emoji_cmap(font, mapping):
     # Only the format 12 subtable can carry supplementary-plane emoji code points.
     found = False
@@ -329,8 +389,72 @@ def main():
     out_svg = os.path.join(FIXTURES, "svg-test.ttf")
     font.save(out_svg)
 
+    # --- Shared-document SVG fixture (OpenType glyph<ID> selection + abusive docs) ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    del font["CPAL"]
+    shared_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<g id="glyph3">'
+        '<rect width="100" height="100" fill="#ff0000"/>'
+        '<circle cx="50" cy="50" r="24" fill="#ffffff"/>'
+        "</g>"
+        '<g id="glyph4">'
+        '<rect width="100" height="100" fill="#00ff00"/>'
+        '<polygon points="50,10 90,90 10,90" fill="#0000ff"/>'
+        "</g>"
+        "</svg>"
+    ).encode("ascii")
+    pattern_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs><pattern id="p" patternUnits="userSpaceOnUse" '
+        'width="100000" height="100000">'
+        '<rect width="100000" height="100000" fill="#ff0000"/>'
+        "</pattern></defs>"
+        '<rect width="100" height="100" fill="url(#p)"/>'
+        "</svg>"
+    ).encode("ascii")
+    huge_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10000000" '
+        'height="10000000" viewBox="0 0 10000000 10000000">'
+        '<rect width="10000000" height="10000000" fill="#00ffff"/>'
+        "</svg>"
+    ).encode("ascii")
+    font["SVG "] = RawTable(
+        "SVG ",
+        svg_table(
+            [
+                (GLYPH["emoji"], GLYPH["left"], shared_doc),
+                (GLYPH["right"], GLYPH["right"], pattern_doc),
+                (GLYPH["dot"], GLYPH["dot"], huge_doc),
+            ]
+        ),
+    )
+    add_emoji_cmap(
+        font,
+        {
+            0x1F600: "emoji",
+            0x1F601: "left",
+            0x1F602: "right",
+            0x1F603: "dot",
+        },
+    )
+    out_shared = os.path.join(FIXTURES, "svg-shared-test.ttf")
+    font.save(out_shared)
+
+    # --- Oversized COLR v1 graph fixture ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    font["COLR"] = RawTable("COLR", colr_v1_oversized_table())
+    out_oversized = os.path.join(FIXTURES, "colr-v1-oversized-test.ttf")
+    font.save(out_oversized)
+
     print(f"wrote {out_colr} ({os.path.getsize(out_colr)} bytes)")
     print(f"wrote {out_svg} ({os.path.getsize(out_svg)} bytes)")
+    print(f"wrote {out_shared} ({os.path.getsize(out_shared)} bytes)")
+    print(f"wrote {out_oversized} ({os.path.getsize(out_oversized)} bytes)")
 
 
 if __name__ == "__main__":

@@ -3316,6 +3316,113 @@ mod tests {
     }
 
     #[test]
+    fn svg_shared_document_draws_distinct_glyphs_cpu() {
+        for (ch, expect_red) in [('\u{1F600}', true), ('\u{1F601}', false)] {
+            let Some(fonts) =
+                crate::glyph::test_fonts_with_color_fixture("svg-shared-test.ttf")
+            else {
+                eprintln!("跳过：缺少共享 SVG 测试字体或系统字体");
+                return;
+            };
+            let cell_w = fonts.cell_w;
+            let cell_h = fonts.cell_h;
+            let mut renderer = Renderer::new(
+                Rc::new(fonts),
+                4,
+                1,
+                Theme::default().bg(),
+                Theme::default().cursor(),
+                1.0,
+            );
+            let mut wide = CellData::default();
+            wide.ch = ch as u32;
+            wide.fg = 0x00ffffff;
+            wide.bg = Theme::default().bg();
+            wide.flags = flags::WIDE_CHAR;
+            let mut spacer = CellData::default();
+            spacer.flags = flags::WIDE_CHAR_SPACER;
+            let mut frame = blank_frame(4, 1);
+            frame.full = true;
+            frame.put(0, wide, None);
+            frame.put(1, spacer, None);
+            renderer.draw(&frame);
+
+            let (mut red, mut green, mut blue, mut white) = (0, 0, 0, 0);
+            for y in 0..cell_h.min(renderer.height) {
+                for x in 0..(2 * cell_w).min(renderer.width) {
+                    let p = renderer.pixels()[y * renderer.width + x];
+                    let (r, g, b) = (p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff);
+                    if r > 180 && g < 70 && b < 70 {
+                        red += 1;
+                    }
+                    if g > 180 && r < 70 && b < 70 {
+                        green += 1;
+                    }
+                    if b > 180 && r < 70 && g < 70 {
+                        blue += 1;
+                    }
+                    if r > 200 && g > 200 && b > 200 {
+                        white += 1;
+                    }
+                }
+            }
+            if expect_red {
+                assert!(red > 50, "shared glyph3 red missing: {red}");
+                assert!(white > 0, "shared glyph3 white circle missing: {white}");
+                assert_eq!((green, blue), (0, 0), "shared glyph3 showed glyph4 colors");
+            } else {
+                assert!(green > 50, "shared glyph4 green missing: {green}");
+                assert!(blue > 10, "shared glyph4 blue triangle missing: {blue}");
+                assert_eq!((red, white), (0, 0), "shared glyph4 showed glyph3 colors");
+            }
+            assert_eq!(
+                ink(&renderer, 2 * cell_w, 4 * cell_w, 0, cell_h),
+                0,
+                "shared SVG glyph {ch:?} overflowed neighboring cell"
+            );
+        }
+    }
+
+    #[test]
+    fn abusive_svg_fixture_falls_back_without_color_pixels() {
+        for ch in ['\u{1F602}', '\u{1F603}'] {
+            let Some(fonts) =
+                crate::glyph::test_fonts_with_color_fixture("svg-shared-test.ttf")
+            else {
+                eprintln!("跳过：缺少共享 SVG 测试字体或系统字体");
+                return;
+            };
+            let cell_w = fonts.cell_w;
+            let cell_h = fonts.cell_h;
+            let mut renderer = Renderer::new(
+                Rc::new(fonts),
+                4,
+                1,
+                Theme::default().bg(),
+                Theme::default().cursor(),
+                1.0,
+            );
+            let mut wide = CellData::default();
+            wide.ch = ch as u32;
+            wide.fg = 0x00ffffff;
+            wide.bg = Theme::default().bg();
+            wide.flags = flags::WIDE_CHAR;
+            let mut spacer = CellData::default();
+            spacer.flags = flags::WIDE_CHAR_SPACER;
+            let mut frame = blank_frame(4, 1);
+            frame.full = true;
+            frame.put(0, wide, None);
+            frame.put(1, spacer, None);
+            renderer.draw(&frame);
+            assert_eq!(
+                color_ink(&renderer, 0, 2 * cell_w, 0, cell_h),
+                0,
+                "abusive SVG doc {ch:?} must fall back to monochrome"
+            );
+        }
+    }
+
+    #[test]
     fn malformed_svg_fixture_falls_back_without_color_pixels() {
         let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-test.ttf").to_vec();
         let mut broken = bytes;
