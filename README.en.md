@@ -13,17 +13,25 @@
 </p>
 
 <p align="center"><b>A native, lightweight, GPU-accelerated modern terminal.</b><br>
-Built with Rust and Slint for native rendering performance and modern workflows.</p>
+<sub>Rust + Slint · native GPU rendering · software fallback · 56–81 ms startup · 56 MB idle RSS</sub></p>
+
+<p align="center"><sub><a href="README.md">简体中文</a> · <b>English</b>
+&nbsp;|&nbsp; Docs: <a href="https://heytycho.github.io/xtervo/">中文</a> ·
+<a href="https://heytycho.github.io/xtervo/en/">English</a></sub></p>
+
+<p align="center">A native Linux terminal built with Rust + Slint. Built to make everyday
+terminal work smooth, fast and light: low input latency, scriptable control, tabs,
+splits and connection management included.</p>
+
+<p align="center">
+<a href="#installation"><b>Install</b></a> &nbsp;·&nbsp;
+<a href="#core-design"><b>Core design</b></a> &nbsp;·&nbsp;
+<a href="#architecture-comparison"><b>Architecture comparison</b></a> &nbsp;·&nbsp;
+<a href="#performance-measured-2026-12-04"><b>Performance</b></a> &nbsp;·&nbsp;
+<a href="#documentation"><b>Documentation</b></a>
+</p>
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo demo: colored output, htop, split panes, command palette, context menu"></p>
-
-[简体中文](README.md) | **English** · Docs: [English](https://heytycho.github.io/xtervo/en/) · [简体中文](https://heytycho.github.io/xtervo/)
-
-A native Linux terminal built with Rust + Slint. Native GPU rendering with automatic
-software fallback; 56–81 ms startup and 56 MB idle RSS. Built to make everyday
-terminal work smooth, fast and light.
-
-[Install](#installation) · [Core design](#core-design) · [Architecture comparison](#architecture-comparison) · [Performance](#performance-measured-2026-12-04) · [Documentation](#documentation)
 
 ## Core design
 

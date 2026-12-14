@@ -13,16 +13,24 @@
 </p>
 
 <p align="center"><b>原生、轻量、GPU 加速的现代终端。</b><br>
-基于 Rust 与 Slint 构建，兼顾原生渲染性能与现代工作流。</p>
+<sub>Rust + Slint · 原生 GPU 渲染 · 软件回退 · 56–81 ms 启动 · 56 MB 空闲 RSS</sub></p>
+
+<p align="center"><sub><a href="README.en.md">English</a> · <b>简体中文</b>
+&nbsp;|&nbsp; 文档站：<a href="https://heytycho.github.io/xtervo/">中文</a> ·
+<a href="https://heytycho.github.io/xtervo/en/">English</a></sub></p>
+
+<p align="center">Rust + Slint 构建的 Linux 原生终端。目标是把日常终端做得顺滑、快、轻：
+低输入延迟、可脚本化控制，并内置多标签、分屏与连接管理。</p>
+
+<p align="center">
+<a href="#安装"><b>安装</b></a> &nbsp;·&nbsp;
+<a href="#核心设计"><b>核心设计</b></a> &nbsp;·&nbsp;
+<a href="#架构对比"><b>架构对比</b></a> &nbsp;·&nbsp;
+<a href="#性能2026-12-04-实测"><b>性能</b></a> &nbsp;·&nbsp;
+<a href="#文档"><b>文档</b></a>
+</p>
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单"></p>
-
-[English](README.en.md) | **简体中文** · 文档站：[中文](https://heytycho.github.io/xtervo/) · [English](https://heytycho.github.io/xtervo/en/)
-
-Rust + Slint 构建的 Linux 原生终端。GPU 原生渲染，无 GPU 自动回退软件光栅化；
-启动 56–81 ms，空闲 RSS 56 MB。目标是把日常终端做得顺滑、快、轻。
-
-[安装](#安装) · [核心设计](#核心设计) · [架构对比](#架构对比) · [性能](#性能2026-12-04-实测) · [文档](#文档)
 
 ## 核心设计
 
