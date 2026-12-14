@@ -267,6 +267,12 @@ pub struct FrameStats {
     pub placeholder_quads: u64,
     /// Color glyphs (COLR v0/v1, SVG, color bitmaps) drawn from the RGBA color atlas.
     pub color_glyphs: u64,
+    /// Per-format breakdown of `color_glyphs` for this frame (cache hits
+    /// included); their sum equals `color_glyphs`.
+    pub color_colr_v0: u64,
+    pub color_colr_v1: u64,
+    pub color_svg: u64,
+    pub color_bitmap: u64,
     /// `queue.write_texture` calls into the lazy RGBA color atlas this frame.
     pub atlas_color_uploads: u64,
     /// Bytes uploaded into the RGBA color atlas this frame.
@@ -1607,6 +1613,16 @@ impl GpuTextRenderer {
         self.atlas.fallback_font_paths()
     }
 
+    /// Color-font candidate labels in lookup order (lazy loading).
+    pub fn color_font_candidates(&self) -> Vec<String> {
+        self.atlas.color_font_candidates()
+    }
+
+    /// Loaded color-font sources with detected formats and hit counts.
+    pub fn color_font_report(&self) -> String {
+        self.atlas.color_font_report()
+    }
+
     /// Renders `sections` into `target` in one render pass.
     ///
     /// The target is cleared to `clear` (RGBA8) regardless of whether any
@@ -1974,6 +1990,22 @@ impl GpuTextRenderer {
                 prepared.atlas_after.uploaded_bytes,
             ),
             color_glyphs: geometry.color_glyphs,
+            color_colr_v0: delta(
+                prepared.atlas_before.color_colr_v0,
+                prepared.atlas_after.color_colr_v0,
+            ),
+            color_colr_v1: delta(
+                prepared.atlas_before.color_colr_v1,
+                prepared.atlas_after.color_colr_v1,
+            ),
+            color_svg: delta(
+                prepared.atlas_before.color_svg,
+                prepared.atlas_after.color_svg,
+            ),
+            color_bitmap: delta(
+                prepared.atlas_before.color_bitmap,
+                prepared.atlas_after.color_bitmap,
+            ),
             atlas_color_uploads: delta(
                 prepared.atlas_before.color_uploads,
                 prepared.atlas_after.color_uploads,

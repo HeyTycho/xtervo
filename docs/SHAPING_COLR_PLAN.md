@@ -165,23 +165,43 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
     完整 COLR v1 边缘情况）。
   - **SVG**：`rasterize_svg` 用 `ttf-parser` 读 `SVG ` 表文档记录 →
     `decode_svg_document` 校验 raw ≤256 KiB、可选 gzip 有界解压 ≤512 KiB、
-    UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → XML 预检（拒绝 `<pattern>`、`<filter>`、
-    `<mask>`、`<image>`、`<text>`、`<script>`、`<foreignObject>`；限制元素
-    ≤4096、深度 ≤128、`<use>` 展开 ≤8192、根 viewBox 分量与边长 ≤65536）→
-    `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
+    UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → **原文档 XML 预检**：拒绝
+    `<pattern>`/`<filter>`/`<mask>`/`<marker>`/`<image>`/`<text>`/`<tspan>`/
+    `<textPath>`/`<script>`/`<foreignObject>`/`<feImage>`，并拒绝
+    `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径顶点展开
+    marker 子树、对 objectBoundingBox clip 按引用形状重复转换子树，必须在
+    `usvg::Tree::from_data` 建树前拒绝；marker fixture 单测断言 XML 预检直接
+    拒绝且耗时 ≤1s）；限制元素 ≤4096、深度 ≤128、`<use>` 展开 ≤8192、根
+    viewBox 分量与边长 ≤65536 → **在原文档做 `glyph<ID>` 选择**：无显式 glyph
+    ID 的旧文档保持整树渲染；含显式 glyph ID 但缺目标 ID 返回 `None`；命中
+    目标（含位于 `<defs>` 内）时把原根节点子元素全部包进 `<defs>`，根只保留
+    `<use href="#glyph<ID>"/>`，按 OpenType 规范 `<use>` 语义只物化目标并保留
+    其引用的 defs/样式，再对改写后的 XML 预检一次（注入的 use 展开计入上限）
+    → `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
     `ImageHrefResolver` 的 data/string resolver 都设为拒绝，避免读本地文件或
-    解码内嵌位图）→ 按 `glyph<ID>` 选择：共享文档只渲染目标元素（用节点
-    abs/relative transform 还原文档坐标系并调用 `resvg::render_node`），无显式
-    glyph ID 的旧文档保持整树渲染，含 glyph ID 但缺目标 ID 返回 `None` →
-    选中子树校验（节点/路径段/渐变 stop 上限；隔离组临时图层按画布像素与 8M
-    中间像素预算约束；嵌套 clip ≤8）→ 按 SVG 文档尺寸等比 shrink-only fit 到
-    1/2 格（边 ≤2048，文档边长 ≤65536）→ `resvg::render`/`render_node` 到
-    tiny-skia Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA → 共用
-    `finish_color_image`。缺表/畸形 XML/坏 gzip/危险构造/滥用尺寸/无可见像素/
-    超限返回 `None`。
-  - 路由：`rasterize_color_glyph` 按 COLR（v0 或 v1）→ SVG → 彩色位图尝试；
-    `has_color_support` 识别 COLR v0/v1 与 `SVG ` 表；失败/空结果返回 `None`
-    保持单色/占位兜底。
+    解码内嵌位图）→ 整棵改写候选树校验（节点/路径段/渐变 stop 上限；嵌套
+    clip ≤8，每层按画布像素累加；隔离组临时图层按画布像素与 8M 中间像素预算
+    约束——clip 与层预算先做未截断的 `checked_add` 原始和再与 8M 比较，超限
+    拒绝；修复前 `.min(cap)` 在判断前截断导致永不超限）→ 按 SVG 文档尺寸等比
+    shrink-only fit 到 1/2 格（边 ≤2048，文档边长 ≤65536）→ `resvg::render`
+    到 tiny-skia Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA →
+    共用 `finish_color_image`。缺表/畸形 XML/坏 gzip/危险构造/滥用尺寸/无可见
+    像素/超限返回 `None`。
+  - 路由：`rasterize_color_glyph` / `rasterize_color_glyph_with_format` 按 COLR
+    （v0 或 v1）→ SVG → 彩色位图尝试；`has_color_support` 识别 COLR v0/v1 与
+    `SVG ` 表；失败/空结果返回 `None` 保持单色/占位兜底。
+- GPU color 候选与证据（修复轮 2）：`render-wgpu` 的
+  `color_fallback_candidates()` 读取 `XTERVO_COLOR_FONT` 并放在主字体之后、
+  `XTERVO_FALLBACK_FONTS`/内置 Noto 之前；`ColorFontSource` 只对
+  `color_font_formats` 探测为彩色能力的字体保留字节，缺失/非彩色候选安全跳过。
+  日志新增 atlas 就绪 `color_candidates=[...]`、候选加载
+  `[color-font] loaded color_font=<path> index=<i> formats=<...>`、跳过
+  `[color-font] skipped non-color candidate=...`、首次命中
+  `[color-font] selected color_font=<path> index=<i> format=<format> first_glyph=...`；
+  `AtlasStats`/`FrameStats` 增加 `color_colr_v0`/`color_colr_v1`/`color_svg`/
+  `color_bitmap` 每格式命中计数（缓存命中计入），`GlyphAtlas::
+  color_font_report()` 输出已加载候选 `path#index[formats]:hits=N`，并进入
+  `[gpu-native]` 帧日志 `color_fonts=...`。
 - CPU 接入（`crates/app/src/glyph.rs`）：`ColorFace` 增加 `has_colr_v1`/
   `has_svg` 探测，`ColorRaster::Shared(ColorGlyphImage)` 复用共享
   `rasterize_colr_v0/v1/svg`；保留原 CPU COLR v0、PNG/预乘 BGRA 位图路径与
@@ -192,10 +212,13 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   gradient、U+1F604 sweep gradient）、`colr-v1-oversized-test.ttf`（原始字节
   很小、4 层 LayerList DAG 深 8 展开 87381 节点的超限 paint graph）、
   `svg-test.ttf`（U+1F600 plain SVG 红/蓝/白、U+1F601 plain green（畸形目标，
-  有真实轮廓供单色回落）、U+1F602 gzip SVG 黄/洋红）与 `svg-shared-test.ttf`
-  （一份 SVG 文档共享 `glyph3` 红底白圆 / `glyph4` 绿底蓝三角；U+1F602
-  100000×100000 pattern、U+1F603 1000 万单位 viewBox/尺寸滥用回落），生成脚本
-  `scripts/gen_color_fixtures.py`。
+  有真实轮廓供单色回落）、U+1F602 gzip SVG 黄/洋红）、`svg-shared-test.ttf`
+  （一份 SVG 文档共享顶层 `glyph3` 红底白圆 / `glyph4` 绿底蓝三角；U+1F602
+  100000×100000 pattern、U+1F603 1000 万单位 viewBox/尺寸滥用回落）与
+  `svg-defs-test.ttf`（`glyph3`/`glyph4` 定义在 `<defs>` 内，引用 defs 渐变、
+  CSS class 与共享 `<use>` 元素，另有顶层洋红诱饵；U+1F602 为 800 顶点路径 +
+  `<marker>` 滥用文档；U+1F603 为 3 层嵌套 clipPath、2048² 文档用于 clip 预算
+  边界测试），生成脚本 `scripts/gen_color_fixtures.py`。
 - 测试：`render-wgpu` `color.rs` 新增 5 个单测（COLR v1 全部 paint 类型/像素、
   palette 0/前景白色语义、SVG plain+gzip 与畸形、`decode_svg_document` 大小/
   DTD/gzip bomb 边界、畸形/截断 COLR v1 不 panic）；`gpu_text.rs` 新增 4 例
@@ -209,7 +232,22 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   回落与耗时上界）、指数展开 COLR v1 预检在 2048 单位内截断并回退单色（单测
   断言实际访问单位有界且返回 `None`、GPU 无 RGBA 分配）；全量 `gpu_text`
   34 例与 app color/emoji/colr/svg/ligature/shape/damage/selection 定向测试顺序
-  通过；`gpu_images` 10 例通过。
+  通过；`gpu_images` 10 例通过。修复轮 2 新增：`color.rs` 单测
+  `svg_defs_document_selects_glyph_inside_defs_and_preserves_resources`、
+  `svg_marker_fixture_is_rejected_by_xml_preflight_before_usvg`、
+  `svg_clip_pixel_budget_compares_raw_sum_before_rejecting`；`gpu_text.rs`
+  `svg_defs_document_glyphs_render_own_colors_and_shapes_on_gpu`、
+  `abusive_marker_svg_falls_back_to_monochrome_on_gpu`（GPU+reference 断言 defs
+  内两字形各自颜色、无顶层诱饵、`color_svg` 计数与 SVG 来源报告，marker 回落
+  单色且不分配 color atlas）；app CPU 新增
+  `svg_defs_document_glyphs_rasterize_own_colors_and_marker_rejected`、
+  `svg_defs_document_draws_distinct_glyphs_cpu` 并扩展 abusive 回落覆盖
+  marker；新增独立进程集成测试
+  `crates/render-wgpu/tests/gpu_color_font_env.rs` 验证生产 GPU 候选链读取
+  `XTERVO_COLOR_FONT`（主字体之后优先于 `XTERVO_FALLBACK_FONTS`/内置 Noto）、
+  只保留彩色能力字体、缺失/非彩色安全跳过、COLRv1/SVG 选择日志字段与
+  `color_colr_v0/v1/svg/bitmap` 计数/来源报告（缓存命中计数、四格式之和等于
+  `color_glyphs`）。
 - 2m soak 证据（2026-12-14 21:31–21:33，最终代码二进制；`DURATION=2m
   SOAK_DISPLAY=:146 XTERVO_SINGLE_INSTANCE=0 BIN=$PWD/target/debug/xtervo
   SOAK_OUT=$PWD/.logs/soak/color-slice-d-2m-final ./scripts/soak.sh`；debug
@@ -223,12 +261,82 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   /tmp/.X11-unix）。证据在 worktree
   `.logs/soak/color-slice-d-2m-final/{report.md,samples.csv,summary.json}`
   （gitignored）。未跑 15m/30m release soak，2m 结论只作当前门禁参考。
-- 仍未做 / 明确缺口：SVG `<text>`、内嵌位图（data URL）与外链/图片资源不渲染
-  （安全禁用）；COLR v1 仅默认 variation location，无用户可变轴实例；skrifa
+- 仍未做 / 明确缺口：SVG `<text>`、`<pattern>`/`<filter>`/`<mask>`/`<marker>`、
+  `objectBoundingBox` clipPath、内嵌位图（data URL）与外链/图片资源不渲染
+  （XML 预检直接拒绝或 usvg 禁用）；共享文档选择改写会保留原根全部子元素到
+  `<defs>` 并再次预检，顶层非 glyph 内容不会渲染（已由 defs fixture 顶层诱饵
+  测试证明）；COLR v1 仅默认 variation location，无用户可变轴实例；skrifa
   规范化后 `r0/r1 < 0` 的径向渐变截断插值不实现，返回 `None` 回落单色；COLR
   v1 无 clip 的根级 `fill` 按无界几何忽略（与 usvg 行为一致，无像素则回落）；
   `0xFFFF` 仍用白色而非终端前景色；超出资源上限的复杂大字体会回落单色；未跑
   混合 ligature+CJK+COLR v0/v1+SVG 单帧验收与 15m/30m release soak；`config.toml`
+  仍无彩色/字体字段。
+
+### Slice D 修复轮 2 验收记录（2026-12-15，分支 `agent/slice-d-fix2`，基于 `014f945`）
+
+- 修复 1（SVG 资源上限）：XML 预检直接拒绝 `<marker>` 与
+  `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 在建树阶段会按
+  路径顶点/引用形状展开到子树预算之外）；clip/中间层预算先 `checked_add`
+  原始累加再与 8M 上限比较（修复前 `.min(cap)` 先截断导致永远不超限）。
+  fixture `svg-defs-test.ttf` 含 800 顶点路径 + marker 文档（U+1F602）与
+  3 层嵌套 clipPath/2048² 文档（U+1F603）；单测断言 marker 在
+  `preflight_svg_xml` 阶段拒绝且耗时 ≤1s，嵌套 clip 在 1024² 画布通过、
+  2048² 画布因原始像素和超 8M 返回 `None`；GPU/app 渲染 marker 文档回落单色
+  且不分配 color atlas。
+- 修复 2（共享文档 `<defs>` 选字）：选择移到原 XML 文档；命中
+  `glyph<ID>`（包含 `<defs>` 内定义）时把原根全部子元素包入 `<defs>`，根只
+  渲染 `<use href="#glyph<ID>"/>`，保留 defs 渐变/CSS class/共享 `<use>`，
+  顶层无关元素不渲染，改写后再次 XML 预检计入 use 展开上限。`svg-defs-test.ttf`
+  的 `glyph3`（defs 渐变红→蓝 + defs 共享白点）与 `glyph4`（defs CSS class
+  绿底蓝三角）在 `color.rs`、app CPU 光栅/渲染、GPU+reference 测试中均断言
+  各自只画自己的内容、不互串、不泄漏顶层洋红诱饵；GPU 同时断言
+  `color_svg` 计数与 `svg-defs-test.ttf#0[SVG]:hits=2` 来源报告。
+- 修复 3（GPU color 候选覆盖 + 证据）：GPU 候选链读取 `XTERVO_COLOR_FONT`
+  （主字体之后优先于 `XTERVO_FALLBACK_FONTS`/内置 Noto），候选只有经
+  `color_font_formats` 表探测确认彩色能力才保留，缺失/非彩色安全跳过；新增
+  `color_colr_v0`/`color_colr_v1`/`color_svg`/`color_bitmap` 每格式计数
+  （缓存命中计入，和等于 `color_glyphs`）、`color_font_report()` 与日志
+  `[gpu-native] ... color_candidates=[...]` / `[color-font] loaded|selected|
+  skipped ...` / 帧日志 `color_colr_v0=... color_colr_v1=... color_svg=...
+  color_bitmap=... color_fonts=...`。独立进程测试
+  `gpu_color_font_env.rs` 覆盖 COLRv1/SVG fixture 覆盖优先级、格式命中、
+  来源报告、非彩色与缺失路径安全回退。
+- 定向测试：`cargo test -p xtervo-render-wgpu --offline -- --test-threads=1`
+  全部通过（lib 41、`gpu_color_font_env` 1、`gpu_images` 10 + 1 ignored、
+  `gpu_text` 36）；`cargo test -p xtervo-app --bin xtervo --offline -- svg
+  --test-threads=1` 8 例通过，`-- color --test-threads=1` 28 例通过，
+  `-- colr --test-threads=1` 5 例通过。
+- 2m soak（无阈值/脚本修改；debug 二进制 sha256 `d59e6cee…`，Xvfb +
+  `winit-software`，`SOAK_NO_SHOTS=1`，helper 工具来自主 checkout 已构建
+  target）：
+  - COLRv1 fixture：`DURATION=2m SOAK_DISPLAY=:147
+    XTERVO_COLOR_FONT=.../colr-v1-test.ttf SOAK_OUT=.logs/soak/slice-d-fix2-2m
+    ./scripts/soak.sh` → verdict **PASS**，实际 122s / 7 cycles / 13 samples，
+    RSS 831.4→861.1 MiB（+29.6 MiB，脚本增长 WARN）、PSS 806.3→836.0 MiB
+    （峰值 848.4）、threads 169→169、FD 119→119、fatal=0；日志有
+    `selected color_font=.../colr-v1-test.ttf ... format=colr_v1
+    first_glyph=U+1F600` 与 Noto `format=bitmap first_glyph=U+1F468`，帧统计
+    `color_glyphs=112 color_colr_v1=35 color_bitmap=77`，来源报告
+    `colr-v1-test.ttf#0[COLRv1]:hits=420,NotoColorEmoji.ttf#0[CBDT/CBLC/sbix]:hits=924`
+    （另一次 112 帧为 v1=35/bitmap=77）。
+  - SVG fixture：`DURATION=2m SOAK_DISPLAY=:148
+    XTERVO_COLOR_FONT=.../svg-test.ttf SOAK_OUT=.logs/soak/slice-d-fix2-svg-2m
+    ./scripts/soak.sh` → verdict **PASS**，实际 122s / 7 cycles / 13 samples，
+    RSS 830.8→859.4 MiB（+28.6 MiB，WARN）、PSS 805.5→834.2 MiB（峰值
+    847.1）、threads 169→169、FD 119→119、fatal=0；日志有
+    `selected color_font=.../svg-test.ttf ... format=svg first_glyph=U+1F600`
+    与 Noto `format=bitmap first_glyph=U+1F603`，帧统计 `color_glyphs=112
+    color_svg=21 color_bitmap=91`，来源报告
+    `svg-test.ttf#0[SVG]:hits=6720,NotoColorEmoji.ttf#0[CBDT/CBLC/sbix]:hits=29120`。
+  - 证据目录：`.logs/soak/slice-d-fix2-2m/` 与
+    `.logs/soak/slice-d-fix2-svg-2m/`（gitignored；报告内 `commit=014f945`
+    是提交前基线字段，二进制 sha256 如上）。两份 reports 均保留 RSS 增长
+    WARN 与 `log errors=1`（`[maximize] ... error=None` 误报）/
+    `xvfb_errors=1`（非 root 无法创建 `/tmp/.X11-unix`）。
+- 仍未做/剩余缺口：仅 2m debug soak，未跑 15m/30m release soak；SVG
+  `<marker>`/`objectBoundingBox` clipPath 等安全拒绝不渲染；GPU color 证据
+  在 `[gpu-native]` 帧日志中仍遵循既有 `first || debug()` 打印频率，但
+  `[color-font] loaded/selected` 在首次加载/命中时无条件打印；`config.toml`
   仍无彩色/字体字段。
 
 ## 1. 今天的真实边界

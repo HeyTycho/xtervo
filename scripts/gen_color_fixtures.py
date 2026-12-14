@@ -17,6 +17,10 @@ Outputs (under crates/render-wgpu/tests/fixtures/):
   - svg-shared-test.ttf: shared SVG document with distinct `glyph3`/`glyph4`
     elements (U+1F600 red+white circle, U+1F601 green+blue triangle), plus
     abusive pattern (U+1F602) and oversized absolute dimensions (U+1F603).
+  - svg-defs-test.ttf: shared SVG document whose `glyph3`/`glyph4` definitions
+    live inside `<defs>` (defs gradient + CSS style + shared `<use>` element),
+    plus an abusive marker document (U+1F602) and a nested clip-path budget
+    document (U+1F603, only rejected at large canvas sizes).
   - colr-v1-oversized-test.ttf: COLR v1 paint graph whose raw bytes are tiny
     but whose expanded traversal is 87381 nodes (4-way LayerList DAG, depth 8).
 
@@ -444,6 +448,87 @@ def main():
     out_shared = os.path.join(FIXTURES, "svg-shared-test.ttf")
     font.save(out_shared)
 
+    # --- Defs-shared SVG fixture (+ marker/clip-path abuse docs) ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    del font["CPAL"]
+    defs_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs>'
+        '<style>.fill-green{fill:#00ff00}.fill-blue{fill:#0000ff}</style>'
+        '<linearGradient id="g3" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0" stop-color="#ff0000"/>'
+        '<stop offset="1" stop-color="#0000ff"/>'
+        '</linearGradient>'
+        '<circle id="shared-dot" cx="50" cy="50" r="18" fill="#ffffff"/>'
+        '<g id="glyph3">'
+        '<rect width="100" height="100" fill="url(#g3)"/>'
+        '<use href="#shared-dot"/>'
+        '</g>'
+        '<g id="glyph4">'
+        '<rect class="fill-green" width="100" height="100"/>'
+        '<polygon class="fill-blue" points="50,10 90,90 10,90"/>'
+        '</g>'
+        '</defs>'
+        '<rect width="100" height="100" fill="#ff00ff"/>'
+        '</svg>'
+    ).encode("ascii")
+    marker_path = "M0,0" + "".join(
+        f" L{(i * 17) % 100},{(i * 29) % 100}" for i in range(800)
+    )
+    marker_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs>'
+        '<marker id="m" markerWidth="6" markerHeight="6" refX="3" refY="3" '
+        'markerUnits="userSpaceOnUse">'
+        '<g><rect width="6" height="6" fill="#ff0000"/>'
+        '<circle cx="3" cy="3" r="2" fill="#0000ff"/></g>'
+        '<rect x="1" y="1" width="2" height="2" fill="#00ff00"/>'
+        '</marker>'
+        '</defs>'
+        f'<path d="{marker_path}" fill="none" stroke="#ffff00" stroke-width="1" '
+        'marker-mid="url(#m)" marker-end="url(#m)"/>'
+        '</svg>'
+    ).encode("ascii")
+    nested_clip_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" '
+        'viewBox="0 0 2048 2048">'
+        '<defs>'
+        '<clipPath id="c1"><rect width="2048" height="2048"/></clipPath>'
+        '<clipPath id="c2" clip-path="url(#c1)">'
+        '<rect width="2048" height="2048"/></clipPath>'
+        '<clipPath id="c3" clip-path="url(#c2)">'
+        '<rect width="2048" height="2048"/></clipPath>'
+        '</defs>'
+        '<g id="glyph6" clip-path="url(#c3)">'
+        '<rect width="2048" height="2048" fill="#ff00ff"/>'
+        '</g>'
+        '</svg>'
+    ).encode("ascii")
+    font["SVG "] = RawTable(
+        "SVG ",
+        svg_table(
+            [
+                (GLYPH["emoji"], GLYPH["left"], defs_doc),
+                (GLYPH["right"], GLYPH["right"], marker_doc),
+                (GLYPH["dot"], GLYPH["dot"], nested_clip_doc),
+            ]
+        ),
+    )
+    add_emoji_cmap(
+        font,
+        {
+            0x1F600: "emoji",
+            0x1F601: "left",
+            0x1F602: "right",
+            0x1F603: "dot",
+        },
+    )
+    out_defs = os.path.join(FIXTURES, "svg-defs-test.ttf")
+    font.save(out_defs)
+
     # --- Oversized COLR v1 graph fixture ---
     font = TTFont(BASE)
     del font["COLR"]
@@ -454,6 +539,7 @@ def main():
     print(f"wrote {out_colr} ({os.path.getsize(out_colr)} bytes)")
     print(f"wrote {out_svg} ({os.path.getsize(out_svg)} bytes)")
     print(f"wrote {out_shared} ({os.path.getsize(out_shared)} bytes)")
+    print(f"wrote {out_defs} ({os.path.getsize(out_defs)} bytes)")
     print(f"wrote {out_oversized} ({os.path.getsize(out_oversized)} bytes)")
 
 

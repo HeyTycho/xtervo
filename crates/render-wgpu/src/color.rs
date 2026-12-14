@@ -44,8 +44,8 @@
 use owned_ttf_parser::{AsFaceRef, Face};
 use skrifa::color::Transform as ColorTransform;
 use skrifa::color::{
-    Brush, ColorGlyphFormat, ColorPainter, ColorStop as SkrifaColorStop, CompositeMode,
-    Extend as ColorExtend,
+    Brush, ColorGlyphFormat as SkrifaColorGlyphFormat, ColorPainter,
+    ColorStop as SkrifaColorStop, CompositeMode, Extend as ColorExtend,
 };
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::{LocationRef, Size};
@@ -164,21 +164,85 @@ pub fn prefers_color_emoji(ch: char, marks: &[char]) -> bool {
     !is_text_presentation_geometric(ch) || marks.contains(&'\u{FE0F}')
 }
 
+/// Source format that produced a color glyph. Used in renderer logs and
+/// per-format hit counters so soak evidence can distinguish COLRv1/SVG fixture
+/// hits from system CBDT/sbix fallback hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColorGlyphFormat {
+    ColrV0,
+    ColrV1,
+    Svg,
+    Bitmap,
+}
+
+impl ColorGlyphFormat {
+    /// Stable lowercase log token.
+    pub const fn log_name(self) -> &'static str {
+        match self {
+            Self::ColrV0 => "colr_v0",
+            Self::ColrV1 => "colr_v1",
+            Self::Svg => "svg",
+            Self::Bitmap => "bitmap",
+        }
+    }
+}
+
+/// Color formats present in a font face (table-level capability probe).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColorFontFormats {
+    pub colr_v0: bool,
+    pub colr_v1: bool,
+    pub svg: bool,
+    pub bitmap: bool,
+}
+
+impl ColorFontFormats {
+    pub fn is_empty(self) -> bool {
+        !(self.colr_v0 || self.colr_v1 || self.svg || self.bitmap)
+    }
+
+    /// Human/log-friendly description (e.g. `"COLRv1"` or
+    /// `"CBDT/CBLC/sbix"`).
+    pub fn describe(self) -> String {
+        let mut kinds = Vec::new();
+        if self.colr_v0 {
+            kinds.push("COLRv0");
+        }
+        if self.colr_v1 {
+            kinds.push("COLRv1");
+        }
+        if self.svg {
+            kinds.push("SVG");
+        }
+        if self.bitmap {
+            kinds.push("CBDT/CBLC/sbix");
+        }
+        kinds.join("+")
+    }
+}
+
+/// Classifies the supported color tables in one font face. Returns `None` for
+/// missing/invalid/non-color fonts so callers can safely skip a candidate.
+pub fn color_font_formats(bytes: &[u8], index: u32) -> Option<ColorFontFormats> {
+    let face = Face::parse(bytes, index).ok()?;
+    let tables = face.as_face_ref().tables();
+    let colr_is_v0 = tables.colr.as_ref().map(|colr| colr.is_simple());
+    let formats = ColorFontFormats {
+        colr_v0: matches!(colr_is_v0, Some(true)),
+        colr_v1: matches!(colr_is_v0, Some(false)),
+        svg: tables.svg.is_some(),
+        bitmap: tables.cbdt.is_some()
+            || tables.sbix.is_some()
+            || tables.bdat.is_some()
+            || tables.ebdt.is_some(),
+    };
+    (!formats.is_empty()).then_some(formats)
+}
+
 /// Cheap table probe: does this face contain any color source we support
 /// (COLR v0/v1 + CPAL, an `SVG ` table, or CBDT/CBLC/sbix bitmap tables)?
 pub fn has_color_support(bytes: &[u8], index: u32) -> bool {
-    let Ok(face) = Face::parse(bytes, index) else {
-        return false;
-    };
-    let tables = face.as_face_ref().tables();
-    let has_bitmap = tables.cbdt.is_some()
-        || tables.sbix.is_some()
-        || tables.bdat.is_some()
-        || tables.ebdt.is_some();
-    // ttf-parser only exposes `colr` when it also parsed a usable CPAL table.
-    let has_colr = tables.colr.is_some();
-    let has_svg = tables.svg.is_some();
-    has_bitmap || has_colr || has_svg
+    color_font_formats(bytes, index).is_some()
 }
 
 /// Rasterizes a color glyph from `bytes` (collection face `index`).
@@ -194,6 +258,20 @@ pub fn rasterize_color_glyph(
     cell_w: u32,
     cell_h: u32,
 ) -> Option<ColorGlyphImage> {
+    rasterize_color_glyph_with_format(bytes, index, ch, span, cell_w, cell_h)
+        .map(|(image, _)| image)
+}
+
+/// Same routing as [`rasterize_color_glyph`], also reporting which source
+/// format produced the image.
+pub fn rasterize_color_glyph_with_format(
+    bytes: &[u8],
+    index: u32,
+    ch: char,
+    span: u8,
+    cell_w: u32,
+    cell_h: u32,
+) -> Option<(ColorGlyphImage, ColorGlyphFormat)> {
     let Ok(face) = Face::parse(bytes, index) else {
         return None;
     };
@@ -203,18 +281,21 @@ pub fn rasterize_color_glyph(
         .colr
         .as_ref()
         .map(|colr| colr.is_simple());
-    let colr_image = match colr_is_v0 {
-        Some(true) => rasterize_colr_v0(bytes, index, ch, span, cell_w, cell_h),
-        Some(false) => rasterize_colr_v1(bytes, index, ch, span, cell_w, cell_h),
+    let colr = match colr_is_v0 {
+        Some(true) => rasterize_colr_v0(bytes, index, ch, span, cell_w, cell_h)
+            .map(|image| (image, ColorGlyphFormat::ColrV0)),
+        Some(false) => rasterize_colr_v1(bytes, index, ch, span, cell_w, cell_h)
+            .map(|image| (image, ColorGlyphFormat::ColrV1)),
         None => None,
     };
-    if let Some(image) = colr_image {
-        return Some(image);
+    if let Some(found) = colr {
+        return Some(found);
     }
     if let Some(image) = rasterize_svg(bytes, index, ch, span, cell_w, cell_h) {
-        return Some(image);
+        return Some((image, ColorGlyphFormat::Svg));
     }
     rasterize_color_bitmap(bytes, index, ch, span, cell_w, cell_h)
+        .map(|image| (image, ColorGlyphFormat::Bitmap))
 }
 
 /// Rasterizes a COLR v0 (layered outline) glyph. Returns `None` for non-COLR
@@ -371,7 +452,7 @@ pub fn rasterize_colr_v1(
     preflight_colr_v1_graph(&font, gid).ok()?;
     let color_glyph = font
         .color_glyphs()
-        .get_with_format(gid, ColorGlyphFormat::ColrV1)?;
+        .get_with_format(gid, SkrifaColorGlyphFormat::ColrV1)?;
 
     // Pass 1: conservative root-space bounds of all painted geometry.
     let mut bounds_painter = BoundsPainter::new(font.clone());
@@ -1534,11 +1615,24 @@ pub(crate) fn decode_svg_document(data: &[u8]) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-/// Preflights raw SVG XML before usvg expansion/parsing: rejects dangerous
-/// constructs (patterns, filters, masks, text, images, scripts) that resvg
-/// would allocate unbounded temporary pixmaps for, bounds XML size/depth, and
-/// upper-bounds the node count produced by `<use>` expansion.
-fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
+/// Summary of a validated SVG XML document used to select/render one glyph.
+struct SvgXmlSummary {
+    has_explicit_glyph_ids: bool,
+    target_found: bool,
+    target_is_root: bool,
+    root_start_tag_end: usize,
+    root_close_tag_start: usize,
+    root_end: usize,
+    root_self_closing: bool,
+}
+
+/// Preflights raw SVG XML before usvg expansion/parsing: rejects dangerous or
+/// expandable constructs (patterns, filters, masks, markers, text, images,
+/// scripts, `objectBoundingBox` clip paths), bounds XML size/depth, and
+/// upper-bounds the node count produced by `<use>` expansion. When `target_id`
+/// is supplied, also reports whether the document defines explicit
+/// `glyph<ID>` elements and whether/where the requested target appears.
+fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSummary> {
     use resvg::usvg::roxmltree::{
         Document as XmlDocument, Node as XmlNode, ParsingOptions as XmlParsingOptions,
     };
@@ -1598,6 +1692,25 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
         }
     }
 
+    fn start_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+        let mut quote = None;
+        let mut index = start.checked_add(1)?;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if let Some(q) = quote {
+                if byte == q {
+                    quote = None;
+                }
+            } else if byte == b'"' || byte == b'\'' {
+                quote = Some(byte);
+            } else if byte == b'>' {
+                return Some(index + 1);
+            }
+            index += 1;
+        }
+        None
+    }
+
     let text = std::str::from_utf8(decoded).ok()?;
     let options = XmlParsingOptions {
         allow_dtd: false,
@@ -1628,6 +1741,10 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
 
     let mut ids = std::collections::HashMap::new();
     let mut elements = 0usize;
+    let mut has_explicit_glyph_ids = false;
+    let mut target_found = false;
+    let mut target_is_root = false;
+    let root_range = root.range();
     for node in doc.descendants().filter(|n| n.is_element()) {
         let name = node.tag_name().name();
         if matches!(
@@ -1635,6 +1752,7 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
             "pattern"
                 | "filter"
                 | "mask"
+                | "marker"
                 | "image"
                 | "text"
                 | "tspan"
@@ -1643,6 +1761,16 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
                 | "script"
                 | "feImage"
         ) {
+            return None;
+        }
+        // usvg only caches `userSpaceOnUse` clip paths; `objectBoundingBox`
+        // clip children are re-converted per referencing shape, which could
+        // multiply the tree beyond the XML/use-expansion budget.
+        if name == "clipPath"
+            && node
+                .attribute("clipPathUnits")
+                .is_some_and(|units| units.trim() == "objectBoundingBox")
+        {
             return None;
         }
         elements = elements.checked_add(1)?;
@@ -1654,6 +1782,13 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
             return None;
         }
         if let Some(id) = node.attribute("id") {
+            if is_explicit_glyph_id(id) {
+                has_explicit_glyph_ids = true;
+            }
+            if target_id.is_some_and(|target| target == id) {
+                target_found = true;
+                target_is_root = node.range() == root_range;
+            }
             ids.entry(id.to_string()).or_insert(node);
         }
     }
@@ -1666,48 +1801,98 @@ fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
     if expanded > MAX_SVG_EXPANDED_ELEMENTS {
         return None;
     }
-    Some(())
-}
 
-/// Selects the glyph description element per the OpenType SVG spec. Documents
-/// with no explicit `glyph<ID>` elements keep the historical whole-document
-/// rendering; a document that defines glyph IDs must contain the requested one.
-fn select_svg_glyph<'a>(
-    tree: &'a resvg::usvg::Tree,
-    gid: u16,
-) -> Option<SvgSelection<'a>> {
-    let target_id = format!("glyph{gid}");
-    if let Some(node) = tree.node_by_id(&target_id) {
-        return Some(SvgSelection::Node(node));
-    }
-    if group_has_explicit_glyph_ids(tree.root()) {
+    let root_start_tag_end = start_tag_end(decoded, root_range.start)?;
+    if root_start_tag_end > root_range.end {
         return None;
     }
-    Some(SvgSelection::Root)
+    let mut before_end = root_start_tag_end.saturating_sub(2);
+    while before_end > root_range.start && decoded[before_end].is_ascii_whitespace() {
+        before_end -= 1;
+    }
+    let root_self_closing = decoded.get(before_end) == Some(&b'/');
+    let root_close_tag_start = if root_self_closing {
+        if root_range.end != root_start_tag_end {
+            return None;
+        }
+        root_start_tag_end
+    } else {
+        let close = decoded
+            .get(root_start_tag_end..root_range.end)?
+            .iter()
+            .rposition(|&byte| byte == b'<')
+            .map(|offset| offset + root_start_tag_end)?;
+        if !decoded.get(close..root_range.end)?.starts_with(b"</") {
+            return None;
+        }
+        close
+    };
+    Some(SvgXmlSummary {
+        has_explicit_glyph_ids,
+        target_found,
+        target_is_root,
+        root_start_tag_end,
+        root_close_tag_start,
+        root_end: root_range.end,
+        root_self_closing,
+    })
 }
 
-enum SvgSelection<'a> {
-    Root,
-    Node(&'a resvg::usvg::Node),
+/// Renders a shared glyph element with OpenType `<use>` semantics: all original
+/// root children (including `<defs>`, styles and the target element itself) are
+/// moved into a `<defs>` and the root renders only `<use href="#glyph<ID>"/>`.
+fn rewrite_svg_with_glyph_use(
+    decoded: &[u8],
+    summary: &SvgXmlSummary,
+    target_id: &str,
+) -> Option<Vec<u8>> {
+    if summary.root_self_closing
+        || summary.root_start_tag_end > summary.root_close_tag_start
+        || summary.root_close_tag_start > summary.root_end
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(decoded.len() + target_id.len() + 64);
+    out.extend_from_slice(decoded.get(..summary.root_start_tag_end)?);
+    out.extend_from_slice(b"<defs>");
+    out.extend_from_slice(
+        decoded.get(summary.root_start_tag_end..summary.root_close_tag_start)?,
+    );
+    out.extend_from_slice(b"</defs><use href=\"#");
+    out.extend_from_slice(target_id.as_bytes());
+    out.extend_from_slice(b"\"/>");
+    out.extend_from_slice(decoded.get(summary.root_close_tag_start..summary.root_end)?);
+    out.extend_from_slice(decoded.get(summary.root_end..)?);
+    Some(out)
+}
+
+/// Applies XML preflight and OpenType `glyph<ID>` document selection. Legacy
+/// documents without explicit glyph IDs keep whole-document rendering; a shared
+/// document is rewritten so usvg materializes only the requested target via
+/// `<use>` semantics, preserving its defs/styles. The rewritten document is
+/// preflighted again so the injected `<use>` expansion counts against bounds.
+fn prepare_svg_document<'a>(
+    decoded: &'a [u8],
+    gid: u16,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    use std::borrow::Cow;
+
+    let target_id = format!("glyph{gid}");
+    let summary = preflight_svg_xml(decoded, Some(&target_id))?;
+    if !summary.has_explicit_glyph_ids || summary.target_is_root {
+        return Some(Cow::Borrowed(decoded));
+    }
+    if !summary.target_found {
+        return None;
+    }
+    let rewritten = rewrite_svg_with_glyph_use(decoded, &summary, &target_id)?;
+    preflight_svg_xml(&rewritten, None)?;
+    Some(Cow::Owned(rewritten))
 }
 
 fn is_explicit_glyph_id(id: &str) -> bool {
     id.strip_prefix("glyph")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn group_has_explicit_glyph_ids(group: &resvg::usvg::Group) -> bool {
-    for node in group.children() {
-        if is_explicit_glyph_id(node.id()) {
-            return true;
-        }
-        if let resvg::usvg::Node::Group(child) = node {
-            if group_has_explicit_glyph_ids(child) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 struct SvgTreeValidator {
@@ -1764,9 +1949,7 @@ impl SvgTreeValidator {
             if chain_len > MAX_SVG_CLIP_DEPTH || !clip.transform().is_finite() {
                 return None;
             }
-            *budget = budget
-                .checked_add(self.canvas_pixels())?
-                .min(MAX_SVG_INTERMEDIATE_PIXELS);
+            *budget = budget.checked_add(self.canvas_pixels())?;
             if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
                 return None;
             }
@@ -1873,8 +2056,9 @@ impl SvgTreeValidator {
 
 /// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
 /// by usvg/resvg without external resources or fonts, at the fit-to-cell size.
-/// Shared documents select only the requested `glyph<ID>` element; dangerous
-/// constructs and oversized/intermediate allocations are rejected before render.
+/// Shared documents render only the requested `glyph<ID>` element via `<use>`
+/// semantics; dangerous constructs and oversized/intermediate allocations are
+/// rejected before render.
 pub fn rasterize_svg(
     bytes: &[u8],
     index: u32,
@@ -1888,7 +2072,7 @@ pub fn rasterize_svg(
     let gid = face.glyph_index(ch)?;
     let doc = face.tables().svg?.documents.find(gid)?;
     let decoded = decode_svg_document(doc.data)?;
-    preflight_svg_xml(&decoded)?;
+    let prepared = prepare_svg_document(&decoded, gid.0)?;
 
     let mut options = resvg::usvg::Options::default();
     options.resources_dir = None;
@@ -1896,7 +2080,7 @@ pub fn rasterize_svg(
         resolve_data: Box::new(|_, _, _| None),
         resolve_string: Box::new(|_, _| None),
     };
-    let tree = resvg::usvg::Tree::from_data(&decoded, &options).ok()?;
+    let tree = resvg::usvg::Tree::from_data(&prepared, &options).ok()?;
     let size = tree.size();
     let svg_w = size.width();
     let svg_h = size.height();
@@ -1932,7 +2116,6 @@ pub fn rasterize_svg(
         return None;
     }
 
-    let selection = select_svg_glyph(&tree, gid.0)?;
     let mut validator = SvgTreeValidator {
         fit_ts,
         width: w,
@@ -1941,32 +2124,10 @@ pub fn rasterize_svg(
         segments: 0,
     };
     let mut budget = 0u64;
-    match selection {
-        SvgSelection::Root => validator.validate_group(tree.root(), 0, &mut budget)?,
-        SvgSelection::Node(node) => validator.validate_node(node, 0, &mut budget)?,
-    }
+    validator.validate_group(tree.root(), 0, &mut budget)?;
 
     let mut pixmap = Pixmap::new(w, h)?;
-    match selection {
-        SvgSelection::Root => {
-            resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
-        }
-        SvgSelection::Node(node) => {
-            let bbox = node.abs_layer_bounding_box()?;
-            let relative = match node {
-                resvg::usvg::Node::Group(group) => group.transform(),
-                _ => TsTransform::identity(),
-            };
-            let ancestors = node.abs_transform().pre_concat(relative.invert()?);
-            let render_ts = fit_ts
-                .pre_concat(ancestors)
-                .pre_translate(bbox.x(), bbox.y());
-            if !render_ts.is_finite() {
-                return None;
-            }
-            resvg::render_node(node, render_ts, &mut pixmap.as_mut())?;
-        }
-    }
+    resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
     let rgba = pixmap.take_demultiplied();
     if !has_visible_pixel(&rgba) {
         return None;
@@ -2114,6 +2275,20 @@ mod tests {
         include_bytes!("../tests/fixtures/colr-v1-oversized-test.ttf");
     const SVG_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-test.ttf");
     const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-shared-test.ttf");
+    const SVG_DEFS_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-defs-test.ttf");
+
+    fn svg_document_for(bytes: &[u8], ch: char) -> Vec<u8> {
+        let font = Face::parse(bytes, 0).expect("fixture font");
+        let face = font.as_face_ref();
+        let gid = face.glyph_index(ch).expect("fixture glyph mapping");
+        face.tables()
+            .svg
+            .as_ref()
+            .and_then(|svg| svg.documents.find(gid))
+            .expect("fixture SVG document")
+            .data
+            .to_vec()
+    }
 
     fn pixel_stats(image: &ColorGlyphImage) -> (usize, usize, usize, usize, usize, usize) {
         let (mut red, mut blue, mut white, mut magenta, mut green, mut yellow) = (0, 0, 0, 0, 0, 0);
@@ -2279,6 +2454,14 @@ mod tests {
             .expect("fixture contains <svg");
         broken[pos + 1] = b'x';
         assert!(rasterize_color_glyph(&broken, 0, '\u{1F600}', 2, 12, 20).is_none());
+        // Self-closing empty root is valid XML preflight input (then renders no pixels).
+        assert!(
+            preflight_svg_xml(
+                br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                None
+            )
+            .is_some()
+        );
         // Out-of-range glyph / missing tables / garbage never panic.
         assert!(rasterize_svg(SVG_FIXTURE, 0, 'M', 2, 12, 20).is_none());
         assert!(rasterize_svg(b"not a font", 0, '\u{1F600}', 2, 12, 20).is_none());
@@ -2320,6 +2503,97 @@ mod tests {
         );
         // Whole-document fallback is only for legacy single-glyph docs.
         assert_ne!(first.rgba, second.rgba);
+    }
+
+    #[test]
+    fn svg_defs_document_selects_glyph_inside_defs_and_preserves_resources() {
+        assert!(has_color_support(SVG_DEFS_FIXTURE, 0));
+        let formats = color_font_formats(SVG_DEFS_FIXTURE, 0).expect("SVG font formats");
+        assert!(formats.svg && !formats.colr_v0 && !formats.colr_v1 && !formats.bitmap);
+        assert_eq!(formats.describe(), "SVG");
+
+        // glyph3/glyph4 definitions live inside <defs>, using a gradient, CSS
+        // class styles, and a shared <use> element also defined in <defs>.
+        // The top-level magenta decoy must never render.
+        let first = rasterize_color_glyph_with_format(SVG_DEFS_FIXTURE, 0, '\u{1F600}', 2, 12, 20)
+            .expect("glyph3 inside defs");
+        assert_eq!(first.1, ColorGlyphFormat::Svg);
+        let second = rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
+            .expect("glyph4 inside defs");
+        assert_eq!((first.0.width, first.0.height), (20, 20));
+        assert_eq!((second.width, second.height), (20, 20));
+
+        let (red, blue, white, magenta, green, _) = pixel_stats(&first.0);
+        assert!(red > 50, "glyph3 gradient red missing: {red}");
+        assert!(blue > 50, "glyph3 gradient blue missing: {blue}");
+        assert!(white > 5, "glyph3 shared <use> white dot missing: {white}");
+        assert_eq!(green, 0, "glyph3 leaked glyph4 green");
+        assert_eq!(magenta, 0, "glyph3 leaked top-level decoy");
+        let (red, blue, white, magenta, green, _) = pixel_stats(&second);
+        assert!(green > 100, "glyph4 CSS-styled green field missing: {green}");
+        assert!(blue > 20, "glyph4 CSS-styled blue triangle missing: {blue}");
+        assert_eq!(red, 0, "glyph4 leaked glyph3 red");
+        assert_eq!(white, 0, "glyph4 leaked glyph3 white");
+        assert_eq!(magenta, 0, "glyph4 leaked top-level decoy");
+        assert_ne!(first.0.rgba, second.rgba);
+    }
+
+    #[test]
+    fn svg_marker_fixture_is_rejected_by_xml_preflight_before_usvg() {
+        let decoded = decode_svg_document(&svg_document_for(SVG_DEFS_FIXTURE, '\u{1F602}'))
+            .expect("marker fixture document");
+        assert!(
+            decoded.windows(7).any(|w| w == b"<marker"),
+            "fixture must contain a marker definition"
+        );
+        let started = std::time::Instant::now();
+        assert!(
+            preflight_svg_xml(&decoded, None).is_none(),
+            "<marker> must be rejected in XML preflight before usvg expands it per path vertex"
+        );
+        assert!(rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none());
+        assert!(
+            rasterize_color_glyph_with_format(SVG_DEFS_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none()
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "marker rejection should be immediate: {:?}",
+            started.elapsed()
+        );
+
+        // Other pre-usvg expansion risks: objectBoundingBox clip paths are
+        // re-converted per referencing shape by usvg, so reject them upfront.
+        let obb = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath></defs><rect width="10" height="10" clip-path="url(#c)" fill="#ff0000"/></svg>"##;
+        assert!(preflight_svg_xml(obb, None).is_none());
+    }
+
+    #[test]
+    fn svg_clip_pixel_budget_compares_raw_sum_before_rejecting() {
+        let decoded = decode_svg_document(&svg_document_for(SVG_DEFS_FIXTURE, '\u{1F603}'))
+            .expect("nested clip fixture document");
+        assert!(
+            preflight_svg_xml(&decoded, None).is_some(),
+            "clip fixture is structurally valid XML"
+        );
+
+        // 1024x1024 canvas × 3 nested clips = 3 MiB-pixels <= 8M budget.
+        let within_budget = rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F603}', 1, 1024, 1024)
+            .expect("nested clips within pixel budget");
+        let (_, _, _, magenta, _, _) = pixel_stats(&within_budget);
+        assert!(magenta > 100, "clipped glyph missing: {magenta}");
+
+        // 2048x2048 canvas × 3 = 12.58M pixels > 8M budget. The old code
+        // clamped `.min(cap)` before checking `> cap`, so this was accepted.
+        let started = std::time::Instant::now();
+        assert!(
+            rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F603}', 1, 2048, 2048).is_none(),
+            "clip pixel budget overflow must reject the glyph"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "clip budget overflow should reject before rendering: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

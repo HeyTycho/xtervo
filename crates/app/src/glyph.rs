@@ -2918,6 +2918,110 @@ mod tests {
     }
 
     #[test]
+    fn svg_defs_document_glyphs_rasterize_own_colors_and_marker_rejected() {
+        let Some(fonts) = test_fonts_with_color_fixture("svg-defs-test.ttf") else {
+            eprintln!("跳过：缺少 defs SVG 测试字体或系统字体");
+            return;
+        };
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-defs-test.ttf");
+        let to_u32 = |rgba: &[u8]| -> Vec<u32> {
+            rgba.chunks_exact(4)
+                .map(|p| {
+                    u32::from(p[0])
+                        | u32::from(p[1]) << 8
+                        | u32::from(p[2]) << 16
+                        | u32::from(p[3]) << 24
+                })
+                .collect()
+        };
+        let color_counts = |pixels: &[u32]| -> (usize, usize, usize, usize, usize) {
+            let (mut red, mut blue, mut white, mut green, mut magenta) = (0, 0, 0, 0, 0);
+            for px in pixels {
+                let r = *px & 0xff;
+                let g = (*px >> 8) & 0xff;
+                let b = (*px >> 16) & 0xff;
+                let a = (*px >> 24) & 0xff;
+                if a < 180 {
+                    continue;
+                }
+                if r > 180 && g < 70 && b < 70 {
+                    red += 1;
+                }
+                if b > 180 && r < 70 && g < 70 {
+                    blue += 1;
+                }
+                if r > 200 && g > 200 && b > 200 {
+                    white += 1;
+                }
+                if g > 180 && r < 70 && b < 70 {
+                    green += 1;
+                }
+                if r > 180 && b > 180 && g < 80 {
+                    magenta += 1;
+                }
+            }
+            (red, blue, white, green, magenta)
+        };
+
+        let mut cache = GlyphCache::default();
+        let first = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("defs glyph3");
+        let first_pixels = first.pixels().to_vec();
+        let second = cache
+            .get_color(&fonts, '\u{1F601}', Style::Regular, 2)
+            .expect("defs glyph4");
+        let second_pixels = second.pixels().to_vec();
+        assert_ne!(first_pixels, second_pixels, "defs glyphs must differ");
+
+        let (red, blue, white, green, magenta) = color_counts(&first_pixels);
+        assert!(red > 50, "glyph3 gradient red missing: {red}");
+        assert!(blue > 50, "glyph3 gradient blue missing: {blue}");
+        assert!(white > 5, "glyph3 shared <use> dot missing: {white}");
+        assert_eq!(green, 0, "glyph3 leaked glyph4 green");
+        assert_eq!(magenta, 0, "glyph3 leaked top-level decoy");
+        let (red, blue, white, green, magenta) = color_counts(&second_pixels);
+        assert!(green > 100, "glyph4 CSS green field missing: {green}");
+        assert!(blue > 20, "glyph4 CSS blue triangle missing: {blue}");
+        assert_eq!(red, 0, "glyph4 leaked glyph3 red");
+        assert_eq!(white, 0, "glyph4 leaked glyph3 white");
+        assert_eq!(magenta, 0, "glyph4 leaked top-level decoy");
+
+        let shared_first =
+            shared_color::rasterize_svg(bytes, 0, '😀', 2, fonts.cell_w as u32, fonts.cell_h as u32)
+                .expect("shared SVG defs glyph3 rasterizer");
+        assert_eq!(first_pixels, to_u32(&shared_first.rgba));
+
+        // Marker abuse document is rejected in XML preflight before usvg tree
+        // build, so the color path returns None and rendering falls back.
+        let marker_doc = {
+            let font = owned_ttf_parser::Face::parse(bytes, 0).expect("fixture font");
+            let face = font.as_face_ref();
+            let gid = face.glyph_index('\u{1F602}').expect("marker glyph mapping");
+            face.tables()
+                .svg
+                .as_ref()
+                .and_then(|svg| svg.documents.find(gid))
+                .expect("marker SVG document")
+                .data
+                .to_vec()
+        };
+        assert!(marker_doc.windows(7).any(|w| w == b"<marker"));
+        assert!(
+            shared_color::rasterize_svg(
+                bytes,
+                0,
+                '\u{1F602}',
+                2,
+                fonts.cell_w as u32,
+                fonts.cell_h as u32,
+            )
+            .is_none()
+        );
+        assert!(cache.get_color(&fonts, '\u{1F602}', Style::Regular, 2).is_none());
+    }
+
+    #[test]
     fn svg_shared_document_glyphs_rasterize_own_colors_and_reject_abusive_docs() {
         let Some(fonts) = test_fonts_with_color_fixture("svg-shared-test.ttf") else {
             eprintln!("跳过：缺少共享 SVG 测试字体或系统字体");

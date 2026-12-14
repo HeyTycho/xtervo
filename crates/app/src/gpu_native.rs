@@ -499,7 +499,7 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
     };
     eprintln!(
         "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；color_emoji={} (lazy RGBA page)；
-         ligatures={}；fallback 候选 {} 个（按需解析）",
+         ligatures={}；fallback 候选 {} 个（按需解析）；color_candidates=[{}]",
         regular.display(),
         renderer.atlas().width(),
         renderer.atlas().height(),
@@ -507,7 +507,8 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
         renderer.atlas().gpu_bytes() / (1024 * 1024),
         renderer.atlas().color_enabled(),
         renderer.ligatures_enabled(),
-        renderer.fallback_font_paths().len()
+        renderer.fallback_font_paths().len(),
+        renderer.color_font_candidates().join(",")
     );
     let images = GpuImageRenderer::new(device.clone(), queue.clone());
     let mut guard = STATE
@@ -983,6 +984,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     VERTEX_UPLOADED_BYTES.fetch_add(text.vertex_uploaded_bytes, Ordering::Relaxed);
     VERTEX_UPLOADED_BYTES.fetch_add(stats.below.vertex_uploaded_bytes, Ordering::Relaxed);
     VERTEX_UPLOADED_BYTES.fetch_add(stats.above.vertex_uploaded_bytes, Ordering::Relaxed);
+    let color_font_report = state.renderer.color_font_report();
 
     let pane = state.panes.get_mut(&input.pane)?;
     pane.frames += 1;
@@ -1025,7 +1027,8 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
              draw_calls={} passes={} cells={} solids={} glyphs={} \
              atlas_uploads={} atlas_resets={} atlas_bytes={} vertex_bytes={} \
              fallback_glyphs={} missing_glyphs={} style_fallbacks={} \
-             ligatures={} suppressed={} color_glyphs={} wide={} spacer={} hidden={} dim={} selected={} searched={} \
+             ligatures={} suppressed={} color_glyphs={} color_colr_v0={} color_colr_v1={} color_svg={} color_bitmap={} color_fonts={} \
+             wide={} spacer={} hidden={} dim={} selected={} searched={} \
              image_quads={} image_draw_calls={} image_uploads_total={} image_sources={} \
              frame_images={} scene_images={} cursor_overlay_external=true \
              background_from_scene={} cpu_us={}",
@@ -1053,6 +1056,11 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             text.ligature_quads,
             text.suppressed_cells,
             text.color_glyphs,
+            text.color_colr_v0,
+            text.color_colr_v1,
+            text.color_svg,
+            text.color_bitmap,
+            color_font_report,
             text.wide_cells,
             text.wide_spacer_cells,
             text.hidden_cells,
