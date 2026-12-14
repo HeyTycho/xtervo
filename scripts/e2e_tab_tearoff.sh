@@ -47,6 +47,13 @@ grep -q '\[ws\] new tab: tabs=2' "$OUT/app.log" || { echo "未创建第二个 Ta
 LIST_BEFORE=$(mcp "$OUT/live.sock" t list '{}')
 MOVE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] for p in w["panes"]); print(ps[-1])' <<<"$LIST_BEFORE")
 SOURCE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] for p in w["panes"]); print(ps[0])' <<<"$LIST_BEFORE")
+[ -n "$MOVE_ID" ] || { echo "拿不到 pane id" >&2; exit 2; }
+# 记录迁移前真实的 shell PID；迁移后同一 PTY 的输出必须仍是这个 PID。
+mcp "$OUT/live.sock" t run "{\"window_id\":1,\"pane_id\":$MOVE_ID,\"command\":\"echo SHELL_PID_BEFORE=\$\$\"}" >/dev/null
+sleep .4
+BEFORE_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":1,\"pane_id\":$MOVE_ID}")
+PID_BEFORE=$(python3 -c 'import json,re,sys; t=json.load(sys.stdin)["data"]["text"]; m=re.findall(r"SHELL_PID_BEFORE=(\d+)",t); print(m[-1] if m else "")' <<<"$BEFORE_TEXT")
+[ -n "$PID_BEFORE" ] || { echo "迁移前拿不到 shell PID" >&2; exit 2; }
 # 第二个 Tab 标签中心约 (237,36)；拖到窗口左外侧 (5,36) 松手。
 XCLICK_HOLD_MS=1200 "$XCLICK" 237 36 drag 5 36 >/dev/null 2>&1 & DP=$!
 sleep .7
@@ -63,7 +70,12 @@ mcp "$OUT/live.sock" t run "{\"window_id\":2,\"pane_id\":$MOVE_ID,\"command\":\"
 sleep .5
 OUT_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":2,\"pane_id\":$MOVE_ID}")
 python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "AFTER_TEAR" in t, t[-500:]' <<<"$OUT_TEXT" || { echo "tear-off 后 PTY 无新输出" >&2; exit 2; }
+mcp "$OUT/live.sock" t run "{\"window_id\":2,\"pane_id\":$MOVE_ID,\"command\":\"echo SHELL_PID_AFTER=\$\$\"}" >/dev/null
+sleep .4
+AFTER_PID_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":2,\"pane_id\":$MOVE_ID}")
+PID_AFTER=$(python3 -c 'import json,re,sys; t=json.load(sys.stdin)["data"]["text"]; m=re.findall(r"SHELL_PID_AFTER=(\d+)",t); print(m[-1] if m else "")' <<<"$AFTER_PID_TEXT")
+[ -n "$PID_AFTER" ] && [ "$PID_BEFORE" = "$PID_AFTER" ] || { echo "迁移前后 shell PID 不一致 before=$PID_BEFORE after=$PID_AFTER" >&2; exit 2; }
 SRC_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":1,\"pane_id\":$SOURCE_ID}")
 python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "TEAR_FIRST" in t, t[-500:]' <<<"$SRC_TEXT" || { echo "源剩余 pane 内容丢失" >&2; exit 2; }
-echo "PASS: Tab tear-off（窗口数=$COUNT，同一 PaneId 新输出，源内容保留）"
+echo "PASS: Tab tear-off（窗口数=$COUNT，shell PID=$PID_AFTER 未重启，源内容保留）"
 echo "shots=$OUT/shots"

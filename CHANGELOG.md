@@ -4,6 +4,13 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
+  Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab
+  会关闭目标窗口已过期的右键菜单；设置搜索的 80ms 布局补偿在搜索框持有焦点
+  或设置已关闭时不再重发 focus；atlas 在 prepare 前先递增 serial，驱逐页后
+  构建失败时旧 PreparedText 不能继续通过校验。e2e 改为比较迁移前后真实 shell
+  PID，而不是仅比较 PaneId/输出子串。
+
 - 设置搜索可定位到具体控件：49 条 catalog 各自带稳定 token，命中后聚焦真实
   TextInput/Stepper/Select/Segmented/Switch/ActionBtn，或高亮并滚到只读行/卡片；
   `SettingsFocus` 全局负责 target/seq/滚动，Tab 焦点链保持不变。新增 token 唯一性、

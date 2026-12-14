@@ -50,6 +50,12 @@ LIST_BEFORE=$(mcp "$OUT/live.sock" t list '{}')
 MOVE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] if w["window_id"]==2 for p in w["panes"]); print(ps[-1])' <<<"$LIST_BEFORE")
 SOURCE_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); ps=sorted(p["pane_id"] for w in d["data"]["windows"] if w["window_id"]==2 for p in w["panes"]); print(ps[0])' <<<"$LIST_BEFORE")
 [ -n "$MOVE_ID" ] || { echo "拿不到 pane id" >&2; exit 2; }
+# 记录迁移前真实 shell PID；迁移后必须仍是同一个 PID。
+mcp "$OUT/live.sock" t run "{\"window_id\":2,\"pane_id\":$MOVE_ID,\"command\":\"echo SHELL_PID_BEFORE=\$\$\"}" >/dev/null
+sleep .4
+BEFORE_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":2,\"pane_id\":$MOVE_ID}")
+PID_BEFORE=$(python3 -c 'import json,re,sys; t=json.load(sys.stdin)["data"]["text"]; m=re.findall(r"SHELL_PID_BEFORE=(\d+)",t); print(m[-1] if m else "")' <<<"$BEFORE_TEXT")
+[ -n "$PID_BEFORE" ] || { echo "迁移前拿不到 shell PID" >&2; exit 2; }
 IDS=($(xwininfo -root -tree | grep -i '"xtervo"' | awk '{print $1}'))
 [ ${#IDS[@]} -ge 2 ] || { echo "未创建第二窗口" >&2; exit 2; }
 # 新窗口（window-2）作为源放左侧；window-1 目标放右侧。
@@ -71,9 +77,14 @@ mcp "$OUT/live.sock" t run "{\"window_id\":1,\"pane_id\":$MOVE_ID,\"command\":\"
 sleep .5
 OUT_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":1,\"pane_id\":$MOVE_ID}")
 python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "AFTER_MOVE" in t, t[-500:]' <<<"$OUT_TEXT" || { echo "迁移 pane 未产生新输出" >&2; exit 2; }
+mcp "$OUT/live.sock" t run "{\"window_id\":1,\"pane_id\":$MOVE_ID,\"command\":\"echo SHELL_PID_AFTER=\$\$\"}" >/dev/null
+sleep .4
+AFTER_PID_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":1,\"pane_id\":$MOVE_ID}")
+PID_AFTER=$(python3 -c 'import json,re,sys; t=json.load(sys.stdin)["data"]["text"]; m=re.findall(r"SHELL_PID_AFTER=(\d+)",t); print(m[-1] if m else "")' <<<"$AFTER_PID_TEXT")
+[ -n "$PID_AFTER" ] && [ "$PID_BEFORE" = "$PID_AFTER" ] || { echo "迁移前后 shell PID 不一致 before=$PID_BEFORE after=$PID_AFTER" >&2; exit 2; }
 SRC_TEXT=$(mcp "$OUT/live.sock" t output "{\"window_id\":2,\"pane_id\":$SOURCE_ID}")
 python3 -c 'import json,sys; t=json.load(sys.stdin)["data"]["text"]; assert "DROP_FIRST" in t, t[-500:]' <<<"$SRC_TEXT" || { echo "源剩余 pane 内容丢失" >&2; exit 2; }
 xwd -silent -id "${IDS[1]}" -out "$OUT/shots/target-after.xwd" 2>/dev/null && ffmpeg -y -hide_banner -loglevel error -f xwd_pipe -i "$OUT/shots/target-after.xwd" "$OUT/shots/target-after.png" 2>/dev/null || true
 rm -f "$OUT/shots/target-after.xwd"
-echo "PASS: Tab 拖入已有窗口（2 窗口、目标原 Tab 保留、同一 PaneId 新输出、源内容保留）"
+echo "PASS: Tab 拖入已有窗口（2 窗口、目标原 Tab 保留、shell PID=$PID_AFTER 未重启、源内容保留）"
 echo "shots=$OUT/shots"

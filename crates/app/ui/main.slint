@@ -2572,6 +2572,8 @@ export component MainWindow inherits Window {
     in-out property <bool> labs-persistent-reconnect: false;
     in property <[string]> settings-results: [];
     in-out property <int> settings-search-focus-token: 0;
+    /// 设置搜索框是否持有键盘焦点；Rust 的 80ms 布局补偿据此避免抢回焦点。
+    in-out property <bool> settings-search-focused: false;
     in-out property <int> settings-result-selected: 0;
     /// 搜索结果点击后要滚动/高亮的卡片锚点（theme/background/cursor/...）。
     in-out property <string> settings-focus: "";
@@ -5524,6 +5526,9 @@ export component MainWindow inherits Window {
                         height: parent.height;
                         text <=> root.settings-query;
                         single-line: true;
+                        changed has-focus => {
+                            root.settings-search-focused = self.has-focus;
+                        }
                         color: Palette.colors.text;
                         font-size: 13px;
                         vertical-alignment: center;

@@ -1124,6 +1124,12 @@ impl GpuTextRenderer {
         let atlas_before = self.atlas.stats();
         let reallocations_before = self.buffer_reallocations;
 
+        // Invalidate any previously prepared frame *before* building. Atlas page
+        // eviction can overwrite UVs referenced by the old frame; if this build
+        // fails after a page was recycled, the old PreparedText must no longer
+        // pass validation.
+        self.prepared_serial = self.prepared_serial.wrapping_add(1);
+        let prepared_serial = self.prepared_serial;
         // Multi-page atlas with whole-page LRU eviction. Ordinary growth opens
         // pages sequentially and recycles whole pages; reset and retry only
         // when the frame pins every page (the visible glyph set genuinely does
@@ -1187,10 +1193,9 @@ impl GpuTextRenderer {
                 .write_buffer(&self.glyph_buffer, 0, &self.glyph_bytes);
         }
 
-        self.prepared_serial = self.prepared_serial.wrapping_add(1);
         Ok(PreparedText {
             geometry: frame,
-            serial: self.prepared_serial,
+            serial: prepared_serial,
             width,
             height,
             started,

@@ -1045,7 +1045,7 @@ struct AppState {
     palette_sel: usize,
     drag: Option<Drag>,
     /// 等待用户确认的多行粘贴内容
-    pending_paste: Option<String>,
+    pending_paste: Option<(String, Vec<PaneId>)>,
     /// 后台会话：关 Tab/Pane 时按配置保留的运行时（不 drop，子进程继续跑）
     detached: Vec<(PaneId, PaneRuntime, String)>,
     bg_model: Rc<VecModel<slint::SharedString>>,
@@ -6016,6 +6016,8 @@ fn move_tab_to_window(
         }
         let moved_active = tst.ws.insert_tab(tab);
         tst.ws.active = moved_active;
+        // 目标窗口可能开着旧的 tab 右键菜单；下标在插入后已失效，直接关掉。
+        tst.ui.set_tabctx_open(false);
         refresh_views(tst);
         rebuild_tabs(tst);
         redraw_visible(tst);
@@ -12665,6 +12667,7 @@ fn overlay_owns_ime_focus(st: &AppState) -> bool {
         || st.ui.get_rename_open()
         || st.ui.get_profiles_open()
         || st.ui.get_profile_form_open()
+        || st.ui.get_passkey_open()
 }
 
 /// 窗口从失焦恢复时，Slint 的隐藏 TextInput 可能已经没有焦点；只补 spot 不够，
@@ -15528,7 +15531,8 @@ fn paste_text_into_focused(st: &mut AppState, text: &str) {
             preview
         };
         eprintln!("[ui] paste confirm lines={lines}");
-        st.pending_paste = Some(text.to_string());
+        let targets = broadcast_targets(st);
+        st.pending_paste = Some((text.to_string(), targets));
         st.ui.set_paste_lines(lines as i32);
         st.ui.set_paste_preview(preview.as_str().into());
         st.ui.set_paste_open(true);
@@ -20620,8 +20624,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     ui.on_paste_accept(move || {
         runtime::with_window(window_id, |st| {
             st.ui.set_paste_open(false);
-            if let Some(text) = st.pending_paste.take() {
-                deliver_paste(st, &text);
+            if let Some((text, targets)) = st.pending_paste.take() {
+                deliver_paste_targets(st, &text, &targets, "paste-confirm");
             }
         });
     });
@@ -20632,8 +20636,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             st.ui.set_cfg_confirm_paste(false);
             save_config_or_status(st);
             st.ui.set_paste_open(false);
-            if let Some(text) = st.pending_paste.take() {
-                deliver_paste(st, &text);
+            if let Some((text, targets)) = st.pending_paste.take() {
+                deliver_paste_targets(st, &text, &targets, "paste-confirm");
             }
         });
     });
@@ -21084,6 +21088,11 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     Duration::from_millis(80),
                     move || {
                         if let Some(ui) = weak.upgrade() {
+                            // 用户可能已经点回搜索框/关闭设置；延迟补偿只允许在
+                            // 设置仍打开且搜索框未持有焦点时重发 token。
+                            if !ui.get_settings_open() || ui.get_settings_search_focused() {
+                                return;
+                            }
                             let next = ui.get_settings_jump_token().wrapping_add(1);
                             ui.set_settings_jump_token(next);
                             if !token.is_empty() {
@@ -21514,13 +21523,17 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     ui.on_confirm_accept(move || {
         runtime::with_window(window_id, |st| {
             st.ui.set_confirm_open(false);
+            st.pending_close_window = None;
             close_current_window(st);
         });
     });
 
     ui.on_confirm_cancel(move || {
         eprintln!("[ui] close cancelled");
-        runtime::with_window(window_id, |st| st.ui.set_confirm_open(false));
+        runtime::with_window(window_id, |st| {
+            st.pending_close_window = None;
+            st.ui.set_confirm_open(false);
+        });
     });
 
     // 每个窗口自己的主题展示/字号/回滚行数/Quake 开关初始状态。
