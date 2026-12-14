@@ -1,0 +1,20 @@
+== 1. headless GNOME + fcitx5-rime ==
+PASS: headless Mutter + 私有 session bus
+PASS: fcitx5 已注册私有 session bus
+PASS: fcitx5 已加载 Rime addon
+PASS: RIME schema 列表含 luna_pinyin
+PASS: RIME luna_pinyin 数据就绪
+== 2. Wayland 启动 ==
+PASS: Wayland 启动 READY
+PASS: winit raw handle 确认 Wayland
+== 3. text-input-v3 提交（RIME luna_pinyin）==
+PASS: 提交后当前输入法仍为 rime
+PASS: RIME 当前 schema=luna_pinyin
+PASS: RIME text-input-v3 恰好提交一次 你好
+PASS: PTY 收到 UTF-8 e4 bd a0 e5 a5 bd
+PASS: 候选点 x11=false
+PASS: 裸拼音未写进 PTY
+PASS: 提交截图 rime-ime.png
+
+结果：PASS=14 FAIL=0 SKIP=0
+证据：/tmp/e2e-wl-rime4

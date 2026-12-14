@@ -303,8 +303,8 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 > As of 2026-12-14, **3 of the original 7 remaining limitations are done**
 > (settings control-level focus, multi-page atlas, session v3 scrollback/screen
 > restore). **Three are partial**: shaping + COLR/SVG (A/B/C landed; COLR v1/SVG
-> not done), the IME matrix (Ubuntu KVM Wayland fcitx5/ibus + Debian X11 verified;
-> other rows unverified), and release (local packaging/container/signature
+> not done), the IME matrix (Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11
+> verified; other rows unverified), and release (local packaging/container/signature
 > verification done; account publishing and Flatpak build not done). Native
 > Wayland cross-window DnD remains blocked upstream by winit/Slint (decision doc
 > plus an off-by-default same-process approximation). Other bullets below are
@@ -356,11 +356,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   default); **COLR v1 paint graphs and SVG are not implemented** and still fall
   back to monochrome/placeholder.
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
-  input has been tested with GNOME 46 + fcitx5 (pinyin); ibus-libpinyin and X11 fcitx5
-  XIM have also been regressed separately. Uncovered rows such as Wayland
-  candidate-window visibility and Settings focus edges are listed in `docs/IME_MATRIX.md`; other
-  compositors/IMEs still need matrix testing. More Wayland limitations and verification
-  details are in `docs/WAYLAND_ADAPTATION.md`.
+  input has been tested with GNOME 46 + fcitx5 (pinyin); fcitx5 RIME (luna_pinyin),
+  ibus-libpinyin and X11 fcitx5 XIM (pinyin/RIME) have also been regressed separately.
+  Uncovered rows such as Wayland candidate-window visibility and Settings focus edges
+  are listed in `docs/IME_MATRIX.md`; other compositors/IMEs still need matrix testing.
+  More Wayland limitations and verification details are in `docs/WAYLAND_ADAPTATION.md`.
 - Theme following the system depends on GNOME `gsettings`; non-GNOME environments fall
   back to `gtk-theme` / `COLORFGBG` for a one-shot detection.
 - Custom themes are still scanned at startup; editing a theme file requires a restart
@@ -418,8 +418,9 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   reliably are fixed first.
 - xtervo has only been tested on Ubuntu 22.04 / 24.04. Reports from other systems are
   welcome; fixes are scheduled by reproducibility.
-- The most useful verification help right now: real Wayland + fcitx5/RIME input, non-GNOME
-  desktops, and rendering/memory data on different GPUs/drivers.
+- The most useful verification help right now: real physical Wayland sessions (including
+  candidate UI) with fcitx5/RIME or other IMEs, non-GNOME desktops, and rendering/memory
+  data on different GPUs/drivers.
 
 ## License
 

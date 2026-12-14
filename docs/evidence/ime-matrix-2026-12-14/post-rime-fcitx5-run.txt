@@ -1,0 +1,28 @@
+nested: wayland=wayland-0 bus=unix:path=/tmp/dbus-kzY5pp9Mg9,guid=08a9c369b1b867432462bb6a6b1fe95b x11=none
+== 1. --diagnose（纯 Wayland，无 DISPLAY）==
+PASS: diagnose backend=wayland
+PASS: diagnose 跳过 X11 探测
+PASS: diagnose 无 XWayland 误导数据
+== 2. 原生 Wayland 启动 / 日志 / 截图 ==
+PASS: Wayland 启动 READY
+PASS: raw handle 确认 Wayland
+PASS: Quake 明确降级
+PASS: Wayland 跳过 X11 图标
+PASS: 嵌套截图 01-wl-start.png
+== 3. 纯 Wayland 剪贴板失败提示 ==
+PASS: 纯 Wayland 剪贴板可读失败原因
+PASS: 剪贴板失败后进程存活
+== 4. Wayland 窗口 + 私有 XWayland 剪贴板 ==
+SKIP: 嵌套 XWayland 不可用，跳过剪贴板回退
+== 5. 隔离 X11 回归 ==
+SKIP: 嵌套 XWayland 不可用，跳过 X11 回归
+== 6. IME（fcitx5 + text-input-v3，可选）==
+PASS: text-input-v3 提交中文
+PASS: 嵌套截图 03-wl-ime.png
+== 7. Quake 启用时仍不注册（Wayland）==
+PASS: quake_enabled=true 也不注册
+PASS: 无假注册日志
+PASS: F12 不触发 Quake
+
+结果：PASS=15 FAIL=0 SKIP=2
+证据：/tmp/e2e-wl-postrime-pinyin

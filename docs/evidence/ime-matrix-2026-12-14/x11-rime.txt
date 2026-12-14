@@ -1,0 +1,52 @@
+Row: X11 + fcitx5 RIME (luna_pinyin) via XIM (separate regression row,
+     NOT Wayland text-input-v3 acceptance)
+Harness: scripts/e2e_x11_ime.sh with XTERVO_X11_IME=rime (branch agent/ime-rime;
+         default pinyin path unchanged)
+Binary: /tmp/xtervo, xtervo 0.6.1 commit deeb7c7b8101
+
+Guest command:
+  XTERVO_X11_IME=rime XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11-rime3 \
+    timeout 150 /tmp/e2e_x11_ime.sh
+
+Isolation/setup:
+  - private dbus-run-session, private HOME/XDG_CONFIG_HOME/XDG_DATA_HOME;
+  - Xvfb :99 1280x800x24, no window manager;
+  - explicit SLINT_BACKEND=winit-software (no WGPU/DRM request in headless);
+  - private fcitx5 profile DefaultIM=rime + private RIME
+    default.custom.yaml schema_list=[luna_pinyin];
+  - fcitx5-rime 5.1.4-2build2 / luna_pinyin; XIM addon loaded.
+
+Observed result:
+  PASS (all checks), exit 0.
+
+RIME activation proof (checked after F13, before typing nihao; XIM context is
+empty until first key):
+  rime-schemas.txt: as 1 "luna_pinyin"
+  rime-state.txt and rime-state-after.txt:
+    CurrentInputMethod: s "rime"
+    fcitx5-remote -n: rime
+    Rime1.GetCurrentSchema: s "luna_pinyin"
+
+Raw app.log lines:
+  3:  [render] requested_backend=winit-software（显式设置 SLINT_BACKEND）
+  6:  [render] requested_backend=winit-software；actual_renderer=winit-software ...
+  29: [platform] ui_backend=x11 (winit raw handle confirmed) ... x11_display=:99
+  45: [ime] "你好"
+  46: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+  47: [ime] spot pane=1 cell=0,4 win=36.0,51.0 phys=36,51 scale=1.000 x11=true
+
+Window proof (xwininfo):
+  Window id: 0x400005 "e2e-x11-ime"
+  Width: 720
+  Height: 412
+  Map State: IsViewable
+
+Candidate/preedit:
+  x11-rime-preedit.png (scrot before Space) shows preedit "ni hao" and RIME
+  candidates "1 你好 2 妳好 3 逆號 4 你 5 擬" (distinct from the pinyin row's
+  "1. 你好 2. 你 3. ..."), proving the screenshot is RIME luna_pinyin rather
+  than pinyin. x11-rime-commit.png shows 你好 in the terminal.
+
+Boundary: X11 XIM has no text-input-v3 preedit protocol. This row cannot be
+used to claim the Wayland IME path is verified. F13 activation is the same
+test-harness artifact documented for the pinyin X11 row.
