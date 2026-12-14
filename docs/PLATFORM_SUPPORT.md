@@ -5,7 +5,9 @@
 
 ## 先说结论
 
-- **实机手测只有 Ubuntu 22.04 / 24.04（X11）**，与 README 的“测试范围”一致。
+- **真实 GUI/IME 验证**：Ubuntu 24.04 KVM guest（GNOME 46 headless Wayland，fcitx5/ibus pinyin）与 Ubuntu 24.04 / Debian 12 KVM（X11 XIM）；Ubuntu 22.04 X11 为宿主实测。
+- **仅二进制 smoke**：Fedora 42 KVM 可运行当前 release 的 `--version`；其桌面/IME 未验证。Arch VM 可启动，但本次运行库安装被镜像下载失败阻塞，不作通过声明。
+- 细节与原始证据见 [IME 验证矩阵](IME_MATRIX.md)。
 - `.github/workflows/ci.yml` 的 `test` job 在 Ubuntu 22.04/24.04 上跑**全量 app 测试**；
   新增的 `linux-matrix` job 在容器里对 Ubuntu 22.04/24.04、Fedora（latest）、Arch 跑
   `cargo build -p xtervo-app --bin xtervo --locked` + `cargo test -p xtervo-core --locked`。
@@ -26,11 +28,11 @@
 
 | 发行版 | 源码构建 | tar.gz | .deb | 预期运行环境 | 状态 | 备注 |
 |---|---|---|---|---|---|---|
-| Ubuntu 22.04 | ✅ CI 全量 + matrix | ✅ 官方产物 | ✅ 官方产物 | X11 已验证；Wayland 未验收 | 已在 CI 实测 | 发布构建机；glibc 2.35 基线 |
-| Ubuntu 24.04 | ✅ CI 全量 + matrix | ✅ 预期可用 | ✅ 预期可用 | X11 已验证；Wayland 未验收 | 已在 CI 实测 | 与 22.04 共用同一套依赖 |
-| Fedora（latest 容器） | ✅ matrix（rolling） | ✅ 预期可用 | ✗ 不建议 | X11 预期可用；Wayland 未验收 | 仅构建未实测 | 固定旧版本（40/41）未验证；CI 只 build + core，未跑 GUI |
-| Arch Linux | ✅ matrix（rolling） | ✅ 预期可用 | ✗ 不建议 | X11 预期可用；Wayland 未验收 | 仅构建未实测 | 滚动更新，依赖版本随时漂移 |
-| Debian 12 | ⚠️ 未验证（预期可构建） | ✅ 预期可用（glibc 2.36） | ⚠️ 预期可装，未验证 | X11 预期可用；Wayland 未验收 | 未验证 | .deb 依赖均为 Debian 12 已有包 |
+| Ubuntu 22.04 | ✅ CI 全量 + matrix | ✅ 官方产物 | ✅ 官方产物 | X11 已验证；Wayland 未验收 | 已在 CI + 宿主实测 | 发布构建机；glibc 2.35 基线 |
+| Ubuntu 24.04 | ✅ CI 全量 + matrix | ✅ 预期可用 | ✅ 预期可用 | Wayland（GNOME46+fcitx5/ibus）与 X11 XIM 已在 KVM guest 验证 | 已在 KVM 实测 | 真实 headless Wayland；物理键盘/候选窗见 IME_MATRIX |
+| Fedora（latest 容器 / 42 KVM） | ✅ matrix（rolling） | ✅ 预期可用 | ✗ 不建议 | Fedora 42 KVM 二进制 `--version` 通过；GUI/IME 未验收 | 仅二进制 smoke | 固定版本 42 已实测启动二进制；GUI 未验证 |
+| Arch Linux | ✅ matrix（rolling） | ✅ 预期可用 | ✗ 不建议 | 仅预期；本次运行库安装被镜像网络失败阻塞 | 未验证 | VM 可启动；不要据此宣称兼容 |
+| Debian 12 | ⚠️ 未验证（预期可构建） | ✅ 当前 release 可在 KVM 运行 | ⚠️ 预期可装，未验证 | X11 XIM（fcitx5 5.0.21）已在 KVM 验证 | 已在 KVM 实测 | 运行库安装后运行；.deb 未实际 `dpkg -i` |
 | 其他（openSUSE、NixOS、WSL、macOS、Windows…） | 未验证 | 未验证 | ✗ | 未验证 | 未验证 | 仅支持 Linux x86_64；musl 不支持 |
 
 补充：
