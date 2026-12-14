@@ -290,8 +290,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）；暂不支持连字/shaping，
   COLR/SVG 彩色 emoji 仍会回落单色/占位。
-- IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3，
-  GNOME 46 + fcitx5（pinyin）已实测提交中文；其他合成器/输入法仍需矩阵验证。
+- IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
+  GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
+  其他合成器/输入法仍需矩阵验证。
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
   进入；只读路径/只读 socket 行会高亮并滚动而不是抢键盘焦点。

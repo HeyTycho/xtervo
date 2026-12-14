@@ -95,6 +95,15 @@ XTERVO_KEYLOG=1 SLINT_BACKEND=winit-software ./target/release/xtervo --shell /bi
 ```
 
 判定：候选窗贴住光标格（不是鼠标旧位置）、切 pane/Tab 后输入不丢、`[ime] spot` 随之更新。
+
+**2026-12-14 KVM guest evidence**：QEMU 8.2.2 + KVM，guest 为 Ubuntu 24.04.5 /
+GNOME Shell 46.0 / fcitx5 5.1.3 + fcitx5-chinese-addons；用
+`XTERVO_WL_NO_X11=1 XTERVO_BIN=… scripts/e2e_wayland_phase1.sh` 跑真实
+Wayland headless session，结果 `PASS=15 FAIL=0 SKIP=2`，日志出现
+`[ime] "你好"`，PTY 收到 UTF-8 `e4 bd a0 e5 a5 bd`。这是在 KVM guest 的
+text-input-v3 路径上完成的，不是 Xvfb/XIM 替代。截图与原始日志保存在
+`.logs/kvm-ime/`（`app-wl-ime.log`、`shots/03-wl-ime.png`）。
+
 可先用 headless X11 抓“点击不改变 spot / 侧栏开合会重发”的回归：
 
 ```bash
