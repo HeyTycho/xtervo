@@ -39,14 +39,28 @@ skip() { SKIP=$((SKIP + 1)); echo "SKIP: $*"; }
 NESTED_PID=""
 APP_PID=""
 FCITX_PID=""
+FLOW_PID=""
 cleanup() {
-    [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null || true
+    [ -n "${FLOW_PID:-}" ] && kill "$FLOW_PID" 2>/dev/null || true
+    [ -n "${APP_PID:-}" ] && kill_tree "$APP_PID"
     [ -n "${FCITX_PID:-}" ] && kill "$FCITX_PID" 2>/dev/null || true
     if [ -n "${NESTED_PID:-}" ]; then
         kill -- -"$NESTED_PID" 2>/dev/null || kill "$NESTED_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
+
+# 后台函数调用会多一层 subshell：只 kill $! 可能留下真正的窗口进程。
+# 启动时 setsid 建独立进程组，这里组杀 + 子进程兜底，避免旧窗口污染截图。
+kill_tree() { # <pid>
+    local pid=$1
+    [ -n "$pid" ] || return 0
+    kill -- -"$pid" 2>/dev/null || true
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -TERM -P "$pid" 2>/dev/null || true
+    fi
+    kill "$pid" 2>/dev/null || true
+}
 
 X11_DISPLAY=""
 XAUTH=""
@@ -81,7 +95,7 @@ start_nested() {
 }
 
 nested() {
-    env -u DISPLAY HOME="$OUT/home" XDG_RUNTIME_DIR="$OUT/rt" \
+    setsid env -u DISPLAY HOME="$OUT/home" XDG_RUNTIME_DIR="$OUT/rt" \
         WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS="$BUS" \
         XDG_CONFIG_HOME="$OUT/config" XDG_CACHE_HOME="$OUT/cache" \
         GSETTINGS_BACKEND=memory "$@"
@@ -105,7 +119,7 @@ launch_wl() { # <name> <log> [extra args...]
 }
 
 stop_app() {
-    [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null || true
+    [ -n "${APP_PID:-}" ] && kill_tree "$APP_PID"
     APP_PID=""
     sleep 0.5
 }
@@ -125,6 +139,16 @@ nested_shot() { # <file>
     [ -s "$1" ] && [ "$(stat -c%s "$1")" -gt 10000 ]
 }
 
+# 组合态截图必须避免截图工具抢焦点：gnome-screenshot 会触发 focus out/in，
+# 输入法收到 Disabled 后 preedit 已经没了，截到的是取消后的画面。
+nested_shot_dbus() { # <file>
+    nested timeout 20 gdbus call --session --dest org.gnome.Shell.Screenshot \
+        --object-path /org/gnome/Shell/Screenshot \
+        --method org.gnome.Shell.Screenshot.Screenshot false false "$1" \
+        >/dev/null 2>&1 || return 1
+    [ -s "$1" ] && [ "$(stat -c%s "$1")" -gt 10000 ]
+}
+
 inject() {
     DBUS_SESSION_BUS_ADDRESS="$BUS" python3 - "$@" <<'PY'
 import dbus, sys, time
@@ -137,16 +161,90 @@ session = dbus.Interface(
 )
 session.Start()
 time.sleep(0.3)
-keys = {"F11": 0xffc8, "F12": 0xffc9, "Space": 0x20, "Enter": 0xff0d}
+keys = {
+    "F11": 0xffc8, "F12": 0xffc9, "Space": 0x20, "Enter": 0xff0d,
+    "Escape": 0xff1b, "Esc": 0xff1b, "Tab": 0xff09,
+    "PageUp": 0xff55, "PageDown": 0xff56,
+}
+
+def tap(ks):
+    session.NotifyKeyboardKeysym(ks, True)
+    session.NotifyKeyboardKeysym(ks, False)
+
 for arg in sys.argv[1:]:
     if arg in keys:
-        session.NotifyKeyboardKeysym(keys[arg], True)
-        session.NotifyKeyboardKeysym(keys[arg], False)
+        tap(keys[arg])
     else:
         for ch in arg:
-            session.NotifyKeyboardKeysym(ord(ch), True)
-            session.NotifyKeyboardKeysym(ord(ch), False)
+            tap(ord(ch))
             time.sleep(0.08)
+PY
+}
+
+# IME 候选/焦点边界用的一条长注入会话。
+# 每次临时新建 RemoteDesktop session 会让窗口短暂失焦，输入法会丢掉第一个键；
+# 组合态、切 Tab、分屏必须在同一条会话里完成，否则测到的是“会话重建”而不是焦点边界。
+# chord 必须走 evdev keycode：NotifyKeyboardKeysym 的修饰键不会更新 ctrl/shift 状态。
+inject_ime_flow() {
+    DBUS_SESSION_BUS_ADDRESS="$BUS" python3 - <<'PY'
+import dbus, time
+bus = dbus.SessionBus()
+remote = bus.get_object("org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop")
+path = remote.CreateSession(dbus_interface="org.gnome.Mutter.RemoteDesktop")
+session = dbus.Interface(
+    bus.get_object("org.gnome.Mutter.RemoteDesktop", path),
+    "org.gnome.Mutter.RemoteDesktop.Session",
+)
+session.Start()
+time.sleep(0.4)
+# F13 哑键：吸收 session Start 造成的首次按键丢失，应用不绑定 F13。
+session.NotifyKeyboardKeysym(0xffca, True)
+session.NotifyKeyboardKeysym(0xffca, False)
+time.sleep(0.3)
+
+def tap_sym(ks):
+    session.NotifyKeyboardKeysym(ks, True)
+    session.NotifyKeyboardKeysym(ks, False)
+
+def type_text(text):
+    for ch in text:
+        tap_sym(ord(ch))
+        time.sleep(0.08)
+
+def chord(mods, key):
+    # evdev keycode：Control_L=29 Shift_L=42 Alt_L=56 Super_L=125 T=20 E=18。
+    codes = {"ctrl": 29, "shift": 42, "alt": 56, "super": 125,
+             "t": 20, "e": 18, "p": 25}
+    held = []
+    for m in mods:
+        session.NotifyKeyboardKeycode(codes[m], True)
+        held.append(codes[m])
+    time.sleep(0.08)
+    session.NotifyKeyboardKeycode(codes[key], True)
+    session.NotifyKeyboardKeycode(codes[key], False)
+    time.sleep(0.08)
+    for c in reversed(held):
+        session.NotifyKeyboardKeycode(c, False)
+
+# 1) 组合 "nihao"，留 5s 给外部截候选窗（不按空格，不提交）。
+type_text("nihao")
+time.sleep(5)
+# 2) 组合中切 Tab：快捷键应穿过输入法到达应用。
+# 切 Tab 必须由应用自己取消旧 preedit（focus 路径），不能靠测试注入 Esc，
+# 否则 Esc 会漏进 PTY，测到的也不是“切 Tab 后不卡死”。
+chord(["ctrl", "shift"], "t")
+time.sleep(2)
+# 3) 在新 Tab 里继续输入；旧组合若未取消，提交会多出残留文本并判 FAIL。
+type_text("nihao")
+tap_sym(0x20)
+time.sleep(3)
+# 4) 分屏，焦点换到新 pane 后再输入。
+chord(["ctrl", "shift"], "e")
+time.sleep(2)
+type_text("nihao")
+tap_sym(0x20)
+time.sleep(3)
+print("ime-flow-done")
 PY
 }
 
@@ -294,11 +392,51 @@ PY
     # 首字母用于激活 text-input 时会被吞；多发一个 n 作为哑键。
     inject nnihao Space >/dev/null 2>&1 || true
     sleep 1.5
-    if grep -q '\[ime\] "你好"' "$OUT/app-wl-ime.log"; then
+    committed=$(grep -ac '\[ime\] "你好"' "$OUT/app-wl-ime.log" || true)
+    if [ "$committed" -ge 1 ]; then
         pass "text-input-v3 提交中文"
         nested_shot "$OUT/shots/03-wl-ime.png" && pass "嵌套截图 03-wl-ime.png" || skip "IME 截图失败"
     else
         skip "嵌套 fcitx5 未完成部署/未连上 IM（真实会话已验证；不伪 PASS）"
+    fi
+    # 可选的候选/焦点边界证据：组合未上屏截图、切 Tab/分屏后继续输入。
+    # 默认关闭，避免给基线 PASS 数加噪声；用 XTERVO_E2E_IME_EXTRA=1 开启。
+    if [ "${XTERVO_E2E_IME_EXTRA:-}" = 1 ] && [ "$committed" -ge 1 ]; then
+        echo "== 6b. IME 候选/preedit + 焦点边界 =="
+        inject_ime_flow >"$OUT/ime-flow.log" 2>&1 &
+        FLOW_PID=$!
+        # 流程序列：组合 nihao → 等 5s 供截图 → 切 Tab → 输入 → 分屏 → 输入。
+        # 3s 时组合态仍在；截图只证明“未提前提交”，headless 候选窗是否可见另记。
+        sleep 3
+        if nested_shot_dbus "$OUT/shots/04-wl-ime-preedit.png"; then
+            pass "组合态截图 04-wl-ime-preedit.png（Shell D-Bus，不抢焦点）"
+        elif nested_shot "$OUT/shots/04-wl-ime-preedit.png"; then
+            pass "组合态截图 04-wl-ime-preedit.png（gnome-screenshot 回退）"
+        else
+            skip "组合态截图失败"
+        fi
+        after_preedit=$(grep -ac '\[ime\] "你好"' "$OUT/app-wl-ime.log" || true)
+        [ "$after_preedit" -eq "$committed" ] \
+            && pass "preedit 未提前整词上屏" \
+            || fail "preedit 期间发生了整词提交"
+        if wait "$FLOW_PID"; then
+            pass "焦点边界注入序列完成"
+        else
+            fail "焦点边界注入序列异常退出"
+        fi
+        FLOW_PID=""
+        sleep 1
+        grep -q '\[ws\] new tab: tabs=2' "$OUT/app-wl-ime.log" \
+            && pass "组合中 Ctrl+Shift+T 切 Tab" || fail "组合中切 Tab 未生效"
+        grep -q '\[ws\] split pane=' "$OUT/app-wl-ime.log" \
+            && pass "Ctrl+Shift+E 分屏" || fail "分屏未生效"
+        after_split=$(grep -ac '\[ime\] "你好"' "$OUT/app-wl-ime.log" || true)
+        [ "$after_split" -eq $((committed + 2)) ] \
+            && pass "切 Tab + 分屏后 IME 各提交一次中文" || fail "切 Tab/分屏后提交次数=$after_split（期望 $((committed + 2))）"
+        ! grep -q '\[ime\] stale preedit reset (>8s)' "$OUT/app-wl-ime.log" \
+            && pass "未触发 8s stale preedit 自愈" || fail "焦点边界依赖 stale preedit 超时自愈"
+        nested_shot "$OUT/shots/05-wl-ime-focus.png" \
+            && pass "焦点边界截图 05-wl-ime-focus.png" || skip "焦点边界截图失败"
     fi
     stop_app
 else

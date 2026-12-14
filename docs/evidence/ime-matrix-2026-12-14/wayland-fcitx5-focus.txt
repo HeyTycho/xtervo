@@ -1,0 +1,36 @@
+Row: candidate/preedit capture + tab/pane focus boundary (Wayland fcitx5)
+Harness: scripts/e2e_wayland_phase1.sh with XTERVO_E2E_IME_EXTRA=1
+Binary: /tmp/xtervo, xtervo 0.6.1 commit deeb7c7b8101
+
+Guest command:
+  XTERVO_E2E_IME_EXTRA=1 XTERVO_WL_NO_X11=1 XTERVO_BIN=/tmp/xtervo \
+    XTERVO_E2E_OUT=/tmp/e2e-wl-ime-extra7 timeout 300 /tmp/e2e_wayland_phase1.sh
+
+Observed result:
+  PASS=23 FAIL=0 SKIP=2
+  (baseline 15 + 8 extra checks; three consecutive runs passed: extra5/6/7)
+
+Raw app-wl-ime.log lines (extra7):
+  6865:  [ime] "你好"                              (initial commit, pane 1)
+  6867:  [send] pane=1 ... bytes=[228, 189, 160, 229, 165, 189]
+  89413: [ws] new tab: tabs=2                       (Ctrl+Shift+T while composing)
+  95767: [ime] "你好"                              (commit in new tab, pane 2)
+  95768: [send] pane=2 ... bytes=[228, 189, 160, 229, 165, 189]
+  95777: [ws] split pane=2 dir=Row                 (Ctrl+Shift+E)
+  100062: [ime] "你好"                              (commit in new pane 3)
+  100063: [send] pane=3 ... bytes=[228, 189, 160, 229, 165, 189]
+
+Negative checks:
+  - No "[send] pane=2 ... bytes=[27]" (no Escape leak after tab switch).
+  - No "[ime] stale preedit reset (>8s)" (no reliance on the 8s self-heal).
+  - Preedit capture happened before the first commit; no premature commit line
+    was added between the initial commit and the screenshot.
+  - Bare pinyin "nihao" was not written to the PTY.
+
+Screenshots:
+  - wayland-fcitx5-preedit.png: taken during composition (3s into the flow).
+    The terminal itself does not render preedit inline; fcitx5's candidate
+    popup was NOT visible in this headless capture. This is why the visual
+    candidate row is SKIP, not PASS.
+  - wayland-fcitx5-focus.png: Terminal 2 active, split into two panes, both
+    showing 你好. Clean (no injected Escape glyph).

@@ -74,6 +74,7 @@ nav:
       - 主题: themes.md
       - 平台支持: PLATFORM_SUPPORT.md
       - 验收手册: VERIFICATION.md
+      - IME 验证矩阵: IME_MATRIX.md
   - 连接与安全:
       - SSH / SFTP / Vault: SSH_SFTP.md
       - Vault: VAULT.md

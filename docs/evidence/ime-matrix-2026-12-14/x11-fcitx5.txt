@@ -1,0 +1,43 @@
+Row: X11 + fcitx5 XIM (separate regression row, NOT Wayland acceptance)
+Harness: scripts/e2e_x11_ime.sh (new, branch agent/ime-matrix)
+Binary: /tmp/xtervo, xtervo 0.6.1 commit deeb7c7b8101
+
+Guest command:
+  XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11-verify3 \
+    timeout 120 /tmp/e2e_x11_ime.sh
+
+Isolation/setup:
+  - private dbus-run-session (forced even when the SSH login has a user bus);
+  - Xvfb :99 1280x800x24, no window manager;
+  - private HOME/XDG;
+  - explicit SLINT_BACKEND=winit-software (no WGPU/DRM request in headless);
+  - fcitx5 XIM addon loaded; current IM pinyin via D-Bus controller.
+
+Observed result:
+  PASS (all checks), exit 0.
+
+Raw app.log lines:
+  6:  [render] requested_backend=winit-software；actual_renderer=winit-software ...
+  29: [platform] ui_backend=x11 (winit raw handle confirmed) ... x11_display=:99
+  47: [ime] "你好"
+  48: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+
+Window proof (xwininfo.txt):
+  Window id: 0x400005 "e2e-x11-ime"
+  Width: 720
+  Height: 412
+  Map State: IsViewable
+
+Candidate/preedit:
+  x11-fcitx5-preedit.png shows preedit "ni hao" and candidates
+  "1. 你好 2. 你 3. ..." before Space. Captured with scrot, which does not
+  steal focus; gnome-screenshot did steal focus and committed the preedit
+  before Space.
+
+Artifact:
+  The harness sends F13 once to absorb XIM's first-key activation. The app
+  writes F13's UTF-8 bytes [239, 156, 144] to the PTY (app.log line 36).
+  This is a test-harness artifact, not an IME commit.
+
+Boundary: X11 XIM has no text-input-v3 preedit protocol. This row cannot be
+used to claim the Wayland IME path is verified.

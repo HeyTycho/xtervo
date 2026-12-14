@@ -345,9 +345,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   script shaping are not supported yet; COLR/SVG color emoji still fall back to
   monochrome/placeholder.
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
-  input has been tested with GNOME 46 + fcitx5 (pinyin); other compositors/IMEs still
-  need matrix testing. More Wayland limitations and verification details are in
-  `docs/WAYLAND_ADAPTATION.md`.
+  input has been tested with GNOME 46 + fcitx5 (pinyin); ibus-libpinyin and X11 fcitx5
+  XIM have also been regressed separately. Uncovered rows such as Wayland
+  candidate-window visibility and Settings focus edges are listed in `docs/IME_MATRIX.md`; other
+  compositors/IMEs still need matrix testing. More Wayland limitations and verification
+  details are in `docs/WAYLAND_ADAPTATION.md`.
 - Theme following the system depends on GNOME `gsettings`; non-GNOME environments fall
   back to `gtk-theme` / `COLORFGBG` for a one-shot detection.
 - Custom themes are still scanned at startup; editing a theme file requires a restart
