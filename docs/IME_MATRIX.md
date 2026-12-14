@@ -48,6 +48,7 @@ sha256sum /tmp/xtervo
 | 7 | Settings / 命令面板等覆盖层焦点边界 | **SKIP** | 本轮只验证 Tab/分屏；未打开 Settings，不把“没测”写成 PASS |
 | 8 | ibus 候选/preedit 视觉证据 | **SKIP** | headless shell 以 `ibus-daemon --panel disable` 启动，候选窗不可见；只验证提交 |
 | 9 | 真实 GNOME 用户会话 / 物理键盘 / 其他合成器 / RIME | **UNVERIFIED** | 本矩阵只覆盖 headless GNOME 46 + 虚拟注入 |
+| 10 | Debian 12 KVM + X11 XIM（fcitx5） | **PASS** | `scripts/e2e_x11_ime.sh` PASS；Debian 12 / kernel 6.1.0-58-cloud-amd64 / fcitx5 5.0.21；`[ime] "你好"` + UTF-8 字节；`x11=true`；证据 `docs/evidence/ime-matrix-2026-12-14/debian-x11*` |
 
 ## 3. 精确命令
 

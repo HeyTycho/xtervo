@@ -1,0 +1,12 @@
+Environment: Debian GNU/Linux 12 (bookworm), kernel 6.1.0-58-cloud-amd64,
+QEMU 8.2.2 + KVM (container xtervo-debian), 2 vCPU / 3 GiB, Xvfb :99
+fcitx5 5.0.21 + fcitx5-chinese-addons; binary xtervo 0.6.1 commit deeb7c7b8101.
+
+Command (guest):
+  XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11-debian /tmp/e2e_x11_ime.sh
+Result: PASS (X11 XIM, not Wayland text-input-v3)
+  [platform] ui_backend=x11 (winit raw handle confirmed)
+  [send] pane=1 ... bytes=[239, 156, 144]   # F13 activation artifact
+  [ime] "你好"
+  [send] pane=1 ... bytes=[228, 189, 160, 229, 165, 189]
+Screenshots: debian-x11-preedit.png, debian-x11-commit.png
