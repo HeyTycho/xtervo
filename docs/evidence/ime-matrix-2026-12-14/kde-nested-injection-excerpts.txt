@@ -1,0 +1,172 @@
+# Raw excerpts from /tmp/kde-nested-probe2 and /tmp/kde-nested-probe3 (Fedora 42 guest, 2026-12-14)
+# probe2: KWin nested on headless sway 1.10.1 WITHOUT KWIN_DEVICE_SKIPS_INPUT_METHOD override
+# probe3: same, WITH KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none so KWin forwards keys to fcitx5 (input-method-v1)
+
+## probe2 app.log (xtervo): keys delivered directly as raw keysyms (IME bypassed)
+352:READY TIMING font_us=41025 show_us=60487 total_us=60487 cell=9x19
+518:[focus] window-1 focused=true
+525:[ 989877.063]  -> zwp_text_input_v3#21.set_cursor_rectangle(0, 32, 2, 16)
+529:[ 989877.086]  -> zwp_text_input_v3#21.set_cursor_rectangle(0, 32, 2, 16)
+588:[ 989925.778]  -> zwp_text_input_v3#21.set_cursor_rectangle(0, 32, 2, 16)
+590:[ 989925.788]  -> zwp_text_input_v3#21.set_cursor_rectangle(0, 32, 9, 19)
+593:[ 989925.809]  -> zwp_text_input_v3#21.set_cursor_rectangle(0, 32, 9, 19)
+804:[key] "1" ctrl=false alt=false shift=false meta=false repeat=false
+806:[send] pane=1 flags=0 modify=0 bytes=[49]
+807:[ 992008.311]  -> zwp_text_input_v3#21.set_cursor_rectangle(9, 32, 9, 19)
+813:[ 992008.433]  -> zwp_text_input_v3#21.set_cursor_rectangle(9, 32, 2, 16)
+825:[key] release "1" ctrl=false alt=false shift=false meta=false
+834:[key] "2" ctrl=false alt=false shift=false meta=false repeat=false
+835:[send] pane=1 flags=0 modify=0 bytes=[50]
+836:[ 992132.580]  -> zwp_text_input_v3#21.set_cursor_rectangle(18, 32, 9, 19)
+842:[ 992132.695]  -> zwp_text_input_v3#21.set_cursor_rectangle(18, 32, 2, 16)
+854:[key] release "2" ctrl=false alt=false shift=false meta=false
+863:[key] "3" ctrl=false alt=false shift=false meta=false repeat=false
+864:[send] pane=1 flags=0 modify=0 bytes=[51]
+865:[ 992257.124]  -> zwp_text_input_v3#21.set_cursor_rectangle(27, 32, 9, 19)
+871:[ 992257.216]  -> zwp_text_input_v3#21.set_cursor_rectangle(27, 32, 2, 16)
+883:[key] release "3" ctrl=false alt=false shift=false meta=false
+892:[key] "4" ctrl=false alt=false shift=false meta=false repeat=false
+893:[send] pane=1 flags=0 modify=0 bytes=[52]
+894:[ 992381.840]  -> zwp_text_input_v3#21.set_cursor_rectangle(36, 32, 9, 19)
+900:[ 992381.978]  -> zwp_text_input_v3#21.set_cursor_rectangle(36, 32, 2, 16)
+912:[key] release "4" ctrl=false alt=false shift=false meta=false
+942:[key] "5" ctrl=false alt=false shift=false meta=false repeat=false
+943:[send] pane=1 flags=0 modify=0 bytes=[53]
+944:[ 992506.706]  -> zwp_text_input_v3#21.set_cursor_rectangle(45, 32, 9, 19)
+950:[ 992506.810]  -> zwp_text_input_v3#21.set_cursor_rectangle(45, 32, 2, 16)
+962:[key] release "5" ctrl=false alt=false shift=false meta=false
+
+## probe2 fcitx5.log: input-method-v1 context activated + keyboard grab, but no key events
+12:I2026-12-14 14:55:17.551880 addonmanager.cpp:204] Loaded addon waylandim
+140:I2026-12-14 14:55:18.847320 addonmanager.cpp:204] Loaded addon pinyin
+158:[ 989880.490] {Default Queue} zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080)
+159:[ 989880.558] {Default Queue}  -> zwp_input_method_context_v1#4278190080.grab_keyboard(new id wl_keyboard#19)
+209:[ 989926.161] {Default Queue} zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190081)
+210:[ 989926.169] {Default Queue}  -> zwp_input_method_context_v1#4278190081.grab_keyboard(new id wl_keyboard#20)
+
+## probe3 app.log (xtervo): wrong raw keys (ESC, 1..5) written to PTY; no [ime] commit, no UTF-8 bytes
+352:READY TIMING font_us=33228 show_us=48630 total_us=48630 cell=9x19
+518:[focus] window-1 focused=true
+573:[platform] ui_backend=wayland (winit raw handle confirmed) session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false
+782:[key] "\u{1b}" ctrl=false alt=false shift=false meta=false repeat=false
+784:[send] pane=1 flags=0 modify=0 bytes=[27]
+808:[key] release "\u{1b}" ctrl=false alt=false shift=false meta=false
+826:[key] "1" ctrl=false alt=false shift=false meta=false repeat=false
+827:[send] pane=1 flags=0 modify=0 bytes=[49]
+851:[key] release "1" ctrl=false alt=false shift=false meta=false
+855:[key] "2" ctrl=false alt=false shift=false meta=false repeat=false
+856:[send] pane=1 flags=0 modify=0 bytes=[50]
+880:[key] release "2" ctrl=false alt=false shift=false meta=false
+884:[key] "3" ctrl=false alt=false shift=false meta=false repeat=false
+885:[send] pane=1 flags=0 modify=0 bytes=[51]
+909:[key] release "3" ctrl=false alt=false shift=false meta=false
+920:[key] "4" ctrl=false alt=false shift=false meta=false repeat=false
+921:[send] pane=1 flags=0 modify=0 bytes=[52]
+945:[key] release "4" ctrl=false alt=false shift=false meta=false
+963:[key] "5" ctrl=false alt=false shift=false meta=false repeat=false
+964:[send] pane=1 flags=0 modify=0 bytes=[53]
+988:[key] release "5" ctrl=false alt=false shift=false meta=false
+
+## probe3 fcitx5.log: input-method-v1 grab keys -> fcitx5 KeyEvent wrong keysyms, result:0; no commit_string/preedit
+12:I2026-12-14 15:05:19.783606 addonmanager.cpp:204] Loaded addon waylandim
+140:I2026-12-14 15:05:21.095495 addonmanager.cpp:204] Loaded addon pinyin
+158:[1592067.415] {Default Queue} zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080)
+159:[1592067.423] {Default Queue}  -> zwp_input_method_context_v1#4278190080.grab_keyboard(new id wl_keyboard#19)
+220:[1594106.087] {Default Queue} wl_keyboard#19.key(10, 0, 1, 1)
+221:D2026-12-14 15:05:23.888393 instance.cpp:948] KeyEvent: Key(Escape states=0) rawKey: Key(Escape states=0) origKey: Key(Escape states=0) Release:0 keycode: 9 program: xtervo
+222:D2026-12-14 15:05:23.888501 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+223:[1594106.243] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(14, 0, 1, 1)
+245:[1594108.259] {Default Queue} wl_keyboard#19.key(13, 0, 1, 0)
+246:D2026-12-14 15:05:23.890546 instance.cpp:948] KeyEvent: Key(Escape states=0) rawKey: Key(Escape states=0) origKey: Key(Escape states=0) Release:1 keycode: 9 program: xtervo
+247:D2026-12-14 15:05:23.890576 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+248:[1594108.312] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(20, 0, 1, 0)
+249:[1594230.864] {Default Queue} wl_keyboard#19.key(16, 0, 2, 1)
+250:D2026-12-14 15:05:24.013167 instance.cpp:948] KeyEvent: Key(1 states=0) rawKey: Key(1 states=0) origKey: Key(1 states=0) Release:0 keycode: 10 program: xtervo
+251:D2026-12-14 15:05:24.013245 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+252:[1594230.978] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(20, 0, 2, 1)
+274:[1594232.714] {Default Queue} wl_keyboard#19.key(19, 0, 2, 0)
+275:D2026-12-14 15:05:24.014998 instance.cpp:948] KeyEvent: Key(1 states=0) rawKey: Key(1 states=0) origKey: Key(1 states=0) Release:1 keycode: 10 program: xtervo
+276:D2026-12-14 15:05:24.015031 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+277:[1594232.763] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(26, 0, 2, 0)
+278:[1594355.177] {Default Queue} wl_keyboard#19.key(22, 0, 3, 1)
+279:D2026-12-14 15:05:24.137480 instance.cpp:948] KeyEvent: Key(2 states=0) rawKey: Key(2 states=0) origKey: Key(2 states=0) Release:0 keycode: 11 program: xtervo
+280:D2026-12-14 15:05:24.137554 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+281:[1594355.287] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(26, 0, 3, 1)
+303:[1594357.432] {Default Queue} wl_keyboard#19.key(25, 0, 3, 0)
+304:D2026-12-14 15:05:24.139718 instance.cpp:948] KeyEvent: Key(2 states=0) rawKey: Key(2 states=0) origKey: Key(2 states=0) Release:1 keycode: 11 program: xtervo
+305:D2026-12-14 15:05:24.139754 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+306:[1594357.485] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(32, 0, 3, 0)
+307:[1594479.975] {Default Queue} wl_keyboard#19.key(28, 0, 4, 1)
+308:D2026-12-14 15:05:24.262283 instance.cpp:948] KeyEvent: Key(3 states=0) rawKey: Key(3 states=0) origKey: Key(3 states=0) Release:0 keycode: 12 program: xtervo
+309:D2026-12-14 15:05:24.262378 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+310:[1594480.112] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(32, 0, 4, 1)
+332:[1594481.948] {Default Queue} wl_keyboard#19.key(31, 0, 4, 0)
+333:D2026-12-14 15:05:24.264231 instance.cpp:948] KeyEvent: Key(3 states=0) rawKey: Key(3 states=0) origKey: Key(3 states=0) Release:1 keycode: 12 program: xtervo
+334:D2026-12-14 15:05:24.264269 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+335:[1594482.001] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(38, 0, 4, 0)
+336:[1594604.317] {Default Queue} wl_keyboard#19.key(34, 0, 5, 1)
+337:D2026-12-14 15:05:24.386620 instance.cpp:948] KeyEvent: Key(4 states=0) rawKey: Key(4 states=0) origKey: Key(4 states=0) Release:0 keycode: 13 program: xtervo
+338:D2026-12-14 15:05:24.386698 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+339:[1594604.431] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(38, 0, 5, 1)
+361:[1594606.269] {Default Queue} wl_keyboard#19.key(37, 0, 5, 0)
+362:D2026-12-14 15:05:24.388550 instance.cpp:948] KeyEvent: Key(4 states=0) rawKey: Key(4 states=0) origKey: Key(4 states=0) Release:1 keycode: 13 program: xtervo
+363:D2026-12-14 15:05:24.388582 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+364:[1594606.313] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(44, 0, 5, 0)
+365:[1594728.520] {Default Queue} wl_keyboard#19.key(40, 0, 6, 1)
+366:D2026-12-14 15:05:24.510822 instance.cpp:948] KeyEvent: Key(5 states=0) rawKey: Key(5 states=0) origKey: Key(5 states=0) Release:0 keycode: 14 program: xtervo
+367:D2026-12-14 15:05:24.510919 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+368:[1594728.653] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(44, 0, 6, 1)
+390:[1594730.531] {Default Queue} wl_keyboard#19.key(43, 0, 6, 0)
+391:D2026-12-14 15:05:24.512818 instance.cpp:948] KeyEvent: Key(5 states=0) rawKey: Key(5 states=0) origKey: Key(5 states=0) Release:1 keycode: 14 program: xtervo
+392:D2026-12-14 15:05:24.512872 inputcontext.cpp:322] KeyEvent handling time: 0ms result:0
+393:[1594730.626] {Default Queue}  -> zwp_input_method_context_v1#4278190080.key(50, 0, 6, 0)
+
+## probe3 app.log text-input-v3 commit/preedit search (expected empty: no IME commit)
+
+## probe7 app.log (KWin --virtual + fcitx5 + xtervo, no injection path): setup only
+3:[render] requested_backend=winit-software（显式设置 SLINT_BACKEND）
+5:[platform] xdg_app_id=xtervo
+6:[render] requested_backend=winit-software；actual_renderer=winit-software（GL/GPU 不可用或已显式回退；headless 不能验证 GPU）
+12:[platform] session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false ui_backend=wayland (env hint)
+21:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+22:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+23:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+27:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+28:READY TIMING font_us=45085 show_us=61541 total_us=61541 cell=9x19
+32:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+33:[focus] window-1 focused=true
+35:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+36:[ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+37:[platform] ui_backend=wayland (winit raw handle confirmed) session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false
+
+## probe7 fcitx5.log: waylandim+pinyin loaded; zwp_input_method_v1 bound/activated context
+12:I2026-12-14 14:49:55.824120 addonmanager.cpp:204] Loaded addon waylandim
+73:[ 666068.610] {Default Queue}  -> wl_registry#2.bind(35, "zwp_input_method_v1", 1, new id [unknown]#13)
+140:I2026-12-14 14:49:57.094808 addonmanager.cpp:204] Loaded addon pinyin
+158:[ 668135.235] {Default Queue} zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080)
+164:[ 668136.326] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+166:[ 668136.334] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(0)
+167:[ 668136.335] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+169:[ 668136.337] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(1)
+171:[ 668136.347] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+173:[ 668136.349] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(2)
+174:[ 668136.350] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(2)
+175:[ 668136.350] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+177:[ 668136.353] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(3)
+178:[ 668136.353] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+180:[ 668136.355] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(4)
+181:[ 668136.356] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(3)
+182:[ 668136.357] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+184:[ 668136.359] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(5)
+185:[ 668136.360] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+187:[ 668136.362] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(6)
+188:[ 668136.362] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(4)
+189:[ 668136.363] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+191:[ 668136.365] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(7)
+192:[ 668136.366] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+194:[ 668136.368] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(8)
+195:[ 668136.369] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(5)
+196:[ 668136.371] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+198:[ 668136.373] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(9)
+199:[ 668136.374] {Default Queue} zwp_input_method_context_v1#4278190080.surrounding_text("", 0, 0)
+201:[ 668136.376] {Default Queue} zwp_input_method_context_v1#4278190080.commit_state(10)

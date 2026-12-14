@@ -327,7 +327,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   fcitx5 RIME（luna_pinyin）、ibus-libpinyin 与 X11 fcitx5 XIM（pinyin/RIME）也已单独回归，
   Debian 12 headless sway 1.7（wlroots 0.15.1）+ fcitx5 pinyin 也已在 KVM guest 通过
   text-input-v3 提交（仅 wtype 虚拟键盘注入；真实 evdev/uinput/物理键盘与焦点边界等
-  SKIP 项见 [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)）。Wayland 候选窗可见性和
+  SKIP 项见 [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)）。Fedora 42 上的 KDE/KWin 6.6.4
+  headless 尝试只建立到 fcitx5 input-method-v1 上下文，未取得可用输入提交路径，按
+  SKIP 记录（上述矩阵第 18 行），不计为通过。Wayland 候选窗可见性和
   Settings 焦点边界等未覆盖项见上述矩阵。其他合成器/输入法仍需矩阵验证。
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
