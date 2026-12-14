@@ -176,10 +176,16 @@ pub fn rasterize_glyphs_into(
         let Ok(page) = u16::try_from(glyph.page) else {
             continue;
         };
-        let Some(atlas_pixels) = atlas.cpu_page(page) else {
-            // A page without a CPU mirror has no live glyphs (evicted/reset);
-            // the renderer never emits instances for such slots.
-            continue;
+        let atlas_pixels = if glyph.color_mode == 1 {
+            match atlas.cpu_color_page(page) {
+                Some(pixels) => pixels,
+                None => continue,
+            }
+        } else {
+            match atlas.cpu_page(page) {
+                Some(pixels) => pixels,
+                None => continue,
+            }
         };
         glyph_pixels += composite_glyph(
             rgba,
@@ -355,13 +361,35 @@ fn composite_glyph(
             }
             let u = uv[0] + (px as f32 + 0.5) / gw as f32 * (uv[2] - uv[0]);
             let ax = ((u * atlas_width as f32).floor() as i32).clamp(0, atlas_width as i32 - 1);
-            let coverage = atlas_pixels[(ay * atlas_width as i32 + ax) as usize];
-            if coverage == 0 {
-                continue;
+            let index = (ay * atlas_width as i32 + ax) as usize;
+            if glyph.color_mode == 1 {
+                let offset4 = index * 4;
+                if offset4 + 3 >= atlas_pixels.len() {
+                    continue;
+                }
+                let sample = [
+                    atlas_pixels[offset4],
+                    atlas_pixels[offset4 + 1],
+                    atlas_pixels[offset4 + 2],
+                    atlas_pixels[offset4 + 3],
+                ];
+                if sample[3] == 0 {
+                    continue;
+                }
+                touched += 1;
+                let offset = (ty as u32 * width + tx as u32) as usize * 4;
+                blend_image_pixel(&mut rgba[offset..offset + 4], sample);
+            } else {
+                let Some(&coverage) = atlas_pixels.get(index) else {
+                    continue;
+                };
+                if coverage == 0 {
+                    continue;
+                }
+                touched += 1;
+                let offset = (ty as u32 * width + tx as u32) as usize * 4;
+                blend_pixel(&mut rgba[offset..offset + 4], color, coverage);
             }
-            touched += 1;
-            let offset = (ty as u32 * width + tx as u32) as usize * 4;
-            blend_pixel(&mut rgba[offset..offset + 4], color, coverage);
         }
     }
     touched

@@ -52,6 +52,9 @@ pub struct GlyphInstance {
     pub color: [f32; 4],
     /// Texture-array layer (`texture_2d_array` page) to sample.
     pub page: u32,
+    /// 0 = monochrome mask from the R8 atlas; 1 = straight-alpha RGBA color
+    /// glyph from the separate RGBA color atlas.
+    pub color_mode: u32,
 }
 
 impl SolidInstance {
@@ -70,8 +73,8 @@ impl SolidInstance {
 }
 
 impl GlyphInstance {
-    /// rect (16) + uv (16) + color (16) + page (4).
-    const BYTES: u64 = 52;
+    /// rect (16) + uv (16) + color (16) + page (4) + color_mode (4).
+    const BYTES: u64 = 56;
     const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: Self::BYTES,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -80,6 +83,7 @@ impl GlyphInstance {
             1 => Float32x4,
             2 => Float32x4,
             3 => Uint32,
+            4 => Uint32,
         ],
     };
 
@@ -88,6 +92,7 @@ impl GlyphInstance {
             out.extend_from_slice(&value.to_le_bytes());
         }
         out.extend_from_slice(&self.page.to_le_bytes());
+        out.extend_from_slice(&self.color_mode.to_le_bytes());
     }
 }
 
@@ -260,6 +265,12 @@ pub struct FrameStats {
     pub searched_cells: u64,
     /// Hollow fallback boxes drawn when even the `?` marker is unavailable.
     pub placeholder_quads: u64,
+    /// Color glyphs (COLR v0 / color bitmaps) drawn from the RGBA color atlas.
+    pub color_glyphs: u64,
+    /// `queue.write_texture` calls into the lazy RGBA color atlas this frame.
+    pub atlas_color_uploads: u64,
+    /// Bytes uploaded into the RGBA color atlas this frame.
+    pub atlas_color_uploaded_bytes: u64,
     /// Multi-cell shaped clusters (ligatures) that replaced per-character glyphs.
     pub ligature_quads: u64,
     /// Cells whose glyph was suppressed because a shaped ligature covers them.
@@ -431,6 +442,7 @@ pub struct TextGeometry {
     pub selected_cells: u64,
     pub searched_cells: u64,
     pub placeholder_quads: u64,
+    pub color_glyphs: u64,
     pub ligature_quads: u64,
     /// Pixel footprint of each multi-cell ligature cluster in this frame.
     /// Empty when shaping is disabled or no substitution merged cells.
@@ -874,6 +886,58 @@ fn push_glyph_quad(
         uv,
         color,
         page: u32::from(slot.page),
+        color_mode: 0,
+    });
+    Some(center)
+}
+
+/// Emits one RGBA color-glyph quad clipped to its owning cell rectangle.
+/// `slot.xmin`/`slot.ymin` are cell-relative offsets from the cell's top-left,
+/// matching the CPU renderer's centered color-emoji placement.
+#[allow(clippy::too_many_arguments)]
+fn push_color_quad(
+    atlas: &GlyphAtlas,
+    slot: GlyphSlot,
+    cell_x: f32,
+    cell_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    frame: &mut TextGeometry,
+) -> Option<f32> {
+    if slot.is_empty() {
+        return None;
+    }
+    let left = (cell_x + slot.xmin as f32).round();
+    let top = (cell_y + slot.ymin as f32).round();
+    let center = left + slot.w as f32 / 2.0;
+    let (right, bottom) = (left + slot.w as f32, top + slot.h as f32);
+    let clipped_left = left.max(cell_x.round());
+    let clipped_top = top.max(cell_y.round());
+    let clipped_right = right.min((cell_x + cell_width).round());
+    let clipped_bottom = bottom.min((cell_y + cell_height).round());
+    if clipped_right <= clipped_left || clipped_bottom <= clipped_top {
+        return Some(center);
+    }
+    let uv = slot.uv(atlas.width(), atlas.height());
+    let u_scale = (uv[2] - uv[0]) / (right - left);
+    let v_scale = (uv[3] - uv[1]) / (bottom - top);
+    let uv = [
+        uv[0] + (clipped_left - left) * u_scale,
+        uv[1] + (clipped_top - top) * v_scale,
+        uv[0] + (clipped_right - left) * u_scale,
+        uv[1] + (clipped_bottom - top) * v_scale,
+    ];
+    frame.glyphs.push(GlyphInstance {
+        rect: [
+            clipped_left,
+            clipped_top,
+            clipped_right - clipped_left,
+            clipped_bottom - clipped_top,
+        ],
+        uv,
+        color: [1.0, 1.0, 1.0, 1.0],
+        page: u32::from(slot.page),
+        color_mode: 1,
     });
     Some(center)
 }
@@ -938,6 +1002,10 @@ fn build_frame(
             let x0 = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
             let y0 = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
             let span_width = layout.cell_width * span as f32;
+            // SceneBuilder appends zero-width marks (e.g. VS16) to cell.text.
+            // Only VS16 changes color-emoji preference for geometric arrows.
+            let has_vs16 = cell.text.chars().any(|mark| mark == '\u{FE0F}');
+            let cell_marks: &[char] = if has_vs16 { &['\u{FE0F}'] } else { &[] };
 
             // Background: one span-wide quad per logical cell. Cells already
             // painted by the target clear color are skipped so an opaque quad
@@ -1095,6 +1163,34 @@ fn build_frame(
                         let x = x0 + advance_index as f32 * layout.cell_width;
                         advance_index += cells as i32;
 
+                        // Color glyphs (COLR v0 / CBDT/sbix): only emoji code
+                        // points (and VS16 geometric arrows) probe the color
+                        // chain, matching the CPU renderer. Failure falls
+                        // through to the established monochrome path.
+                        if crate::color::prefers_color_emoji(ch, cell_marks) {
+                            let cell_w = layout.cell_width.round().max(1.0) as u32;
+                            let cell_h = layout.cell_height.round().max(1.0) as u32;
+                            if let Some(slot) = atlas.ensure_color(
+                                ch,
+                                layout.font_size_px,
+                                span as u8,
+                                cell_w,
+                                cell_h,
+                            ) {
+                                frame.color_glyphs += 1;
+                                base_center = push_color_quad(
+                                    atlas,
+                                    slot,
+                                    x0,
+                                    y0,
+                                    span_width,
+                                    layout.cell_height,
+                                    &mut frame,
+                                );
+                                continue;
+                            }
+                        }
+
                         let ensured =
                             ensure_glyph(atlas, ch, layout.font_size_px, style, &mut frame)?;
                         match ensured.slot {
@@ -1188,6 +1284,37 @@ fn ensure_vertex_buffer(
     true
 }
 
+fn make_text_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    screen_buffer: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    atlas: &GlyphAtlas,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("xtervo-wgpu-text-bind-group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(atlas.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(atlas.color_view()),
+            },
+        ],
+    })
+}
+
 /// Offscreen text renderer that owns the atlas, pipelines and reusable
 /// instance buffers.
 pub struct GpuTextRenderer {
@@ -1197,6 +1324,9 @@ pub struct GpuTextRenderer {
     solid_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    bound_color_serial: u64,
     screen_buffer: wgpu::Buffer,
     solid_buffer: wgpu::Buffer,
     solid_capacity: u64,
@@ -1308,6 +1438,16 @@ impl GpuTextRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1342,6 +1482,10 @@ impl GpuTextRenderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(atlas.color_view()),
                 },
             ],
         });
@@ -1401,6 +1545,7 @@ impl GpuTextRenderer {
             cache: None,
         });
 
+        let initial_color_serial = atlas.color_serial();
         let solid_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("xtervo-wgpu-text-solid-instances"),
             size: 256,
@@ -1421,6 +1566,9 @@ impl GpuTextRenderer {
             solid_pipeline,
             glyph_pipeline,
             bind_group,
+            bind_group_layout,
+            sampler,
+            bound_color_serial: initial_color_serial,
             screen_buffer,
             solid_buffer,
             solid_capacity: 256,
@@ -1525,6 +1673,21 @@ impl GpuTextRenderer {
             other => other?,
         };
         let atlas_after = self.atlas.stats();
+
+        // The lazy RGBA color atlas replaces the 1x1 placeholder view on its
+        // first color glyph; recreate the bind group once so binding 3 points
+        // at the real texture array.
+        let color_serial = self.atlas.color_serial();
+        if color_serial != self.bound_color_serial {
+            self.bind_group = make_text_bind_group(
+                &self.device,
+                &self.bind_group_layout,
+                &self.screen_buffer,
+                &self.sampler,
+                &self.atlas,
+            );
+            self.bound_color_serial = color_serial;
+        }
 
         let width = target.size().width;
         let height = target.size().height;
@@ -1809,6 +1972,15 @@ impl GpuTextRenderer {
             atlas_uploaded_bytes: delta(
                 prepared.atlas_before.uploaded_bytes,
                 prepared.atlas_after.uploaded_bytes,
+            ),
+            color_glyphs: geometry.color_glyphs,
+            atlas_color_uploads: delta(
+                prepared.atlas_before.color_uploads,
+                prepared.atlas_after.color_uploads,
+            ),
+            atlas_color_uploaded_bytes: delta(
+                prepared.atlas_before.color_uploaded_bytes,
+                prepared.atlas_after.color_uploaded_bytes,
             ),
             vertex_uploaded_bytes: prepared.vertex_uploaded_bytes,
             atlas_resets: delta(prepared.atlas_before.resets, prepared.atlas_after.resets),

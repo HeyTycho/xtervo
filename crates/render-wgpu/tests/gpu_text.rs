@@ -2629,3 +2629,458 @@ fn shaping_keeps_wide_cjk_combining_and_fallback_cells_unchanged() {
             .expect("read disabled fallback frame");
     assert_eq!(enabled_pixels, disabled_pixels);
 }
+
+const COLR_V0_FIXTURE: &[u8] = include_bytes!("fixtures/colr-v0-test.ttf");
+
+fn fixture_with_font_bytes(
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    source: &str,
+    atlas_config: AtlasConfig,
+) -> Fixture {
+    let gpu = test_gpu();
+    let renderer = GpuTextRenderer::with_font_bytes(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        bytes,
+        source,
+        atlas_config,
+    )
+    .expect("create in-memory-color-font renderer");
+    let target =
+        TextTarget::new(&gpu.device, PhysicalSize { width, height }).expect("create text target");
+    Fixture {
+        gpu,
+        renderer,
+        target,
+    }
+}
+
+fn color_counts(pixels: &[u8]) -> (usize, usize, usize, usize) {
+    let (mut red, mut blue, mut white, mut colored) = (0, 0, 0, 0);
+    for px in pixels.chunks_exact(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        if px[0] > 200 && px[1] < 60 && px[2] < 60 {
+            red += 1;
+        }
+        if px[2] > 200 && px[0] < 60 && px[1] < 60 {
+            blue += 1;
+        }
+        if px[0] > 200 && px[1] > 200 && px[2] > 200 {
+            white += 1;
+        }
+        if px[0].abs_diff(px[1]) > 16 || px[1].abs_diff(px[2]) > 16 || px[0].abs_diff(px[2]) > 16 {
+            colored += 1;
+        }
+    }
+    (red, blue, white, colored)
+}
+
+/// Slice C: a COLR v0 layered glyph must render RGBA color on the GPU from
+/// the lazily created separate color atlas, match the CPU reference, and be
+/// cached across frames without re-uploading.
+#[test]
+fn colr_v0_glyph_renders_rgba_color_on_gpu_and_matches_reference() {
+    let mut fixture = fixture_with_font_bytes(
+        96,
+        64,
+        COLR_V0_FIXTURE.to_vec(),
+        "colr-v0-test.ttf",
+        AtlasConfig::default(),
+    );
+    assert!(fixture.renderer.atlas().color_enabled());
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0, "lazy before first color glyph");
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "\u{1F600}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    batch.push(cell(
+        0,
+        1,
+        "",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide_spacer: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let section = TextSection::new(&batch, text_layout);
+    let (stats, geometry) = fixture
+        .renderer
+        .render_with_geometry(&fixture.target, CLEAR, &[section])
+        .expect("render COLR v0 frame");
+    assert_eq!(stats.color_glyphs, 1);
+    assert_eq!(stats.glyph_quads, 1, "one RGBA color quad, no mono outline quad");
+    assert_eq!(stats.atlas_color_uploads, 1);
+    assert_eq!(
+        stats.atlas_color_uploaded_bytes,
+        u64::from(geometry.glyphs[0].rect[2] as u32) * u64::from(geometry.glyphs[0].rect[3] as u32) * 4,
+        "upload is the glyph rectangle, never the atlas/framebuffer"
+    );
+    assert_eq!(geometry.glyphs[0].color_mode, 1);
+    assert!(geometry.glyphs[0].page == 0);
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 4 * 1024 * 1024);
+    assert_eq!(fixture.renderer.atlas().color_pages_capacity(), 1);
+    assert_eq!(fixture.renderer.atlas().color_pages_active(), 1);
+    assert_eq!(fixture.renderer.atlas().color_cached_glyph_count(), 1);
+    // Default R8 mono atlas (4 MiB) + lazy RGBA color atlas (4 MiB).
+    assert_eq!(stats.atlas_gpu_bytes, 8 * 1024 * 1024);
+
+    let gpu_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read COLR frame");
+    let (red, blue, white, colored) = color_counts(&gpu_pixels);
+    assert!(red > 10, "COLR red layer missing: {red}");
+    assert!(blue > 10, "COLR blue layer missing: {blue}");
+    assert!(white > 0, "COLR white overlay missing: {white}");
+    assert!(colored > 20);
+    // Color stays inside the two-cell wide glyph box.
+    let gx = (2.0 * cell_w).ceil() as usize;
+    for y in 0..gpu_pixels.len() / (96 * 4) {
+        for x in gx..96 {
+            let offset = (y * 96 + x) * 4;
+            assert_eq!(
+                &gpu_pixels[offset..offset + 3],
+                &CLEAR[..3],
+                "color glyph leaked into neighbor cell at ({x},{y})"
+            );
+        }
+    }
+    // Cell height bound too.
+    let gy = (cell_h.ceil() as usize).min(64);
+    for y in gy..64 {
+        for x in 0..96 {
+            let offset = (y * 96 + x) * 4;
+            assert_eq!(
+                &gpu_pixels[offset..offset + 3],
+                &CLEAR[..3],
+                "color glyph leaked below its row at ({x},{y})"
+            );
+        }
+    }
+
+    let reference = rasterize_reference(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        CLEAR,
+        &geometry,
+        fixture.renderer.atlas(),
+    );
+    let diff = compare_rgba(96, 64, &reference.rgba, &gpu_pixels).expect("color reference compare");
+    assert_tight_match(&diff, "colr-v0 color glyph");
+    assert!(
+        reference.glyph_pixels > 50,
+        "CPU reference touched no color pixels"
+    );
+
+    // Second frame reuses the cached RGBA slot: no upload, identical pixels.
+    let stats2 = fixture
+        .renderer
+        .render(&fixture.target, CLEAR, &[section])
+        .expect("second COLR frame");
+    assert_eq!(stats2.color_glyphs, 1);
+    assert_eq!(stats2.atlas_color_uploads, 0);
+    assert_eq!(stats2.atlas_color_uploaded_bytes, 0);
+    let again = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read second COLR frame");
+    assert_eq!(gpu_pixels, again);
+}
+
+/// Disabling color glyphs keeps the exact R8-only path: no color atlas
+/// allocation, no color_mode=1 instances, and identical monochrome output for
+/// non-color text compared with the default renderer.
+#[test]
+fn color_disabled_keeps_r8_path_and_non_color_pixels_unchanged() {
+    let mut enabled = fixture_with_font_bytes(
+        96,
+        64,
+        COLR_V0_FIXTURE.to_vec(),
+        "colr-v0-test.ttf",
+        AtlasConfig::default(),
+    );
+    let mut disabled = fixture_with_font_bytes(
+        96,
+        64,
+        COLR_V0_FIXTURE.to_vec(),
+        "colr-v0-test.ttf",
+        AtlasConfig::default().with_color_emoji(false),
+    );
+    assert!(!disabled.renderer.atlas().color_enabled());
+
+    let text_layout = layout(&enabled.renderer, 24, 0.0, 0.0);
+    let mut ascii = TextBatch::new(2);
+    ascii.push(cell(
+        0,
+        0,
+        "M",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes::default(),
+    ));
+    let ascii_section = TextSection::new(&ascii, text_layout);
+    let (stats_e, geom_e) = enabled
+        .renderer
+        .render_with_geometry(&enabled.target, CLEAR, &[ascii_section])
+        .expect("render ascii color-enabled");
+    let (stats_d, geom_d) = disabled
+        .renderer
+        .render_with_geometry(&disabled.target, CLEAR, &[ascii_section])
+        .expect("render ascii color-disabled");
+    assert_eq!(stats_e.color_glyphs, 0);
+    assert_eq!(stats_d.color_glyphs, 0);
+    assert_eq!(geom_e.glyphs, geom_d.glyphs);
+    assert!(geom_e.glyphs.iter().all(|g| g.color_mode == 0));
+    assert_eq!(
+        enabled.renderer.atlas().color_gpu_bytes(),
+        0,
+        "ASCII-only frame must not allocate the color atlas"
+    );
+    assert_eq!(stats_e.atlas_gpu_bytes, 4 * 1024 * 1024);
+    assert_eq!(stats_d.atlas_gpu_bytes, 4 * 1024 * 1024);
+    let pixels_e =
+        read_target_rgba8(&enabled.gpu.device, &enabled.gpu.queue, &enabled.target)
+            .expect("read ascii enabled");
+    let pixels_d = read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
+        .expect("read ascii disabled");
+    assert_eq!(pixels_e, pixels_d, "non-color path must stay byte-identical");
+
+    // Emoji with color disabled: no RGBA color atlas, no color quads, no
+    // red/blue fixture colors. The empty outline (or placeholder) falls back.
+    let mut emoji = TextBatch::new(1);
+    emoji.push(cell(
+        0,
+        0,
+        "\u{1F600}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let emoji_section = TextSection::new(&emoji, text_layout);
+    let (stats, geom) = disabled
+        .renderer
+        .render_with_geometry(&disabled.target, CLEAR, &[emoji_section])
+        .expect("render disabled color emoji");
+    assert_eq!(stats.color_glyphs, 0);
+    assert_eq!(disabled.renderer.atlas().color_gpu_bytes(), 0);
+    assert!(geom.glyphs.iter().all(|g| g.color_mode == 0));
+    let pixels = read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
+        .expect("read disabled emoji");
+    let (red, blue, _white, colored) = color_counts(&pixels);
+    assert_eq!(red, 0);
+    assert_eq!(blue, 0);
+    assert_eq!(colored, 0, "color-disabled emoji must stay monochrome");
+}
+
+/// The color atlas follows the configured atlas page size; an oversized or
+/// impossible color glyph falls back to mono without failing the whole frame
+/// or allocating a color atlas.
+#[test]
+fn color_atlas_budget_and_oversized_glyph_fallback() {
+    let mut small = fixture_with_font_bytes(
+        64,
+        48,
+        COLR_V0_FIXTURE.to_vec(),
+        "colr-v0-test.ttf",
+        AtlasConfig::new(64, 64),
+    );
+    let text_layout = layout(&small.renderer, 24, 0.0, 0.0);
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "\u{1F600}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let stats = small
+        .renderer
+        .render(&small.target, CLEAR, &[TextSection::new(&batch, text_layout)])
+        .expect("render small color atlas");
+    assert_eq!(stats.color_glyphs, 1);
+    assert_eq!(small.renderer.atlas().color_pages_capacity(), 1);
+    assert_eq!(small.renderer.atlas().color_gpu_bytes(), 64 * 64 * 4);
+    assert_eq!(stats.atlas_gpu_bytes, 64 * 64 + 64 * 64 * 4);
+
+    let mut too_small = fixture_with_font_bytes(
+        64,
+        48,
+        COLR_V0_FIXTURE.to_vec(),
+        "colr-v0-test.ttf",
+        AtlasConfig::new(8, 8),
+    );
+    let stats = too_small
+        .renderer
+        .render(
+            &too_small.target,
+            CLEAR,
+            &[TextSection::new(&batch, text_layout)],
+        )
+        .expect("oversized color glyph must not fail the frame");
+    assert_eq!(stats.color_glyphs, 0);
+    assert_eq!(too_small.renderer.atlas().color_gpu_bytes(), 0);
+}
+
+/// Host bitmap color emoji (Noto Color Emoji CBDT/CBLC) render through the GPU
+/// color atlas when available; skipped on hosts without that font.
+#[test]
+fn cbdt_color_emoji_renders_through_gpu_color_atlas() {
+    let Some(color_font) = explicit_font(&[
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/opentype/noto/NotoColorEmoji.ttf",
+    ]) else {
+        eprintln!("skip: no Noto Color Emoji CBDT/CBLC font installed");
+        return;
+    };
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    ]) else {
+        eprintln!("skip: no DejaVu Sans Mono installed");
+        return;
+    };
+    let _ = color_font;
+    let mut fixture = fixture_with_font(160, 80, &font, AtlasConfig::default());
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "\u{1F600}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let section = TextSection::new(&batch, text_layout);
+    let (stats, geometry) = fixture
+        .renderer
+        .render_with_geometry(&fixture.target, CLEAR, &[section])
+        .expect("render CBDT emoji");
+    assert_eq!(stats.color_glyphs, 1);
+    assert_eq!(stats.glyph_quads, 1);
+    assert_eq!(geometry.glyphs[0].color_mode, 1);
+    let gpu_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read CBDT emoji");
+    let (_red, _blue, _white, colored) = color_counts(&gpu_pixels);
+    assert!(colored > 20, "CBDT emoji rendered without color pixels");
+    let reference = rasterize_reference(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        CLEAR,
+        &geometry,
+        fixture.renderer.atlas(),
+    );
+    let diff = compare_rgba(160, 80, &reference.rgba, &gpu_pixels).expect("CBDT compare");
+    assert_tight_match(&diff, "cbdt color emoji");
+}
+
+
+/// Small multi-page color atlas: filling both pages and allocating a third
+/// color glyph recycles the least-recently-used unpinned page and drops its
+/// directory entries/CPU mirror, while the reference stays consistent.
+#[test]
+fn color_atlas_evicts_lru_page_and_reference_stays_consistent() {
+    let Some(_color_font) = explicit_font(&[
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/opentype/noto/NotoColorEmoji.ttf",
+    ]) else {
+        eprintln!("skip: no Noto Color Emoji CBDT/CBLC font installed");
+        return;
+    };
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    ]) else {
+        eprintln!("skip: no DejaVu Sans Mono installed");
+        return;
+    };
+    let mut fixture = fixture_with_font(
+        96,
+        64,
+        &font,
+        AtlasConfig::new(32, 32).with_color_pages(2),
+    );
+    // 24px DejaVu cell box fits 28x26 bitmaps inside 32x32 => one per page.
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    for ch in ['\u{1F600}', '\u{1F601}', '\u{1F602}'] {
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide: true,
+                ..TextAttributes::default()
+            },
+        ));
+        batch.push(cell(
+            0,
+            1,
+            "",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide_spacer: true,
+                ..TextAttributes::default()
+            },
+        ));
+        let section = TextSection::new(&batch, text_layout);
+        let (stats, geometry) = fixture
+            .renderer
+            .render_with_geometry(&fixture.target, CLEAR, &[section])
+            .expect("render color atlas eviction frame");
+        assert_eq!(stats.color_glyphs, 1, "color glyph {ch:?} rendered");
+        let gpu_pixels =
+            read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                .expect("read eviction frame");
+        let reference = rasterize_reference(
+            fixture.target.size().width,
+            fixture.target.size().height,
+            CLEAR,
+            &geometry,
+            fixture.renderer.atlas(),
+        );
+        let diff = compare_rgba(96, 64, &reference.rgba, &gpu_pixels)
+            .expect("eviction reference compare");
+        assert_tight_match(&diff, &format!("color eviction {ch:?}"));
+    }
+    assert_eq!(fixture.renderer.atlas().color_pages_capacity(), 2);
+    assert_eq!(fixture.renderer.atlas().color_pages_active(), 2);
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 2 * 32 * 32 * 4);
+    assert!(
+        fixture.renderer.atlas().color_page_evictions() >= 1,
+        "third color glyph should recycle an unpinned color page"
+    );
+    assert!(
+        fixture.renderer.atlas().color_cached_glyph_count() <= 2,
+        "evicted color page entries must be dropped from the directory"
+    );
+}

@@ -412,6 +412,11 @@ fn atlas_config() -> AtlasConfig {
     AtlasConfig::default()
         .with_pages(parse_atlas_pages(requested.as_deref()))
         .with_ligatures(ligatures_requested())
+        // Same env switch as the CPU renderer: color emoji default on,
+        // XTERVO_COLOR_EMOJI=0/off/false/no disables. The RGBA color atlas is
+        // created lazily on the first color glyph, so R8-only memory stays 4 MiB
+        // unless a color emoji is actually drawn.
+        .with_color_emoji(crate::glyph::color_emoji_enabled())
 }
 
 /// Whether `XTERVO_GPU_LIGATURES` opts into GPU shaping.
@@ -493,12 +498,14 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
         }
     };
     eprintln!(
-        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；ligatures={}；fallback 候选 {} 个（按需解析）",
+        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；color_emoji={} (lazy RGBA page)；
+         ligatures={}；fallback 候选 {} 个（按需解析）",
         regular.display(),
         renderer.atlas().width(),
         renderer.atlas().height(),
         renderer.atlas().pages(),
         renderer.atlas().gpu_bytes() / (1024 * 1024),
+        renderer.atlas().color_enabled(),
         renderer.ligatures_enabled(),
         renderer.fallback_font_paths().len()
     );
@@ -1018,7 +1025,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
              draw_calls={} passes={} cells={} solids={} glyphs={} \
              atlas_uploads={} atlas_resets={} atlas_bytes={} vertex_bytes={} \
              fallback_glyphs={} missing_glyphs={} style_fallbacks={} \
-             ligatures={} suppressed={} wide={} spacer={} hidden={} dim={} selected={} searched={} \
+             ligatures={} suppressed={} color_glyphs={} wide={} spacer={} hidden={} dim={} selected={} searched={} \
              image_quads={} image_draw_calls={} image_uploads_total={} image_sources={} \
              frame_images={} scene_images={} cursor_overlay_external=true \
              background_from_scene={} cpu_us={}",
@@ -1045,6 +1052,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             text.style_fallbacks,
             text.ligature_quads,
             text.suppressed_cells,
+            text.color_glyphs,
             text.wide_cells,
             text.wide_spacer_cells,
             text.hidden_cells,
@@ -1671,5 +1679,11 @@ mod tests {
             .map_or(DEFAULT_ATLAS_PAGES, |pages| pages.clamp(1, MAX_ATLAS_PAGES));
         assert_eq!(config.pages, pages);
         assert_eq!(config.width, 1024);
+        assert_eq!(config.color_pages, 1);
+        let expected_color = !matches!(
+            std::env::var("XTERVO_COLOR_EMOJI").ok().as_deref(),
+            Some("0" | "off" | "false" | "no")
+        );
+        assert_eq!(config.color_emoji, expected_color);
     }
 }
