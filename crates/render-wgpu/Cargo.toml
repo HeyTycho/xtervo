@@ -28,11 +28,19 @@ fontdue = "0.9"
 # complete HarfBuzz algorithm port (including `calt` contextual ligatures that
 # fonts such as JetBrains Mono rely on).
 harfrust = { version = "0.12.0", default-features = false, features = ["std"] }
-# Color glyph rasterization (Slice C): swash 0.2.10 is already in the
+# Color glyph rasterization (Slice C/D): swash 0.2.10 is already in the
 # workspace lockfile as a Slint dependency. COLR v0 layered outlines are
 # rendered from SWASH Outline + CPAL; CBDT/CBLC/sbix PNG color bitmaps are
-# decoded by swash/skrifa. COLR v1 and SVG tables are intentionally not read.
+# decoded by swash/skrifa. Slice D adds COLR v1 paint graphs via skrifa
+# `ColorGlyph` + tiny-skia, and OpenType `SVG ` table documents via
+# resvg/usvg (bounded size, no text/system fonts/raster images, no external
+# resources). All crates are already present in the workspace lockfile and
+# offline registry cache.
 swash = "0.2.10"
+skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
+resvg = { version = "0.48.1", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Cheap cmap coverage probes for the CJK/emoji fallback chain before paying a
 # fontdue parse. Same version as xtervo-app's owned_ttf_parser, so it is already
 # in the workspace lockfile and build graph.

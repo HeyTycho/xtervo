@@ -355,8 +355,8 @@ enum ColorRaster<'a> {
         height: usize,
         data: &'a [u8],
     },
-    /// COLR v0 layered outline composited by the shared CPU/GPU rasterizer.
-    ColrV0(ColorGlyphImage),
+    /// COLR v0/v1 or SVG glyph rasterized by the shared CPU/GPU rasterizer.
+    Shared(ColorGlyphImage),
     /// CBDT/EBDT 的 32 位 BGRA，通道已按 alpha 预乘（ttf-parser 文档约定）。
     BgraPremul {
         width: usize,
@@ -370,9 +370,12 @@ enum ColorRaster<'a> {
 struct ColorFace {
     face: OwnedFace,
     index: u32,
-    /// True only for COLR **version 0** + CPAL (Slice C). COLR v1 paint
-    /// graphs are explicitly not rendered (Slice D).
+    /// COLR **version 0** + CPAL (Slice C layered outlines).
     has_colr_v0: bool,
+    /// COLR **version 1** + CPAL (Slice D paint graph rasterizer).
+    has_colr_v1: bool,
+    /// OpenType `SVG ` table (Slice D bounded resvg rasterizer).
+    has_svg: bool,
 }
 
 impl ColorFace {
@@ -402,15 +405,16 @@ impl ColorFace {
             || tables.sbix.is_some()
             || tables.bdat.is_some()
             || tables.ebdt.is_some();
-        let has_colr_v0 = tables.colr.as_ref().is_some_and(|colr| colr.is_simple())
-            && parsed
-                .table_data(owned_ttf_parser::Tag::from_bytes(b"CPAL"))
-                .is_some();
-        let has_unsupported_colr = tables.colr.is_some() && !has_colr_v0;
-        if !has_bitmap && !has_colr_v0 {
+        let has_cpal = parsed
+            .table_data(owned_ttf_parser::Tag::from_bytes(b"CPAL"))
+            .is_some();
+        let has_colr_v0 = tables.colr.as_ref().is_some_and(|colr| colr.is_simple()) && has_cpal;
+        let has_colr_v1 = tables.colr.as_ref().is_some_and(|colr| !colr.is_simple()) && has_cpal;
+        let has_svg = tables.svg.is_some();
+        if !has_bitmap && !has_colr_v0 && !has_colr_v1 && !has_svg {
             if fontlog() {
-                let why = if has_unsupported_colr {
-                    "仅 COLR v1（Slice D 未实现）"
+                let why = if tables.colr.is_some() {
+                    "COLR 缺少 CPAL 或表解析失败"
                 } else {
                     "非彩色"
                 };
@@ -419,12 +423,20 @@ impl ColorFace {
             return None;
         }
         if fontlog() {
-            let kind = match (has_bitmap, has_colr_v0) {
-                (true, true) => "CBDT/CBLC/sbix + COLR v0",
-                (true, false) => "CBDT/CBLC/sbix",
-                (false, true) => "COLR v0",
-                (false, false) => unreachable!(),
-            };
+            let mut kinds: Vec<&str> = Vec::new();
+            if has_bitmap {
+                kinds.push("CBDT/CBLC/sbix");
+            }
+            if has_colr_v0 {
+                kinds.push("COLR v0");
+            }
+            if has_colr_v1 {
+                kinds.push("COLR v1");
+            }
+            if has_svg {
+                kinds.push("SVG");
+            }
+            let kind = kinds.join(" + ");
             eprintln!(
                 "[font] 彩色字体 {path}#{index}（{kind}, {} 字形, {:?}）",
                 parsed.number_of_glyphs(),
@@ -435,11 +447,13 @@ impl ColorFace {
             face,
             index,
             has_colr_v0,
+            has_colr_v1,
+            has_svg,
         })
     }
 
-    /// COLR v0 layered outline first; otherwise PNG / premultiplied-BGRA color
-    /// bitmap strikes. COLR v1/SVG glyphs return `None` and fall back mono.
+    /// Shared COLR v0/v1/SVG rasterizer first; otherwise PNG / premultiplied-
+    /// BGRA color bitmap strikes. Unsupported/failed glyphs fall back mono.
     fn image(
         &self,
         ch: char,
@@ -448,16 +462,42 @@ impl ColorFace {
         cell_w: usize,
         cell_h: usize,
     ) -> Option<ColorRaster<'_>> {
+        let span_u8 = span.clamp(1, u8::MAX as usize) as u8;
+        let bytes = self.face.as_slice();
         if self.has_colr_v0 {
             if let Some(image) = shared_color::rasterize_colr_v0(
-                self.face.as_slice(),
+                bytes,
                 self.index,
                 ch,
-                span.clamp(1, u8::MAX as usize) as u8,
+                span_u8,
                 cell_w as u32,
                 cell_h as u32,
             ) {
-                return Some(ColorRaster::ColrV0(image));
+                return Some(ColorRaster::Shared(image));
+            }
+        }
+        if self.has_colr_v1 {
+            if let Some(image) = shared_color::rasterize_colr_v1(
+                bytes,
+                self.index,
+                ch,
+                span_u8,
+                cell_w as u32,
+                cell_h as u32,
+            ) {
+                return Some(ColorRaster::Shared(image));
+            }
+        }
+        if self.has_svg {
+            if let Some(image) = shared_color::rasterize_svg(
+                bytes,
+                self.index,
+                ch,
+                span_u8,
+                cell_w as u32,
+                cell_h as u32,
+            ) {
+                return Some(ColorRaster::Shared(image));
             }
         }
         let face = self.face.as_face_ref();
@@ -486,7 +526,7 @@ impl ColorFace {
 fn decode_color_raster(raster: &ColorRaster<'_>) -> Option<(usize, usize, Vec<u32>)> {
     const MAX_DIM: usize = 1024;
     match *raster {
-        ColorRaster::ColrV0(_) => None,
+        ColorRaster::Shared(_) => None,
         ColorRaster::Png {
             width,
             height,
@@ -1133,7 +1173,7 @@ impl FontSet {
         if !color_emoji_enabled() || !is_emoji(ch as u32) {
             return None;
         }
-        // Primary face first (supports a user-selected COLR v0 / bitmap emoji
+        // Primary face first (supports a user-selected COLR v0/v1 / SVG / bitmap emoji
         // main font); the probe is lazy and cached, including negative results.
         let primary = self
             .primary_color
@@ -1754,8 +1794,8 @@ impl GlyphCache {
         // 彩色 emoji 没有字重/斜体；用字体自身的 px 选最大 strike（Noto 只有一档）。
         let px = fonts.size.round().clamp(1.0, u16::MAX as f32) as u16;
         let raster = fonts.color_image(ch, px, span, fonts.cell_w, fonts.cell_h)?;
-        if let ColorRaster::ColrV0(image) = raster {
-            // The shared CPU/GPU COLR v0 rasterizer already fit and centered
+        if let ColorRaster::Shared(image) = raster {
+            // The shared CPU/GPU COLR/SVG rasterizer already fit and centered
             // the image inside the same cell box the GPU color atlas uses.
             let pixels = image
                 .rgba
@@ -2050,20 +2090,24 @@ fn powerline_inside(shape: PowerlineShape, x: f32, y: f32, w: f32, h: f32) -> bo
     }
 }
 
-/// Test-only FontSet whose color fallback chain points at the committed
-/// synthetic COLR v0 fixture font, so CPU COLR v0 rendering is verified
-/// independently of whether the host ships a COLR emoji font.
+/// Test-only FontSet whose color fallback chain points at a committed
+/// synthetic color fixture font, so CPU color rendering is verified
+/// independently of whether the host ships a color emoji font.
 #[cfg(test)]
-pub(crate) fn test_fonts_with_colr_fixture() -> Option<FontSet> {
+pub(crate) fn test_fonts_with_color_fixture(fixture: &str) -> Option<FontSet> {
     let fonts = FontSet::load(15.0)?;
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../render-wgpu/tests/fixtures/colr-v0-test.ttf"
-    );
-    if !Path::new(path).is_file() {
+    let path = if Path::new(fixture).is_absolute() {
+        fixture.to_string()
+    } else {
+        format!(
+            "{}/../render-wgpu/tests/fixtures/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    };
+    if !Path::new(&path).is_file() {
         return None;
     }
-    let face = FallbackFace::new(path, 0, None, GROUP_COLOR, true, false);
+    let face = FallbackFace::new(&path, 0, None, GROUP_COLOR, true, false);
     let fallback = Fallback {
         faces: vec![face],
         groups: Default::default(),
@@ -2071,6 +2115,11 @@ pub(crate) fn test_fonts_with_colr_fixture() -> Option<FontSet> {
     };
     let _ = fonts.fallback.set(fallback);
     Some(fonts)
+}
+
+#[cfg(test)]
+pub(crate) fn test_fonts_with_colr_fixture() -> Option<FontSet> {
+    test_fonts_with_color_fixture("colr-v0-test.ttf")
 }
 
 #[cfg(test)]
@@ -2627,11 +2676,19 @@ mod tests {
             fonts.cell_h as u32,
         )
         .expect("shared COLR v0 rasterizer");
-        assert_eq!((g.w, g.h, g.x_off, g.y_off), (shared.width, shared.height, shared.x_off, shared.y_off));
+        assert_eq!(
+            (g.w, g.h, g.x_off, g.y_off),
+            (shared.width, shared.height, shared.x_off, shared.y_off)
+        );
         let shared_pixels: Vec<u32> = shared
             .rgba
             .chunks_exact(4)
-            .map(|p| u32::from(p[0]) | u32::from(p[1]) << 8 | u32::from(p[2]) << 16 | u32::from(p[3]) << 24)
+            .map(|p| {
+                u32::from(p[0])
+                    | u32::from(p[1]) << 8
+                    | u32::from(p[2]) << 16
+                    | u32::from(p[3]) << 24
+            })
             .collect();
         assert_eq!(g.pixels(), shared_pixels.as_slice());
     }
@@ -2648,4 +2705,161 @@ mod tests {
         assert!(face.image('M', 16, 1, 10, 20).is_none());
     }
 
+    #[test]
+    fn colr_v1_color_emoji_rasterizes_and_matches_shared_image() {
+        let Some(fonts) = test_fonts_with_color_fixture("colr-v1-test.ttf") else {
+            eprintln!("跳过：缺少 COLR v1 测试字体或系统字体");
+            return;
+        };
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../render-wgpu/tests/fixtures/colr-v1-test.ttf"
+        );
+        let face = ColorFace::load(path, 0).expect("COLR v1 fixture is a color font");
+        assert!(face.has_colr_v1, "fixture must be recognized as COLR v1");
+        assert!(!face.has_colr_v0);
+        assert!(!face.has_svg);
+
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/colr-v1-test.ttf");
+        let mut cache = GlyphCache::default();
+        for (ch, span) in [
+            ('😀', 2),
+            ('\u{1F601}', 2),
+            ('\u{1F602}', 2),
+            ('\u{1F603}', 2),
+            ('\u{1F604}', 1),
+        ] {
+            let g = cache
+                .get_color(&fonts, ch, Style::Regular, span)
+                .unwrap_or_else(|| panic!("COLR v1 fixture glyph {ch:?} should rasterize"));
+            assert!(g.w > 0 && g.h > 0, "empty COLR v1 image for {ch:?}");
+            let shared = shared_color::rasterize_colr_v1(
+                bytes,
+                0,
+                ch,
+                span as u8,
+                fonts.cell_w as u32,
+                fonts.cell_h as u32,
+            )
+            .expect("shared COLR v1 rasterizer");
+            assert_eq!(
+                (g.w, g.h, g.x_off, g.y_off),
+                (shared.width, shared.height, shared.x_off, shared.y_off),
+                "COLR v1 geometry mismatch for {ch:?}"
+            );
+            let shared_pixels: Vec<u32> = shared
+                .rgba
+                .chunks_exact(4)
+                .map(|p| {
+                    u32::from(p[0])
+                        | u32::from(p[1]) << 8
+                        | u32::from(p[2]) << 16
+                        | u32::from(p[3]) << 24
+                })
+                .collect();
+            assert_eq!(
+                g.pixels(),
+                shared_pixels.as_slice(),
+                "COLR v1 pixels mismatch for {ch:?}"
+            );
+        }
+        let decodes = cache.color_decodes;
+        let hit = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("COLR v1 cache hit");
+        assert!(cache.color_hits >= 1);
+        assert_eq!(cache.color_decodes, decodes);
+
+        // Composite Screen glyph contains magenta overlap pixels.
+        let composite = cache
+            .get_color(&fonts, '\u{1F602}', Style::Regular, 2)
+            .expect("composite glyph");
+        let magenta = composite
+            .pixels()
+            .iter()
+            .filter(|px| {
+                let r = *px & 0xff;
+                let g = (*px >> 8) & 0xff;
+                let b = (*px >> 16) & 0xff;
+                let a = (*px >> 24) & 0xff;
+                a > 180 && r > 180 && b > 180 && g < 80
+            })
+            .count();
+        assert!(magenta > 0, "COLR v1 Screen composite lost magenta overlap");
+        let _ = hit;
+    }
+
+    #[test]
+    fn svg_color_emoji_rasterizes_matches_shared_and_falls_back_on_malformed() {
+        let Some(fonts) = test_fonts_with_color_fixture("svg-test.ttf") else {
+            eprintln!("跳过：缺少 SVG 测试字体或系统字体");
+            return;
+        };
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../render-wgpu/tests/fixtures/svg-test.ttf"
+        );
+        let face = ColorFace::load(path, 0).expect("SVG fixture is a color font");
+        assert!(face.has_svg, "fixture must be recognized as SVG");
+        assert!(!face.has_colr_v0 && !face.has_colr_v1);
+
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-test.ttf");
+        let mut cache = GlyphCache::default();
+        for ch in ['😀', '\u{1F601}', '\u{1F602}'] {
+            let g = cache
+                .get_color(&fonts, ch, Style::Regular, 2)
+                .unwrap_or_else(|| panic!("SVG fixture glyph {ch:?} should rasterize"));
+            let shared = shared_color::rasterize_svg(
+                bytes,
+                0,
+                ch,
+                2,
+                fonts.cell_w as u32,
+                fonts.cell_h as u32,
+            )
+            .expect("shared SVG rasterizer");
+            assert_eq!(
+                (g.w, g.h, g.x_off, g.y_off),
+                (shared.width, shared.height, shared.x_off, shared.y_off),
+                "SVG geometry mismatch for {ch:?}"
+            );
+            let shared_pixels: Vec<u32> = shared
+                .rgba
+                .chunks_exact(4)
+                .map(|p| {
+                    u32::from(p[0])
+                        | u32::from(p[1]) << 8
+                        | u32::from(p[2]) << 16
+                        | u32::from(p[3]) << 24
+                })
+                .collect();
+            assert_eq!(g.pixels(), shared_pixels.as_slice(), "SVG pixels mismatch");
+        }
+        let (decodes, hit) = (cache.color_decodes, cache.color_hits);
+        let _ = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("SVG cache hit");
+        assert_eq!(cache.color_decodes, decodes);
+        assert!(cache.color_hits > hit);
+
+        // Malformed SVG XML in the same table is ignored safely and returns
+        // None from the shared color path (monochrome fallback happens later).
+        let mut broken = bytes.to_vec();
+        let pos = broken
+            .windows(4)
+            .position(|w| w == b"<svg")
+            .expect("fixture contains <svg");
+        broken[pos + 1] = b'x';
+        assert!(shared_color::rasterize_color_glyph(&broken, 0, '😀', 2, 10, 20).is_none());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let broken_path = dir.path().join("broken-svg.ttf");
+        std::fs::write(&broken_path, &broken).expect("write broken fixture");
+        let face = ColorFace::load(broken_path.to_str().unwrap(), 0)
+            .expect("broken SVG font still has SVG table");
+        assert!(face.has_svg);
+        assert!(
+            face.image('😀', 16, 2, 10, 20).is_none(),
+            "malformed SVG glyph must return None for monochrome fallback"
+        );
+    }
 }

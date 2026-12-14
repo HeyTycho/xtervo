@@ -1,13 +1,14 @@
 # 字体回退、彩色 emoji 与宽字符渲染
 
-> 状态（2026-11-06）：主等宽字体缺字时按系统字体链回退；中文、emoji、Nerd Font
+> 状态（2026-12-14，含 Slice D）：主等宽字体缺字时按系统字体链回退；中文、emoji、Nerd Font
 > 图标、组合音标都有明确行为；字体链全部按需解析，纯 ASCII 会话不增加启动/RSS。
 > **彩色 emoji 默认开启**：Noto Color Emoji 等 CBDT/CBLC/sbix 位图字体由
 > `ttf-parser` 读位图、`png` 解码，缩放后缓存为 RGBA，绘制在 emoji 原有的
-> 1/2 格网格内；**COLR v0 + CPAL 分层彩色字形也已支持（CPU/GPU 共用
-> `render-wgpu::color` 光栅器，GPU 另有独立惰性 RGBA color atlas）**。COLR v1
-> 与 SVG 仍不支持；找不到彩色字体、字形不受支持或解码失败时，保持单色回退与
-> 明确占位框，不崩溃、不画 tofu。
+> 1/2 格网格内；**COLR v0 + CPAL 分层、COLR v1 paint graph 与 OpenType `SVG `
+> 表子集也已支持（CPU/GPU 共用 `render-wgpu::color` 光栅器，GPU 另有独立惰性
+> RGBA color atlas）**。SVG `<text>`/内嵌位图与少数 COLR v1 边界（见第 7 节）
+> 不支持；找不到彩色字体、字形不受支持或解码失败时，保持单色回退与明确占位框，
+> 不崩溃、不画 tofu。
 
 ## 1. 字体链
 
@@ -88,19 +89,33 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    “`XTERVO_FALLBACK_FONTS` 追加字体 → 内置 COLOR 组”顺序探测彩色候选；
 3. **COLR v0 + CPAL**：`render-wgpu::color::rasterize_colr_v0`（swash 0.2.10
    `scale_color_outline` 分层 + zeno mask + CPAL palette 0）按 straight-alpha
-   合成 RGBA，缩小并居中到 1/2 格内；COLR v1 与 SVG 明确返回 `None` 走单色；
+   合成 RGBA，缩小并居中到 1/2 格内；
+3a. **COLR v1 paint graph**：`render-wgpu::color::rasterize_colr_v1` 用
+   skrifa 0.44 `ColorGlyph`/`ColorPainter` 遍历，tiny-skia 0.12 渲染 solid、
+   linear/radial/sweep gradient、clip glyph/clip box、transform/translate/
+   scale/rotate/skew、COLR layers、composite layers 与标准 blend mode；palette
+   0，`palette_index==0xFFFF`/越界索引回落白色前景；资源有界（画布 2048、
+   2048 paint、16 层、32 clip、256 stops、8M 总层像素、64M 像素工作量），
+   畸形/超限/循环/负半径径向渐变返回 `None` 走单色；
+3b. **OpenType `SVG ` 表**：`render-wgpu::color::rasterize_svg` 用 ttf-parser
+   取文档，有界 gzip 解压（raw ≤256 KiB、解压 ≤512 KiB、拒绝 DTD/ENTITY），
+   usvg/resvg 0.48 禁用 text/system-fonts/raster-images 及外链/data URL 图片
+   后解析渲染到 RGBA，再等比缩小并居中到 1/2 格；缺表/畸形/超限/无像素返回
+   `None` 走单色；
 4. **位图**：CPU 用 `owned_ttf_parser`（内部 `ttf-parser`）查 cmap 与
    `glyph_raster_image`，支持 CBDT/CBLC、EBDT/EBLC、sbix 的 PNG 位图及
    CBDT/EBDT 预乘 BGRA32；PNG 由 `png` 解码，预乘 BGRA 反预乘为直通 alpha；
-   按面积平均缩小到网格内（预乘 alpha 累加）；
+   按面积平均缩小到网格内（预乘 alpha 累加）；COLR v1/SVG 走共享光栅器
+   `ColorRaster::Shared`；
 5. 结果按 `(字符, 样式, 占格数)` 缓存在 `GlyphCache.color_map`，`Rc<Vec<u32>>`
    让缓存命中只复制指针；命中不读字体、不解析字体、不重复解 PNG/缩放；
 6. 绘制用独立 RGBA 混合（不套文字 coverage 的 gamma，不乘终端前景色）。
 7. **GPU-native 路径**（`XTERVO_GPU_NATIVE`/默认 GPU）使用独立、惰性创建的
    `Rgba8Unorm` color atlas（默认 1 页 1024² = 4 MiB；单色 R8 atlas 仍是
-   4 页 4 MiB，纯 ASCII/未出现彩色字形时不分配 color atlas）；COLR v0 与
-   CPU 共用同一光栅器，位图经 swash `scale_color_bitmap` 解码 PNG strike；
-   `color_mode=1` 实例采样 RGBA atlas，color atlas 满/超限回落单色，不失败整帧。
+   4 页 4 MiB，纯 ASCII/未出现彩色字形时不分配 color atlas）；COLR v0/v1、
+   SVG 与 CPU 共用同一光栅器（输出逐字节一致），位图经 swash
+   `scale_color_bitmap` 解码 PNG strike；`color_mode=1` 实例采样 RGBA atlas，
+   color atlas 满/超限回落单色，不失败整帧。
 
 彩色 emoji 保留字体自带颜色，**忽略终端前景色与 INVERSE**（和主流终端一致）；
 块状光标下彩色 emoji 仍按彩色绘制，不会被压成占位框。
@@ -112,7 +127,9 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
 | 主字体缺字、回退链有轮廓 | 正常绘制（如中文、组合音标、单色符号） |
 | emoji 有彩色位图 | 彩色绘制（😀🚀❤👨‍👩‍👧 等）；宽 emoji 占两格，窄 emoji 缩进一格 |
 | emoji 是 COLR v0（CPU/GPU） | 彩色分层绘制（CPAL palette 0）；GPU 也走独立 RGBA color atlas |
-| emoji 只有 COLR v1 / SVG / JPEG·TIFF sbix（本轮不支持） | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
+| emoji 是 COLR v1（CPU/GPU） | 彩色 paint graph 绘制（solid/渐变/变换/clip/合成层，CPAL palette 0）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
+| emoji 是 `SVG ` 表（CPU/GPU） | 有界 plain/gzip SVG 经 resvg 渲染进 shared RGBA（无 text/图片/外链）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
+| emoji 只有 JPEG/TIFF sbix / SVG `<text>`/内嵌位图 / 畸形/超限 COLR v1·SVG | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
 | 彩色字体存在但不覆盖该码位 | 回落单色轮廓；仍没有则占位框 |
 | Nerd/私用区图标完全缺失 | 明确占位框：1px 空框 + 中心竖条 |
 | 普通缺字（生僻 CJK、未分配码位） | 保持留空（避免满屏空框） |
@@ -150,6 +167,18 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   字体（红/蓝/白三层）CPU 光栅、与共享光栅器逐像素一致、缓存命中；
 - `colr_v0_color_emoji_draws_rgb_inside_wide_cell`：CPU 实际渲染 COLR v0
   彩色像素与邻格裁剪；
+- `colr_v1_color_emoji_rasterizes_and_matches_shared_image` /
+  `svg_color_emoji_rasterizes_matches_shared_and_falls_back_on_malformed`：
+  合成 COLR v1（solid layers、linear/radial/sweep 渐变、translate+Screen
+  composite、clip box）与 SVG（plain/gzip）CPU 光栅与共享 `rasterize_colr_v1`/
+  `rasterize_svg` 逐像素一致、缓存命中、畸形 SVG 返回 `None`；
+- `colr_v1_and_svg_color_emoji_draw_rgb_inside_wide_cell` /
+  `malformed_svg_fixture_falls_back_without_color_pixels`：CPU 实际渲染 COLR v1
+  与 SVG 彩色像素、邻格不溢出、畸形 SVG 不画彩色；
+- `render-wgpu` `color.rs` 单测覆盖 COLR v1 各 paint 类型、palette 0/前景白色、
+  SVG plain/gzip 与畸形、`decode_svg_document` 大小/DTD/gzip bomb、畸形/截断
+  COLR v1 不 panic；`gpu_text.rs` 新增 4 例（COLR v1 GPU+reference+缓存、SVG
+  plain/gzip GPU+reference+畸形/禁用、关闭与 budget、合成 LRU 驱逐）；
 - `color_emoji_decodes_cbdt_and_caches_after_first_time`：CBDT 解码、彩色像素、
   两格/行高尺寸、缓存命中不重复解码（`Rc::ptr_eq`）、emoji 不解析 CJK 字体；
 - `color_emoji_narrow_heart_fits_one_cell`：`❤` 单格缩放；
@@ -165,8 +194,9 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
 - ASCII：主字体命中，不建立/解析回退链；
 - 中文：第一次缺字只解析 CJK 组第一个可用字体（本机 wqy-microhei）；
 - emoji：彩色字体文件读取 + `ttf-parser` 解析一次（本机 NotoColorEmoji 约 4.8ms
-  debug），每个新 emoji 首次出现时解 PNG + 面积缩放一次，之后 `color_map` 命中
-  只做 RGBA 混合；**不会**为 emoji 解析 18 MB 的 Noto CJK；`XTERVO_FONTLOG=1`
+  debug），每个新 emoji 首次出现时解 PNG + 面积缩放一次；COLR v1/SVG 仅对
+  emoji 码位首次栅格化一次并写入 `color_map`/color atlas，失败进入负缓存；
+  **不会**为 emoji 解析 18 MB 的 Noto CJK；`XTERVO_FONTLOG=1`
   的日志里可看到彩色候选探测与 CJK 加载相互独立；
 - 单色 emoji 仍走原轮廓链；整屏 pull 默认保持无分支热路径；只有“帧里已有零宽
   记录”或“本批输入含零宽码位”时才逐格读 `Cell::zerowidth()`。旧一轮 A/B（debug
@@ -175,14 +205,21 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
 
 ## 7. 限制
 
-- **COLR v0 + CPAL 已绘制（CPU 与 GPU）**；**COLR v1 paint graph（渐变/
-  变换/合成）与 `SVG ` 表本轮不绘制**（Slice D），COLR v1-only / SVG-only
-  字体回落单色轮廓/占位框，不冒充支持。CPAL 只取 palette 0，
-  `color_index=0xFFFF` 的层用白色而非终端前景色。CPU 侧位图支持 CBDT/CBLC、
+- **COLR v0 + CPAL、COLR v1 paint graph 与 `SVG ` 表子集已绘制（CPU 与 GPU
+  共用 `render-wgpu::color` 光栅器）**。COLR v1 支持 solid、linear/radial/
+  sweep 渐变、clip glyph/clip box、transform 系列、COLR layers、composite
+  layers 与标准 blend mode；但仅默认 variation location，规范化后负半径径向
+  渐变不做截断插值而回落单色，无 clip 的根级 fill 按无界几何忽略，超出资源
+  上限（2048 画布/2048 paint/16 层/32 clip/256 stops/8M 总层像素/64M 像素
+  工作量）回落单色。SVG 仅支持有界 plain/gzip 文档（raw ≤256 KiB、解压
+  ≤512 KiB，无 DTD/ENTITY），禁用 `<text>`、内嵌位图（data URL）、外链/本地
+  文件资源与 system fonts；畸形/超限/无可见像素回落单色。CPAL 只取 palette
+  0，`color_index=0xFFFF` 用白色而非终端前景色。CPU 侧位图支持 CBDT/CBLC、
   EBDT/EBLC、sbix 的 **PNG** 与 CBDT/EBDT 预乘 BGRA32；GPU color atlas 的
   位图路径经 swash 仅验证了 PNG strike（Noto Color Emoji），非 PNG 原始
   32-bit CBDT/CBLC 与 sbix JPEG/TIFF 未验证/不支持。CPU 位图与 GPU 位图
-  解码/缩放实现独立，不保证逐字节一致；COLR v0 两条路径共享同一实现。
+  解码/缩放实现独立，不保证逐字节一致；COLR v0/v1 与 SVG 两条路径共享同一
+  实现（逐字节一致）。
 - ZWJ 家族 emoji 不会像 kitty/wezterm 那样合并成单个 2 格字形：alacritty 0.26
   的网格按码位计宽，本仓库只做渲染层逐码位彩色绘制，不修改终端宽度语义。若两个
   组件共用同一 ZWJ 序列的单字形（如家庭/彩虹旗），当前不会使用该合字位图，而是

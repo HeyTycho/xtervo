@@ -1,10 +1,11 @@
 # 剩余已知限制落地计划
 
-更新时间：2026-12-14（shaping Slice C / scrollback v3 收口）
+更新时间：2026-12-14（shaping Slice D / scrollback v3 收口）
 范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas、滚动恢复
 v3（opt-in）已完成；跨窗口 X11 已完成（Wayland 原生 DnD 上游阻塞，见
-`docs/WAYLAND_DND_DECISION.md`）；shaping Slice A/B/C 已实现（COLR v1/SVG
-Slice D 未做）；IME 矩阵已完成 Ubuntu KVM Wayland fcitx5/ibus 与 Debian X11
+`docs/WAYLAND_DND_DECISION.md`）；shaping Slice A/B/C/D 已实现（COLR v0/v1 与
+有界 SVG 子集；shaping 默认关闭，SVG/COLR v1 剩余边界见
+`docs/FONT_FALLBACK.md`）；IME 矩阵已完成 Ubuntu KVM Wayland fcitx5/ibus 与 Debian X11
 行（RIME/KDE/sway/真实会话待测）；本地发布打包/容器验收/签名验签/Flatpak
 元数据已完成（账号发布、真实签名 key、Flatpak 构建仍缺）。
 Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
@@ -13,7 +14,7 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
 
 1. ~~设置控件级焦点~~（已完成）
 2. ~~滚动历史/屏幕恢复~~（已完成，session v3 opt-in）
-3. 连字/shaping + COLR/SVG（A/B/C 已完成；Slice D COLR v1/SVG 未做）
+3. 连字/shaping + COLR/SVG（A/B/C/D 已完成；剩余边界见 `docs/FONT_FALLBACK.md`）
 4. ~~多页 atlas~~（已完成，默认 4 页 texture array）
 5. 跨窗口 Tab（L，X11 DnD；Wayland 上游）
 6. IME 矩阵（验证，需真机）
@@ -49,7 +50,10 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
 
 ## 3. 连字/shaping + COLR/SVG
 
-- 现状：fontdue 逐字形，无 shaping；COLR/SVG 回落单色/占位。
+- 状态：**已完成 A/B/C/D**（GPU/CPU shaping 默认关闭；COLR v0/v1 与有界 SVG
+  子集已落地，CPU/GPU 共用 `render-wgpu::color` 光栅器；SVG `<text>`/内嵌位图、
+  COLR v1 负半径径向渐变/可变轴实例及混合单帧验收/15m soak 仍未覆盖）。
+- 原现状：fontdue 逐字形，无 shaping；COLR/SVG 回落单色/占位。
 - 方案：
   - `rustybuzz` 做 run shaping，按 cell 宽度处理 ligature（默认关，字体支持才开）。
   - `swash` 或 `skrifa` 读 COLR v0/v1；SVG 走 `resvg` 预栅格化进 glyph atlas。

@@ -8132,12 +8132,16 @@ dependencies = [
 name = "xtervo-render-wgpu"
 version = "0.6.1"
 dependencies = [
+ "flate2",
  "fontdue",
  "futures-lite",
  "harfrust",
  "owned_ttf_parser",
+ "resvg",
+ "skrifa",
  "slint",
  "swash",
+ "tiny-skia 0.12.0",
  "unicode-width",
  "wgpu",
  "xtervo-core",

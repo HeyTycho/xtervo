@@ -4,6 +4,41 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 彩色字形 Slice D（分支 `agent/colr-slice-d`）：在共享
+  `render-wgpu::color` 光栅器上新增 **COLR v1 paint graph** 与 OpenType
+  **`SVG ` 表** 彩色字形；CPU/GPU 共用同一输出并沿用现有惰性 RGBA color
+  atlas（无新增 GPU 资源，默认开关保持 `XTERVO_COLOR_EMOJI=0/off/false/no`）。
+  - **COLR v1**：`skrifa 0.44` `ColorGlyph`/`ColorPainter` 遍历 paint graph，
+    `tiny-skia 0.12` 渲染 solid、linear/radial/sweep 渐变、clip glyph/clip box、
+    transform/translate/scale/rotate/skew（含 around-center 形式）、COLR layers、
+    composite layers 与全部标准 blend mode。沿用 CPAL palette 0；
+    `palette_index == 0xFFFF` 及越界索引仍按 Slice C 语义回落白色前景。
+    资源有界：画布边 ≤2048、paint 回调 ≤2048、层深 ≤16、clip ≤32、渐变
+    stop ≤256、总层像素 ≤8M、像素工作量 ≤64M；超限、循环、负半径径向渐变或
+    畸形表安全返回 `None` 走单色回退。
+  - **SVG `SVG ` 表**：`ttf-parser` 取文档 → 有界 gzip 解压（raw ≤256 KiB、
+    解压后 ≤512 KiB，拒绝 DTD/ENTITY）→ `usvg`/`resvg 0.48` 以禁用
+    text/system-fonts/raster-images 和外链/data URL 图片的配置解析渲染 →
+    按 1/2 格等比 fit/center 写入共享 RGBA 路径。缺表、畸形 XML/gzip、超限或
+    无可见像素返回 `None`。
+  - **能力探测/CPU**：`has_color_support` 识别 COLR v0/v1 与 `SVG ` 表；
+    `ColorFace` 支持 COLR v1/SVG 并复用共享光栅器（与 GPU 逐字节一致），
+    原 CPU COLR v0 / CBDT/CBLC/sbix 位图路径保留。
+  - **测试 fixture**：新增合成 `crates/render-wgpu/tests/fixtures/colr-v1-test.ttf`
+    （solid layers、linear/radial/sweep 渐变、translate+Screen composite、clip
+    box）与 `svg-test.ttf`（plain + gzip SVG），生成脚本
+    `scripts/gen_color_fixtures.py`。`color.rs` 新增 5 个单测；`gpu_text.rs` 新增
+    4 个测试（COLR v1 GPU/reference/缓存、SVG GPU/reference/畸形回落、禁用与
+    budget、合成 fixture LRU 驱逐）；`app` 新增 CPU 共享逐像素/渲染/畸形回落
+    测试；`gpu_text` 32 例与相关 app 测试（color/emoji/colr/svg/ligature/shape/
+    damage/selection）顺序通过。
+  - **未覆盖/边界**：SVG `<text>` 与内嵌/外链位图不渲染（安全禁用）；COLR v1
+    无用户可变轴实例（仅默认 location），规范化后负半径径向渐变不做截断插值
+    而回落单色；`0xFFFF` 仍用白色而非终端前景色；完整混合文本的 ligature +
+    CJK + COLR v0/v1 + SVG 单帧验收仍拆分在多组定向测试中；15m/30m release
+    soak 未跑；2m debug soak PASS（RSS 423.2→450.0 MiB，threads/FD
+    111→111/119→119，fatal=0），证据与限制见 `docs/SHAPING_COLR_PLAN.md`。
+
 - 彩色字形（Slice C，分支 `agent/color-atlas`）：新增**独立惰性 RGBA8
   color atlas**（默认 1 页 1024² = 4 MiB，仅第一个彩色字形出现时分配；
   默认 R8 mask atlas 4 页 4 MiB 不变，非彩色/关闭时仍 4 MiB；首次分配后总
@@ -16,9 +51,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   关闭；颜色关闭/纯 ASCII 时 `color_gpu_bytes()==0` 且非彩色像素逐字节一致。
   本机 Noto Color Emoji 是 CBDT/CBLC 不是 COLR，新增 976 字节合成 COLR v0
   fixture 做 CPU/GPU 红蓝白层像素测试；`gpu_text.rs` +5 例、`color.rs` 单测、
-  `app` CPU COLR 像素/共享一致性测试。**COLR v1 paint graph 与 SVG 仍未实现
-  （Slice D）**；GPU 非 PNG 原始 32-bit CBDT/CBLC、sbix JPEG/TIFF 未验证；
-  CPU/GPU 位图解码独立不保证逐字节一致；CPAL 仅 palette 0。
+  `app` CPU COLR 像素/共享一致性测试。当时 COLR v1 paint graph 与 SVG 尚未
+  实现（已由上方 Slice D 补齐）；GPU 非 PNG 原始 32-bit CBDT/CBLC、sbix
+  JPEG/TIFF 未验证；CPU/GPU 位图解码独立不保证逐字节一致；CPAL 仅 palette 0。
 
 - Wayland Tab 拖出近似 tear-off（实验，默认关）：新增
   `wayland_tab_drag_out = "off" | "single" | "always"`。默认/多窗口保持
@@ -37,7 +72,7 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   开启时公开 `render_scene` 入口按上一帧/当前帧 shaped 行把 partial damage
   扩成整行横带（非 shaped 行保持 cell 级 scissor），app 包装层仍保留整行 cell
   过滤，保证与 full redraw 逐像素一致。CPU 回退路径仍未 shaping，
-  COLR/COLRv1/SVG 未实现（Slice B/C/D）。
+  当时 COLR/COLRv1/SVG 未实现（后续 Slice C/D 已补齐）。
 
 - CPU 回退文字新增**可选**主字体 ASCII 连字 shaping（默认关闭，
   `XTERVO_CPU_LIGATURES=1` 开启；truthy 解析与 `XTERVO_GPU_LIGATURES` 一致，
@@ -47,8 +82,8 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   覆盖格抑制逐字符 glyph，但背景/选区/下划线/光标位置和行级 damage 语义不变。
   CJK/宽字符/组合音标/回退/emoji 保持原逐字符路径；关闭时逐字符路径逐字节
   一致，不调用 shaper、不读/保留字体 bytes。新增 CPU 与 GPU 参考几何/ink
-  对比测试。当时 COLR 未实现；COLR v0/位图见上方 Slice C，**COLR v1/SVG 仍未
-  实现（Slice D）**。
+  对比测试。当时 COLR 未实现；COLR v0/位图见上方 Slice C，COLR v1/SVG 见上方
+  Slice D。
 
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab

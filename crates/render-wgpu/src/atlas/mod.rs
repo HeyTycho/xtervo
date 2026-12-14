@@ -38,7 +38,7 @@ use pages::{effective_pages, AllocError, GlyphDirectory, PageAllocator};
 /// Format of the monochrome glyph coverage atlas.
 pub const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-/// Format of the lazily created color glyph atlas (COLR v0 / color bitmaps).
+/// Format of the lazily created color glyph atlas (COLR v0/v1 / SVG / color bitmaps).
 pub const COLOR_ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Default number of lazily created RGBA color atlas pages. 1024x1024 RGBA = 4 MiB.
@@ -139,7 +139,7 @@ pub struct AtlasConfig {
     pub pages: u32,
     /// Enable primary-face run shaping/ligatures (default `false`).
     pub ligatures: bool,
-    /// Enable color glyphs (COLR v0 + CBDT/CBLC/sbix color bitmaps, default
+    /// Enable color glyphs (COLR v0/v1 + SVG + CBDT/CBLC/sbix color bitmaps, default
     /// `true`). The separate RGBA atlas is created lazily on the first color
     /// glyph, so sessions without color emoji keep the R8-only memory budget.
     pub color_emoji: bool,
@@ -190,7 +190,7 @@ impl AtlasConfig {
         self
     }
 
-    /// Enables or disables color glyphs (COLR v0 / color bitmaps). Default on.
+    /// Enables or disables color glyphs (COLR v0/v1 / SVG / color bitmaps). Default on.
     pub fn with_color_emoji(mut self, enabled: bool) -> Self {
         self.color_emoji = enabled;
         self
@@ -1084,7 +1084,7 @@ fn write_zero_layer(
 /// Lazily loaded color font source (primary face or fallback color candidate).
 ///
 /// Bytes are retained only when the face actually contains a supported color
-/// table (COLR v0 + CPAL or CBDT/CBLC/sbix); a non-color primary/env font is
+/// table (COLR v0/v1 + CPAL, `SVG ` or CBDT/CBLC/sbix); a non-color primary/env font is
 /// read once, rejected, and its bytes are dropped.
 struct ColorFontSource {
     path: Option<PathBuf>,
@@ -1303,7 +1303,7 @@ pub struct GlyphAtlas {
     view: wgpu::TextureView,
     queue: wgpu::Queue,
     faces: FontFaces,
-    /// Lazily created RGBA8 color atlas (COLR v0 / color bitmaps).
+    /// Lazily created RGBA8 color atlas (COLR v0/v1 / SVG / color bitmaps).
     color_atlas: Option<ColorAtlas>,
     /// 1x1 placeholder RGBA view bound until the first color glyph allocates
     /// the real color atlas. Keeps the text pipeline bind group valid.

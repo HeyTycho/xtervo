@@ -3270,6 +3270,102 @@ mod tests {
     }
 
     #[test]
+    fn colr_v1_and_svg_color_emoji_draw_rgb_inside_wide_cell() {
+        for (fixture, ch) in [
+            ("colr-v1-test.ttf", '😀'),
+            ("svg-test.ttf", '😀'),
+            ("svg-test.ttf", '\u{1F602}'),
+        ] {
+            let Some(fonts) = crate::glyph::test_fonts_with_color_fixture(fixture) else {
+                eprintln!("跳过：缺少 {fixture} 或系统字体");
+                continue;
+            };
+            let cell_w = fonts.cell_w;
+            let cell_h = fonts.cell_h;
+            let mut renderer = Renderer::new(
+                Rc::new(fonts),
+                4,
+                1,
+                Theme::default().bg(),
+                Theme::default().cursor(),
+                1.0,
+            );
+            let mut wide = CellData::default();
+            wide.ch = ch as u32;
+            wide.fg = 0x00ffffff;
+            wide.bg = Theme::default().bg();
+            wide.flags = flags::WIDE_CHAR;
+            let mut spacer = CellData::default();
+            spacer.flags = flags::WIDE_CHAR_SPACER;
+            let mut frame = blank_frame(4, 1);
+            frame.full = true;
+            frame.put(0, wide, None);
+            frame.put(1, spacer, None);
+            renderer.draw(&frame);
+
+            assert!(
+                color_ink(&renderer, 0, 2 * cell_w, 0, cell_h) > 10,
+                "{fixture} {ch:?} 没有画出彩色像素"
+            );
+            assert_eq!(
+                ink(&renderer, 2 * cell_w, 4 * cell_w, 0, cell_h),
+                0,
+                "{fixture} {ch:?} 彩色字形溢出到相邻格"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_svg_fixture_falls_back_without_color_pixels() {
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-test.ttf").to_vec();
+        let mut broken = bytes;
+        // Corrupt the second SVG document (gid 4 / U+1F601).
+        let mut positions = broken
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"<svg")
+            .map(|(i, _)| i);
+        positions.next();
+        let pos = positions.next().expect("fixture contains second <svg");
+        broken[pos + 1] = b'x';
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("broken-svg.ttf");
+        std::fs::write(&path, &broken).expect("write broken fixture");
+        let Some(fonts) = crate::glyph::test_fonts_with_color_fixture(path.to_str().unwrap())
+        else {
+            eprintln!("跳过：缺少系统字体");
+            return;
+        };
+        let cell_w = fonts.cell_w;
+        let cell_h = fonts.cell_h;
+        let mut renderer = Renderer::new(
+            Rc::new(fonts),
+            4,
+            1,
+            Theme::default().bg(),
+            Theme::default().cursor(),
+            1.0,
+        );
+        let mut wide = CellData::default();
+        wide.ch = '\u{1F601}' as u32;
+        wide.fg = 0x00ffffff;
+        wide.bg = Theme::default().bg();
+        wide.flags = flags::WIDE_CHAR;
+        let mut spacer = CellData::default();
+        spacer.flags = flags::WIDE_CHAR_SPACER;
+        let mut frame = blank_frame(4, 1);
+        frame.full = true;
+        frame.put(0, wide, None);
+        frame.put(1, spacer, None);
+        renderer.draw(&frame);
+        assert_eq!(
+            color_ink(&renderer, 0, 2 * cell_w, 0, cell_h),
+            0,
+            "malformed SVG must not paint color pixels"
+        );
+    }
+
+    #[test]
     fn text_default_panel_arrows_render_mono_unless_vs16() {
         let Some(fonts) = FontSet::load(15.0) else {
             return;

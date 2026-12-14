@@ -1,4 +1,4 @@
-//! Shared CPU-side color-glyph rasterization (Slice C).
+//! Shared CPU-side color-glyph rasterization (Slices C + D).
 //!
 //! This module is used by both render paths:
 //!
@@ -11,10 +11,24 @@
 //!
 //! - **COLR v0** (`COLR` version 0 + `CPAL`): layered outlines are scaled with
 //!   `swash` and composited here as straight-alpha RGBA using the first CPAL
-//!   palette. COLR v1 paint graphs are not parsed or rendered (Slice D).
+//!   palette.
+//! - **COLR v1** (`COLR` version 1 + `CPAL`): paint graphs are walked by
+//!   `skrifa`'s `ColorGlyph`/`ColorPainter` and rasterized with `tiny-skia`:
+//!   solid fills, linear/radial/sweep gradients, transforms (affine,
+//!   translate/scale/rotate/skew + around-center forms), glyph/clip-box
+//!   clipping, `COLR` layers, and composite layers with the standard blend
+//!   modes. Palette 0 is used; `palette_index == 0xFFFF` (and out-of-range
+//!   indices) fall back to the foreground white used by Slice C. All work is
+//!   bounded (canvas pixels, layer surfaces, clip depth, paint callbacks,
+//!   gradient stops) and failures return `None`.
+//! - **OpenType `SVG ` table**: a bounded document (raw <= 256 KiB, optional
+//!   gzip decompressed <= 512 KiB, no DTD/entities) is parsed with `usvg`
+//!   without text/system-fonts/external or data-URL images and rasterized
+//!   with `resvg`/`tiny-skia` directly at the fit-to-cell size. Malformed
+//!   tables/documents return `None`.
 //! - **CBDT/CBLC/sbix color bitmaps**: decoded through `swash`'s color-bitmap
 //!   scaler. PNG-backed strikes (Noto Color Emoji on this host) are supported;
-//!   SVG table glyphs and JPEG/TIFF sbix entries are not.
+//!   JPEG/TIFF sbix entries are not.
 //!
 //! Every glyph is fit proportionally into the character's cell box (`span *
 //! cell_w` x `cell_h`, shrink-only) and centered, matching the existing CPU
@@ -22,15 +36,47 @@
 //! so the caller can fall back to the monochrome outline/placeholder path.
 
 use owned_ttf_parser::{AsFaceRef, Face};
+use skrifa::color::Transform as ColorTransform;
+use skrifa::color::{
+    Brush, ColorGlyphFormat, ColorPainter, ColorStop as SkrifaColorStop, CompositeMode,
+    Extend as ColorExtend,
+};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::prelude::{LocationRef, Size};
+use skrifa::raw::types::BoundingBox;
+use skrifa::{FontRef as SkrifaFontRef, GlyphId as SkrifaGlyphId, MetadataProvider};
 use swash::scale::image::Content;
 use swash::scale::{ScaleContext, StrikeWith};
 use swash::zeno::{Fill, Format, Mask, Origin, Scratch, Style};
 use swash::FontRef as SwashFontRef;
+use tiny_skia::{
+    BlendMode, Color as TsColor, FillRule, GradientStop as TsGradientStop,
+    LinearGradient as TsLinearGradient, Mask as TsMask, Paint as TsPaint, Path as TsPath,
+    PathBuilder as TsPathBuilder, Pixmap, PixmapPaint, Point as TsPoint,
+    RadialGradient as TsRadialGradient, Rect as TsRect, SpreadMode,
+    SweepGradient as TsSweepGradient, Transform as TsTransform,
+};
 
 /// Maximum accepted source bitmap/outline canvas edge before fit-scaling.
 const MAX_SOURCE_DIM: u32 = 2048;
 /// Maximum accepted cell-box edge to keep offsets within `i16`.
 const MAX_CELL_DIM: u32 = 2048;
+/// Foreground fallback for `palette_index == 0xFFFF` (matches Slice C COLR v0).
+const FOREGROUND_COLOR: [u8; 4] = [255, 255, 255, 255];
+/// COLR v1 resource bounds (defensive limits for malformed/malicious fonts).
+const MAX_COLR_PAINTS: usize = 2048;
+const MAX_COLR_LAYERS: usize = 16;
+const MAX_COLR_CLIPS: usize = 32;
+const MAX_COLR_GRADIENT_STOPS: usize = 256;
+/// Total RGBA pixels across the root canvas and all active composite layers
+/// (8M pixels * 4 bytes = 32 MiB worst case).
+const MAX_COLR_TOTAL_PIXELS: u64 = 8 * 1024 * 1024;
+/// Upper bound on fill/composite pixel work (canvas pixels charged per fill,
+/// clip-masked fill, and layer composite) to avoid pathological CPU stalls.
+const MAX_COLR_PIXEL_WORK: u64 = 64 * 1024 * 1024;
+/// OpenType SVG document bounds (before/after optional gzip decompression).
+const MAX_SVG_RAW_BYTES: usize = 256 * 1024;
+const MAX_SVG_DECOMPRESSED_BYTES: usize = 512 * 1024;
 
 /// Straight-alpha RGBA8 color glyph image, already fit and centered inside its
 /// grid cell box. Row-major, top-down, 4 bytes per pixel.
@@ -73,7 +119,10 @@ fn is_private_use(cp: u32) -> bool {
 }
 
 fn is_text_presentation_geometric(ch: char) -> bool {
-    matches!(ch as u32, 0x25AA | 0x25AB | 0x25B6 | 0x25C0 | 0x25FB | 0x25FC)
+    matches!(
+        ch as u32,
+        0x25AA | 0x25AB | 0x25B6 | 0x25C0 | 0x25FB | 0x25FC
+    )
 }
 
 /// Whether a base character (with its zero-width marks) should prefer a color
@@ -89,7 +138,7 @@ pub fn prefers_color_emoji(ch: char, marks: &[char]) -> bool {
 }
 
 /// Cheap table probe: does this face contain any color source we support
-/// (COLR v0 + CPAL or CBDT/CBLC/sbix bitmap tables)?
+/// (COLR v0/v1 + CPAL, an `SVG ` table, or CBDT/CBLC/sbix bitmap tables)?
 pub fn has_color_support(bytes: &[u8], index: u32) -> bool {
     let Ok(face) = Face::parse(bytes, index) else {
         return false;
@@ -99,14 +148,17 @@ pub fn has_color_support(bytes: &[u8], index: u32) -> bool {
         || tables.sbix.is_some()
         || tables.bdat.is_some()
         || tables.ebdt.is_some();
-    let has_colr_v0 = tables.colr.as_ref().is_some_and(|colr| colr.is_simple());
-    has_bitmap || has_colr_v0
+    // ttf-parser only exposes `colr` when it also parsed a usable CPAL table.
+    let has_colr = tables.colr.is_some();
+    let has_svg = tables.svg.is_some();
+    has_bitmap || has_colr || has_svg
 }
 
 /// Rasterizes a color glyph from `bytes` (collection face `index`).
 ///
-/// Supports COLR v0 layered outlines first, then color bitmap strikes. COLR v1
-/// and SVG-only glyphs return `None` (monochrome fallback).
+/// Order: COLR (v0 or v1 paint graph), then OpenType `SVG ` document, then
+/// color bitmap strikes. Any unsupported/malformed/failed source returns
+/// `None` so the caller can fall back to the monochrome path.
 pub fn rasterize_color_glyph(
     bytes: &[u8],
     index: u32,
@@ -115,7 +167,24 @@ pub fn rasterize_color_glyph(
     cell_w: u32,
     cell_h: u32,
 ) -> Option<ColorGlyphImage> {
-    if let Some(image) = rasterize_colr_v0(bytes, index, ch, span, cell_w, cell_h) {
+    let Ok(face) = Face::parse(bytes, index) else {
+        return None;
+    };
+    let colr_is_v0 = face
+        .as_face_ref()
+        .tables()
+        .colr
+        .as_ref()
+        .map(|colr| colr.is_simple());
+    let colr_image = match colr_is_v0 {
+        Some(true) => rasterize_colr_v0(bytes, index, ch, span, cell_w, cell_h),
+        Some(false) => rasterize_colr_v1(bytes, index, ch, span, cell_w, cell_h),
+        None => None,
+    };
+    if let Some(image) = colr_image {
+        return Some(image);
+    }
+    if let Some(image) = rasterize_svg(bytes, index, ch, span, cell_w, cell_h) {
         return Some(image);
     }
     rasterize_color_bitmap(bytes, index, ch, span, cell_w, cell_h)
@@ -236,6 +305,1049 @@ fn composite_layer_pixel(dst: &mut [u8], color: [u8; 4], coverage: u8) {
     dst[3] = (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
+// ---------------------------------------------------------------------------
+// COLR v1 paint graphs (Slice D)
+// ---------------------------------------------------------------------------
+
+/// Converts a skrifa/read-fonts affine matrix into tiny-skia's row layout.
+fn color_transform_to_tiny(t: ColorTransform) -> TsTransform {
+    TsTransform::from_row(t.xx, t.yx, t.xy, t.yy, t.dx, t.dy)
+}
+
+/// Rasterizes a COLR v1 (paint graph) glyph. Returns `None` for non-COLR-v1
+/// fonts/glyphs or when the paint graph cannot be rendered safely.
+pub fn rasterize_colr_v1(
+    bytes: &[u8],
+    index: u32,
+    ch: char,
+    span: u8,
+    cell_w: u32,
+    cell_h: u32,
+) -> Option<ColorGlyphImage> {
+    let font = SkrifaFontRef::from_index(bytes, index).ok()?;
+    let gid = font.charmap().map(ch)?;
+    let palettes = font.color_palettes();
+    if palettes.is_empty() {
+        return None;
+    }
+    let palette = palettes.get(0)?;
+    let palette_colors: Vec<[u8; 4]> = palette
+        .colors()
+        .iter()
+        .map(|c| [c.red, c.green, c.blue, c.alpha])
+        .collect();
+    if palette_colors.is_empty() {
+        return None;
+    }
+    let color_glyph = font
+        .color_glyphs()
+        .get_with_format(gid, ColorGlyphFormat::ColrV1)?;
+
+    // Pass 1: conservative root-space bounds of all painted geometry.
+    let mut bounds_painter = BoundsPainter::new(font.clone());
+    color_glyph
+        .paint(LocationRef::default(), &mut bounds_painter)
+        .ok()?;
+    let bounds = bounds_painter.finish()?;
+    let bounds_w = bounds.width();
+    let bounds_h = bounds.height();
+    if !bounds_w.is_finite() || !bounds_h.is_finite() || bounds_w <= 0.0 || bounds_h <= 0.0 {
+        return None;
+    }
+
+    let upem = u32::from(
+        font.metrics(Size::unscaled(), LocationRef::default())
+            .units_per_em,
+    );
+    if upem == 0 {
+        return None;
+    }
+    let span = u32::from(span.max(1));
+    let max_w = cell_w.clamp(1, MAX_CELL_DIM).saturating_mul(span);
+    let max_h = cell_h.clamp(1, MAX_CELL_DIM);
+    if max_w > MAX_SOURCE_DIM || max_h > MAX_SOURCE_DIM {
+        return None;
+    }
+    let nominal_scale = max_h as f32 / upem as f32;
+    let nominal_w = bounds_w * nominal_scale;
+    let nominal_h = bounds_h * nominal_scale;
+    if !nominal_w.is_finite() || !nominal_h.is_finite() || nominal_w <= 0.0 || nominal_h <= 0.0 {
+        return None;
+    }
+    let fit = (max_w as f32 / nominal_w)
+        .min(max_h as f32 / nominal_h)
+        .min(1.0);
+    if !fit.is_finite() || fit <= 0.0 {
+        return None;
+    }
+    let w = (nominal_w * fit).round().clamp(1.0, max_w as f32) as u32;
+    let h = (nominal_h * fit).round().clamp(1.0, max_h as f32) as u32;
+    if u64::from(w) * u64::from(h) > MAX_COLR_TOTAL_PIXELS {
+        return None;
+    }
+
+    // Map font units (y up) into top-down pixel space covering the bounds.
+    let sx = w as f32 / bounds_w;
+    let sy = h as f32 / bounds_h;
+    let root_ts =
+        TsTransform::from_row(sx, 0.0, 0.0, -sy, -bounds.left() * sx, bounds.bottom() * sy);
+    if !root_ts.is_finite() {
+        return None;
+    }
+
+    let mut painter = ColrV1Painter::new(font, palette_colors, w, h, root_ts)?;
+    color_glyph
+        .paint(LocationRef::default(), &mut painter)
+        .ok()?;
+    let pixmap = painter.finish()?;
+    let rgba = pixmap.take_demultiplied();
+    if !has_visible_pixel(&rgba) {
+        return None;
+    }
+    finish_color_image(&rgba, w, h, span as u8, cell_w, cell_h)
+}
+
+fn has_visible_pixel(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).any(|px| px[3] != 0)
+}
+
+/// Converts a font outline into a tiny-skia path in unscaled font units.
+struct SkiaPathPen {
+    builder: TsPathBuilder,
+    failed: bool,
+}
+
+impl SkiaPathPen {
+    fn new() -> Self {
+        Self {
+            builder: TsPathBuilder::new(),
+            failed: false,
+        }
+    }
+
+    fn point(&mut self, x: f32, y: f32) -> bool {
+        if x.is_finite() && y.is_finite() {
+            true
+        } else {
+            self.failed = true;
+            false
+        }
+    }
+}
+
+impl OutlinePen for SkiaPathPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        if self.point(x, y) {
+            self.builder.move_to(x, y);
+        }
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        if self.point(x, y) {
+            self.builder.line_to(x, y);
+        }
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        if self.point(cx0, cy0) && self.point(x, y) {
+            self.builder.quad_to(cx0, cy0, x, y);
+        }
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        if self.point(cx0, cy0) && self.point(cx1, cy1) && self.point(x, y) {
+            self.builder.cubic_to(cx0, cy0, cx1, cy1, x, y);
+        }
+    }
+
+    fn close(&mut self) {
+        self.builder.close();
+    }
+}
+
+fn glyph_outline_path(font: &SkrifaFontRef<'_>, gid: SkrifaGlyphId) -> Option<TsPath> {
+    let outline = font.outline_glyphs().get(gid)?;
+    let mut pen = SkiaPathPen::new();
+    outline
+        .draw(
+            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut pen,
+        )
+        .ok()?;
+    if pen.failed {
+        return None;
+    }
+    let path = pen.builder.finish()?;
+    let bounds = path.bounds();
+    if !bounds.width().is_finite()
+        || !bounds.height().is_finite()
+        || bounds.width() <= 0.0
+        || bounds.height() <= 0.0
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn glyph_bounds_in_space(
+    font: &SkrifaFontRef<'_>,
+    gid: SkrifaGlyphId,
+    transform: TsTransform,
+) -> Option<TsRect> {
+    let path = glyph_outline_path(font, gid)?;
+    let transformed = path.transform(transform)?;
+    let bounds = transformed.bounds();
+    if !bounds.width().is_finite()
+        || !bounds.height().is_finite()
+        || bounds.width() <= 0.0
+        || bounds.height() <= 0.0
+    {
+        return None;
+    }
+    Some(bounds)
+}
+
+fn transform_rect(ts: TsTransform, rect: TsRect) -> Option<TsRect> {
+    if !ts.is_finite() {
+        return None;
+    }
+    let mut points = [
+        TsPoint::from_xy(rect.left(), rect.top()),
+        TsPoint::from_xy(rect.right(), rect.top()),
+        TsPoint::from_xy(rect.left(), rect.bottom()),
+        TsPoint::from_xy(rect.right(), rect.bottom()),
+    ];
+    ts.map_points(&mut points);
+    if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    TsRect::from_ltrb(min_x, min_y, max_x, max_y)
+}
+
+fn intersect_rect(a: TsRect, b: TsRect) -> Option<TsRect> {
+    TsRect::from_ltrb(
+        a.left().max(b.left()),
+        a.top().max(b.top()),
+        a.right().min(b.right()),
+        a.bottom().min(b.bottom()),
+    )
+}
+
+fn union_rect(acc: Option<TsRect>, rect: TsRect) -> Option<TsRect> {
+    Some(match acc {
+        Some(a) => TsRect::from_ltrb(
+            a.left().min(rect.left()),
+            a.top().min(rect.top()),
+            a.right().max(rect.right()),
+            a.bottom().max(rect.bottom()),
+        )?,
+        None => rect,
+    })
+}
+
+/// Bounds-only painter used before allocating the raster surface.
+struct BoundsPainter<'a> {
+    font: SkrifaFontRef<'a>,
+    transform: TsTransform,
+    transforms: Vec<TsTransform>,
+    clips: Vec<Option<TsRect>>,
+    bounds: Option<TsRect>,
+    ops: usize,
+    failed: bool,
+}
+
+impl<'a> BoundsPainter<'a> {
+    fn new(font: SkrifaFontRef<'a>) -> Self {
+        Self {
+            font,
+            transform: TsTransform::identity(),
+            transforms: Vec::new(),
+            clips: Vec::new(),
+            bounds: None,
+            ops: 0,
+            failed: false,
+        }
+    }
+
+    fn step(&mut self) -> bool {
+        if self.failed {
+            return false;
+        }
+        self.ops += 1;
+        if self.ops > MAX_COLR_PAINTS {
+            self.failed = true;
+            return false;
+        }
+        true
+    }
+
+    fn clipped_region(&self, mut region: TsRect) -> Option<TsRect> {
+        for clip in &self.clips {
+            region = intersect_rect(region, (*clip)?)?;
+        }
+        Some(region)
+    }
+
+    fn add_bounds(&mut self, region: TsRect) {
+        if let Some(merged) = union_rect(self.bounds, region) {
+            self.bounds = Some(merged);
+        }
+    }
+
+    fn finish(self) -> Option<TsRect> {
+        if self.failed || !self.transforms.is_empty() || !self.clips.is_empty() {
+            return None;
+        }
+        let bounds = self.bounds?;
+        if !bounds.width().is_finite()
+            || !bounds.height().is_finite()
+            || bounds.width() <= 0.0
+            || bounds.height() <= 0.0
+        {
+            return None;
+        }
+        Some(bounds)
+    }
+}
+
+impl ColorPainter for BoundsPainter<'_> {
+    fn push_transform(&mut self, transform: ColorTransform) {
+        if !self.step() {
+            return;
+        }
+        let ts = color_transform_to_tiny(transform);
+        if !ts.is_finite() {
+            self.failed = true;
+            return;
+        }
+        self.transforms.push(self.transform);
+        self.transform = self.transform.pre_concat(ts);
+    }
+
+    fn pop_transform(&mut self) {
+        match self.transforms.pop() {
+            Some(prev) => self.transform = prev,
+            None => self.failed = true,
+        }
+    }
+
+    fn push_clip_glyph(&mut self, glyph_id: SkrifaGlyphId) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.len() >= MAX_COLR_CLIPS {
+            self.failed = true;
+            return;
+        }
+        let rect = glyph_bounds_in_space(&self.font, glyph_id, self.transform);
+        self.clips.push(rect);
+    }
+
+    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.len() >= MAX_COLR_CLIPS {
+            self.failed = true;
+            return;
+        }
+        let rect = TsRect::from_ltrb(
+            clip_box.x_min,
+            clip_box.y_min,
+            clip_box.x_max,
+            clip_box.y_max,
+        )
+        .and_then(|r| transform_rect(self.transform, r));
+        self.clips.push(rect);
+    }
+
+    fn pop_clip(&mut self) {
+        if self.clips.pop().is_none() {
+            self.failed = true;
+        }
+    }
+
+    fn fill(&mut self, _brush: Brush<'_>) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.is_empty() {
+            // Unclipped fills have no bounded geometry; ignore like usvg.
+            return;
+        }
+        let mut region: Option<TsRect> = None;
+        for clip in &self.clips {
+            let Some(rect) = *clip else {
+                return;
+            };
+            region = match region {
+                Some(existing) => match intersect_rect(existing, rect) {
+                    Some(r) => Some(r),
+                    None => return,
+                },
+                None => Some(rect),
+            };
+        }
+        if let Some(region) = region {
+            self.add_bounds(region);
+        }
+    }
+
+    fn fill_glyph(
+        &mut self,
+        glyph_id: SkrifaGlyphId,
+        _brush_transform: Option<ColorTransform>,
+        _brush: Brush<'_>,
+    ) {
+        if !self.step() {
+            return;
+        }
+        let Some(rect) = glyph_bounds_in_space(&self.font, glyph_id, self.transform) else {
+            return;
+        };
+        if let Some(region) = self.clipped_region(rect) {
+            self.add_bounds(region);
+        }
+    }
+
+    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+
+    fn pop_layer(&mut self) {}
+}
+
+struct ClipPath {
+    /// Pixel-space clip path; `None` means an empty clip (draws nothing).
+    path: Option<TsPath>,
+}
+
+struct Layer {
+    pixmap: Option<Pixmap>,
+    mode: CompositeMode,
+}
+
+/// Full rasterizing painter: paints paths/gradients/clip masks into a
+/// premultiplied RGBA pixmap (with offscreen layers for composite paints).
+struct ColrV1Painter<'a> {
+    font: SkrifaFontRef<'a>,
+    palette: Vec<[u8; 4]>,
+    width: u32,
+    height: u32,
+    root: Pixmap,
+    layers: Vec<Layer>,
+    transform: TsTransform,
+    transforms: Vec<TsTransform>,
+    clips: Vec<ClipPath>,
+    ops: usize,
+    work: u64,
+    failed: bool,
+    active_pixels: u64,
+}
+
+impl<'a> ColrV1Painter<'a> {
+    fn new(
+        font: SkrifaFontRef<'a>,
+        palette: Vec<[u8; 4]>,
+        width: u32,
+        height: u32,
+        root_ts: TsTransform,
+    ) -> Option<Self> {
+        let root = Pixmap::new(width, height)?;
+        Some(Self {
+            font,
+            palette,
+            width,
+            height,
+            root,
+            layers: Vec::new(),
+            transform: root_ts,
+            transforms: Vec::new(),
+            clips: Vec::new(),
+            ops: 0,
+            work: 0,
+            failed: false,
+            active_pixels: u64::from(width) * u64::from(height),
+        })
+    }
+
+    fn step(&mut self) -> bool {
+        if self.failed {
+            return false;
+        }
+        self.ops += 1;
+        if self.ops > MAX_COLR_PAINTS {
+            self.failed = true;
+            return false;
+        }
+        true
+    }
+
+    fn charge_work(&mut self, pixels: u64) -> bool {
+        self.work = self.work.saturating_add(pixels);
+        if self.work > MAX_COLR_PIXEL_WORK {
+            self.failed = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    fn canvas_pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    fn target(&mut self) -> Option<&mut Pixmap> {
+        match self.layers.last_mut() {
+            Some(layer) => layer.pixmap.as_mut(),
+            None => Some(&mut self.root),
+        }
+    }
+
+    fn palette_rgba(&self, palette_index: u16, alpha: f32) -> [u8; 4] {
+        let mut color = if palette_index == u16::MAX {
+            FOREGROUND_COLOR
+        } else {
+            self.palette
+                .get(usize::from(palette_index))
+                .copied()
+                .unwrap_or(FOREGROUND_COLOR)
+        };
+        let alpha = if alpha.is_finite() {
+            alpha.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        color[3] = (f32::from(color[3]) * alpha).round().clamp(0.0, 255.0) as u8;
+        color
+    }
+
+    fn gradient_stops(&mut self, stops: &[SkrifaColorStop]) -> Option<Vec<TsGradientStop>> {
+        if stops.is_empty() {
+            return None;
+        }
+        if stops.len() > MAX_COLR_GRADIENT_STOPS {
+            self.failed = true;
+            return None;
+        }
+        let mut out = Vec::with_capacity(stops.len());
+        for stop in stops {
+            if !stop.offset.is_finite() || !stop.alpha.is_finite() {
+                self.failed = true;
+                return None;
+            }
+            let rgba = self.palette_rgba(stop.palette_index, stop.alpha);
+            out.push(TsGradientStop::new(
+                stop.offset,
+                TsColor::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]),
+            ));
+        }
+        Some(out)
+    }
+
+    fn brush_paint(
+        &mut self,
+        brush: &Brush<'_>,
+        shader_ts: TsTransform,
+    ) -> Option<TsPaint<'static>> {
+        let mut paint = TsPaint::default();
+        paint.anti_alias = true;
+        match brush {
+            Brush::Solid {
+                palette_index,
+                alpha,
+            } => {
+                let rgba = self.palette_rgba(*palette_index, *alpha);
+                if rgba[3] == 0 {
+                    return None;
+                }
+                paint.set_color(TsColor::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+            }
+            Brush::LinearGradient {
+                p0,
+                p1,
+                color_stops,
+                extend,
+            } => {
+                if ![p0.x, p0.y, p1.x, p1.y].iter().all(|v| v.is_finite()) {
+                    self.failed = true;
+                    return None;
+                }
+                let stops = self.gradient_stops(color_stops)?;
+                let shader = TsLinearGradient::new(
+                    TsPoint::from_xy(p0.x, p0.y),
+                    TsPoint::from_xy(p1.x, p1.y),
+                    stops,
+                    spread_mode(*extend),
+                    shader_ts,
+                )?;
+                paint.shader = shader;
+            }
+            Brush::RadialGradient {
+                c0,
+                r0,
+                c1,
+                r1,
+                color_stops,
+                extend,
+            } => {
+                if ![c0.x, c0.y, c1.x, c1.y, *r0, *r1]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || *r0 < 0.0
+                    || *r1 < 0.0
+                {
+                    // tiny-skia cannot represent negative radii; the COLR spec
+                    // asks clients to truncate the color line at radius 0.
+                    // Fall back to monochrome instead of mis-painting it.
+                    self.failed = true;
+                    return None;
+                }
+                let stops = self.gradient_stops(color_stops)?;
+                let shader = TsRadialGradient::new(
+                    TsPoint::from_xy(c0.x, c0.y),
+                    *r0,
+                    TsPoint::from_xy(c1.x, c1.y),
+                    *r1,
+                    stops,
+                    spread_mode(*extend),
+                    shader_ts,
+                )?;
+                paint.shader = shader;
+            }
+            Brush::SweepGradient {
+                c0,
+                start_angle,
+                end_angle,
+                color_stops,
+                extend,
+            } => {
+                if ![c0.x, c0.y, *start_angle, *end_angle]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || *start_angle > *end_angle
+                {
+                    self.failed = true;
+                    return None;
+                }
+                let stops = self.gradient_stops(color_stops)?;
+                let shader = TsSweepGradient::new(
+                    TsPoint::from_xy(c0.x, c0.y),
+                    *start_angle,
+                    *end_angle,
+                    stops,
+                    spread_mode(*extend),
+                    shader_ts,
+                )?;
+                paint.shader = shader;
+            }
+        }
+        Some(paint)
+    }
+
+    /// Intersects all active clip paths into a pixel-space alpha mask.
+    /// `Ok(None)` means the clip is empty (nothing should be drawn).
+    fn clip_mask(&self) -> Result<Option<TsMask>, ()> {
+        if self.clips.is_empty() {
+            return Ok(None);
+        }
+        let mut mask = TsMask::new(self.width, self.height).ok_or(())?;
+        let mut first = true;
+        for clip in &self.clips {
+            let Some(path) = clip.path.as_ref() else {
+                return Ok(None);
+            };
+            if first {
+                mask.fill_path(path, FillRule::Winding, true, TsTransform::identity());
+                first = false;
+            } else {
+                mask.intersect_path(path, FillRule::Winding, true, TsTransform::identity());
+            }
+        }
+        Ok(Some(mask))
+    }
+
+    fn finish(self) -> Option<Pixmap> {
+        if self.failed
+            || !self.transforms.is_empty()
+            || !self.clips.is_empty()
+            || !self.layers.is_empty()
+        {
+            return None;
+        }
+        Some(self.root)
+    }
+}
+
+fn spread_mode(extend: ColorExtend) -> SpreadMode {
+    match extend {
+        ColorExtend::Pad | ColorExtend::Unknown => SpreadMode::Pad,
+        ColorExtend::Repeat => SpreadMode::Repeat,
+        ColorExtend::Reflect => SpreadMode::Reflect,
+    }
+}
+
+fn composite_blend_mode(mode: CompositeMode) -> Option<BlendMode> {
+    Some(match mode {
+        CompositeMode::Clear => BlendMode::Clear,
+        CompositeMode::Src => BlendMode::Source,
+        CompositeMode::Dest => BlendMode::Destination,
+        CompositeMode::SrcOver => BlendMode::SourceOver,
+        CompositeMode::DestOver => BlendMode::DestinationOver,
+        CompositeMode::SrcIn => BlendMode::SourceIn,
+        CompositeMode::DestIn => BlendMode::DestinationIn,
+        CompositeMode::SrcOut => BlendMode::SourceOut,
+        CompositeMode::DestOut => BlendMode::DestinationOut,
+        CompositeMode::SrcAtop => BlendMode::SourceAtop,
+        CompositeMode::DestAtop => BlendMode::DestinationAtop,
+        CompositeMode::Xor => BlendMode::Xor,
+        CompositeMode::Plus => BlendMode::Plus,
+        CompositeMode::Screen => BlendMode::Screen,
+        CompositeMode::Overlay => BlendMode::Overlay,
+        CompositeMode::Darken => BlendMode::Darken,
+        CompositeMode::Lighten => BlendMode::Lighten,
+        CompositeMode::ColorDodge => BlendMode::ColorDodge,
+        CompositeMode::ColorBurn => BlendMode::ColorBurn,
+        CompositeMode::HardLight => BlendMode::HardLight,
+        CompositeMode::SoftLight => BlendMode::SoftLight,
+        CompositeMode::Difference => BlendMode::Difference,
+        CompositeMode::Exclusion => BlendMode::Exclusion,
+        CompositeMode::Multiply => BlendMode::Multiply,
+        CompositeMode::HslHue => BlendMode::Hue,
+        CompositeMode::HslSaturation => BlendMode::Saturation,
+        CompositeMode::HslColor => BlendMode::Color,
+        CompositeMode::HslLuminosity => BlendMode::Luminosity,
+        CompositeMode::Unknown => return None,
+    })
+}
+
+impl ColorPainter for ColrV1Painter<'_> {
+    fn push_transform(&mut self, transform: ColorTransform) {
+        if !self.step() {
+            return;
+        }
+        let ts = color_transform_to_tiny(transform);
+        if !ts.is_finite() {
+            self.failed = true;
+            return;
+        }
+        self.transforms.push(self.transform);
+        self.transform = self.transform.pre_concat(ts);
+    }
+
+    fn pop_transform(&mut self) {
+        match self.transforms.pop() {
+            Some(prev) => self.transform = prev,
+            None => self.failed = true,
+        }
+    }
+
+    fn push_clip_glyph(&mut self, glyph_id: SkrifaGlyphId) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.len() >= MAX_COLR_CLIPS {
+            self.failed = true;
+            return;
+        }
+        let path =
+            glyph_outline_path(&self.font, glyph_id).and_then(|p| p.transform(self.transform));
+        self.clips.push(ClipPath { path });
+    }
+
+    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.len() >= MAX_COLR_CLIPS {
+            self.failed = true;
+            return;
+        }
+        let path = TsRect::from_ltrb(
+            clip_box.x_min,
+            clip_box.y_min,
+            clip_box.x_max,
+            clip_box.y_max,
+        )
+        .map(TsPathBuilder::from_rect)
+        .and_then(|p| p.transform(self.transform));
+        self.clips.push(ClipPath { path });
+    }
+
+    fn pop_clip(&mut self) {
+        if self.clips.pop().is_none() {
+            self.failed = true;
+        }
+    }
+
+    fn fill(&mut self, brush: Brush<'_>) {
+        if !self.step() {
+            return;
+        }
+        if self.clips.is_empty() {
+            // Unclipped fills have no bounded geometry; ignore like usvg.
+            return;
+        }
+        let canvas_pixels = self.canvas_pixels();
+        if !self.charge_work(canvas_pixels) {
+            return;
+        }
+        let mask = match self.clip_mask() {
+            Ok(Some(mask)) => mask,
+            Ok(None) => return,
+            Err(()) => {
+                self.failed = true;
+                return;
+            }
+        };
+        let Some(paint) = self.brush_paint(&brush, self.transform) else {
+            return;
+        };
+        let Some(rect) = TsRect::from_ltrb(0.0, 0.0, self.width as f32, self.height as f32) else {
+            return;
+        };
+        let path = TsPathBuilder::from_rect(rect);
+        if let Some(target) = self.target() {
+            target.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                TsTransform::identity(),
+                Some(&mask),
+            );
+        }
+    }
+
+    fn fill_glyph(
+        &mut self,
+        glyph_id: SkrifaGlyphId,
+        brush_transform: Option<ColorTransform>,
+        brush: Brush<'_>,
+    ) {
+        if !self.step() {
+            return;
+        }
+        let canvas_pixels = self.canvas_pixels();
+        let work = if self.clips.is_empty() {
+            canvas_pixels
+        } else {
+            canvas_pixels.saturating_mul(2)
+        };
+        if !self.charge_work(work) {
+            return;
+        }
+        let Some(path) = glyph_outline_path(&self.font, glyph_id) else {
+            return;
+        };
+        let brush_ts = match brush_transform {
+            Some(t) => {
+                let ts = color_transform_to_tiny(t);
+                if !ts.is_finite() {
+                    self.failed = true;
+                    return;
+                }
+                ts
+            }
+            None => TsTransform::identity(),
+        };
+        let Some(paint) = self.brush_paint(&brush, brush_ts) else {
+            return;
+        };
+        let mask = if self.clips.is_empty() {
+            None
+        } else {
+            match self.clip_mask() {
+                Ok(Some(mask)) => Some(mask),
+                Ok(None) => return,
+                Err(()) => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        };
+        let transform = self.transform;
+        if let Some(target) = self.target() {
+            target.fill_path(&path, &paint, FillRule::Winding, transform, mask.as_ref());
+        }
+    }
+
+    fn push_layer(&mut self, composite_mode: CompositeMode) {
+        if !self.step() {
+            return;
+        }
+        if self.layers.len() >= MAX_COLR_LAYERS {
+            self.failed = true;
+            return;
+        }
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        if self.active_pixels.saturating_add(pixels) > MAX_COLR_TOTAL_PIXELS {
+            self.failed = true;
+            return;
+        }
+        match Pixmap::new(self.width, self.height) {
+            Some(pixmap) => {
+                self.active_pixels += pixels;
+                self.layers.push(Layer {
+                    pixmap: Some(pixmap),
+                    mode: composite_mode,
+                });
+            }
+            None => self.failed = true,
+        }
+    }
+
+    fn pop_layer(&mut self) {
+        let mode = self
+            .layers
+            .last()
+            .map(|layer| layer.mode)
+            .unwrap_or(CompositeMode::SrcOver);
+        self.pop_layer_with_mode(mode);
+    }
+
+    fn pop_layer_with_mode(&mut self, composite_mode: CompositeMode) {
+        if self.failed {
+            return;
+        }
+        let Some(layer) = self.layers.pop() else {
+            self.failed = true;
+            return;
+        };
+        let Some(top) = layer.pixmap else {
+            return;
+        };
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        self.active_pixels = self.active_pixels.saturating_sub(pixels);
+        if !self.charge_work(pixels) {
+            return;
+        }
+        let Some(blend) = composite_blend_mode(composite_mode) else {
+            self.failed = true;
+            return;
+        };
+        let mask = if self.clips.is_empty() {
+            None
+        } else {
+            match self.clip_mask() {
+                Ok(Some(mask)) => Some(mask),
+                Ok(None) => return,
+                Err(()) => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        };
+        let paint = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: blend,
+            quality: tiny_skia::FilterQuality::Nearest,
+        };
+        if let Some(parent) = self.target() {
+            parent.draw_pixmap(
+                0,
+                0,
+                top.as_ref(),
+                &paint,
+                TsTransform::identity(),
+                mask.as_ref(),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenType SVG table (Slice D)
+// ---------------------------------------------------------------------------
+
+/// Validates and decodes one `SVG ` table document, with bounded gzip
+/// decompression and DTD/entity rejection.
+pub(crate) fn decode_svg_document(data: &[u8]) -> Option<Vec<u8>> {
+    if data.is_empty() || data.len() > MAX_SVG_RAW_BYTES {
+        return None;
+    }
+    let decoded = if data.starts_with(&[0x1f, 0x8b]) {
+        use std::io::Read as _;
+        let decoder = flate2::read::GzDecoder::new(data);
+        let mut out = Vec::new();
+        let mut limited = decoder.take((MAX_SVG_DECOMPRESSED_BYTES as u64).saturating_add(1));
+        limited.read_to_end(&mut out).ok()?;
+        if out.len() > MAX_SVG_DECOMPRESSED_BYTES {
+            return None;
+        }
+        out
+    } else {
+        data.to_vec()
+    };
+    let text = std::str::from_utf8(&decoded).ok()?;
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<!doctype") || lower.contains("<!entity") {
+        return None;
+    }
+    Some(decoded)
+}
+
+/// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
+/// by usvg/resvg without external resources or fonts, at the fit-to-cell size.
+pub fn rasterize_svg(
+    bytes: &[u8],
+    index: u32,
+    ch: char,
+    span: u8,
+    cell_w: u32,
+    cell_h: u32,
+) -> Option<ColorGlyphImage> {
+    let face = Face::parse(bytes, index).ok()?;
+    let face = face.as_face_ref();
+    let gid = face.glyph_index(ch)?;
+    let doc = face.tables().svg?.documents.find(gid)?;
+    let decoded = decode_svg_document(doc.data)?;
+
+    let mut options = resvg::usvg::Options::default();
+    options.resources_dir = None;
+    options.image_href_resolver = resvg::usvg::ImageHrefResolver {
+        resolve_data: Box::new(|_, _, _| None),
+        resolve_string: Box::new(|_, _| None),
+    };
+    let tree = resvg::usvg::Tree::from_data(&decoded, &options).ok()?;
+    let size = tree.size();
+    let svg_w = size.width();
+    let svg_h = size.height();
+    if !svg_w.is_finite() || !svg_h.is_finite() || svg_w <= 0.0 || svg_h <= 0.0 {
+        return None;
+    }
+
+    let span = u32::from(span.max(1));
+    let max_w = cell_w.clamp(1, MAX_CELL_DIM).saturating_mul(span);
+    let max_h = cell_h.clamp(1, MAX_CELL_DIM);
+    if max_w == 0 || max_h == 0 || max_w > MAX_SOURCE_DIM || max_h > MAX_SOURCE_DIM {
+        return None;
+    }
+    let scale = (max_w as f64 / svg_w as f64)
+        .min(max_h as f64 / svg_h as f64)
+        .min(1.0);
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let w = ((svg_w as f64 * scale).round() as i64).clamp(1, max_w as i64) as u32;
+    let h = ((svg_h as f64 * scale).round() as i64).clamp(1, max_h as i64) as u32;
+    if u64::from(w) * u64::from(h) > MAX_COLR_TOTAL_PIXELS {
+        return None;
+    }
+    let mut pixmap = Pixmap::new(w, h)?;
+    let fit_ts = TsTransform::from_scale(w as f32 / svg_w, h as f32 / svg_h);
+    if !fit_ts.is_finite() {
+        return None;
+    }
+    resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
+    let rgba = pixmap.take_demultiplied();
+    if !has_visible_pixel(&rgba) {
+        return None;
+    }
+    finish_color_image(&rgba, w, h, span as u8, cell_w, cell_h)
+}
+
 fn rasterize_color_bitmap(
     bytes: &[u8],
     index: u32,
@@ -287,7 +1399,12 @@ fn finish_color_image(
     if max_w > MAX_SOURCE_DIM || max_h > MAX_SOURCE_DIM {
         return None;
     }
-    let (w, h) = fit_color_dims(src_w as usize, src_h as usize, max_w as usize, max_h as usize);
+    let (w, h) = fit_color_dims(
+        src_w as usize,
+        src_h as usize,
+        max_w as usize,
+        max_h as usize,
+    );
     if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize {
         return None;
     }
@@ -366,6 +1483,237 @@ mod tests {
     use super::*;
 
     const COLR_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v0-test.ttf");
+    const COLR_V1_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v1-test.ttf");
+    const SVG_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-test.ttf");
+
+    fn pixel_stats(image: &ColorGlyphImage) -> (usize, usize, usize, usize, usize, usize) {
+        let (mut red, mut blue, mut white, mut magenta, mut green, mut yellow) = (0, 0, 0, 0, 0, 0);
+        for px in image.rgba.chunks_exact(4) {
+            let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+            if a < 200 {
+                continue;
+            }
+            if r > 180 && g < 70 && b < 70 {
+                red += 1;
+            }
+            if b > 180 && r < 70 && g < 70 {
+                blue += 1;
+            }
+            if r > 200 && g > 200 && b > 200 {
+                white += 1;
+            }
+            if r > 180 && b > 180 && g < 80 {
+                magenta += 1;
+            }
+            if g > 180 && r < 70 && b < 70 {
+                green += 1;
+            }
+            if r > 180 && g > 180 && b < 80 {
+                yellow += 1;
+            }
+        }
+        (red, blue, white, magenta, green, yellow)
+    }
+
+    fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> Option<usize> {
+        let num_tables = u16::from_be_bytes(bytes.get(4..6)?.try_into().ok()?) as usize;
+        for i in 0..num_tables {
+            let rec = bytes.get(12 + i * 16..28 + i * 16)?;
+            if &rec[0..4] == tag {
+                return Some(u32::from_be_bytes(rec[8..12].try_into().ok()?) as usize);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn colr_v1_fixture_renders_solid_layers_gradients_transform_and_composite() {
+        assert!(has_color_support(COLR_V1_FIXTURE, 0));
+        // Solid layers: red left, blue right, white dot (same as COLR v0).
+        let solid = rasterize_color_glyph(COLR_V1_FIXTURE, 0, '\u{1F600}', 2, 12, 20)
+            .expect("COLR v1 solid layers glyph");
+        assert_eq!((solid.width, solid.height), (20, 16));
+        assert_eq!(solid.x_off, 2);
+        assert_eq!(solid.y_off, 2);
+        let (red, blue, white, _, _, _) = pixel_stats(&solid);
+        assert!(red > 20, "COLR v1 red layer missing: {red}");
+        assert!(blue > 20, "COLR v1 blue layer missing: {blue}");
+        assert!(white > 0, "COLR v1 white layer missing: {white}");
+
+        // Linear gradient: red -> blue across glyph 4 (x 0..450).
+        let gradient = rasterize_colr_v1(COLR_V1_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
+            .expect("COLR v1 linear gradient glyph");
+        let (g_red, g_blue, _, _, _, _) = pixel_stats(&gradient);
+        let mut mid = 0;
+        for px in gradient.rgba.chunks_exact(4) {
+            if px[3] > 200 && px[0] > 60 && px[2] > 60 {
+                mid += 1;
+            }
+        }
+        assert!(g_red > 0, "linear gradient red end missing");
+        assert!(g_blue > 0, "linear gradient blue end missing");
+        assert!(mid > 0, "linear gradient has no interpolated pixels");
+
+        // Composite(Screen): red backdrop + translated blue dot => magenta
+        // overlap; bounds stay at the backdrop's 450x800 => 9x16 pixels.
+        let composite = rasterize_colr_v1(COLR_V1_FIXTURE, 0, '\u{1F602}', 2, 12, 20)
+            .expect("COLR v1 composite/transform glyph");
+        assert_eq!(
+            (composite.width, composite.height),
+            (9, 16),
+            "PaintTranslate should shift the source dot inside the backdrop bounds"
+        );
+        let (c_red, c_blue, _, magenta, _, _) = pixel_stats(&composite);
+        assert!(c_red > 0, "composite red backdrop missing");
+        assert!(magenta > 0, "Screen composite overlap should be magenta");
+        assert_eq!(
+            c_blue, 0,
+            "Screen composite should not leave pure blue source"
+        );
+
+        // Radial gradient: red center fading to blue edge on the 300x300 dot.
+        let radial = rasterize_colr_v1(COLR_V1_FIXTURE, 0, '\u{1F603}', 2, 12, 20)
+            .expect("COLR v1 radial gradient glyph");
+        assert_eq!((radial.width, radial.height), (6, 6));
+        let center_off = (3 * 6 + 3) * 4;
+        let center = &radial.rgba[center_off..center_off + 4];
+        assert!(
+            center[0] > 180 && center[2] < 90,
+            "radial center should be red, got {center:?}"
+        );
+        let corner = &radial.rgba[0..4];
+        assert!(
+            corner[2] > corner[0],
+            "radial edge should lean blue, got {corner:?}"
+        );
+
+        // Sweep gradient on M: should paint both red and blue sectors.
+        let sweep = rasterize_colr_v1(COLR_V1_FIXTURE, 0, '\u{1F604}', 1, 12, 20)
+            .expect("COLR v1 sweep gradient glyph");
+        let (s_red, s_blue, ..) = pixel_stats(&sweep);
+        assert!(
+            s_red > 0 && s_blue > 0,
+            "sweep gradient missing sectors: red={s_red} blue={s_blue}"
+        );
+    }
+
+    #[test]
+    fn colr_v1_palette_zero_and_foreground_fallback_semantics() {
+        let font = SkrifaFontRef::from_index(COLR_V1_FIXTURE, 0).expect("fixture font");
+        let painter = ColrV1Painter::new(
+            font,
+            vec![[255, 0, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]],
+            2,
+            2,
+            TsTransform::identity(),
+        )
+        .expect("painter");
+        // Palette 0 entries pass through, alpha is multiplied and rounded.
+        assert_eq!(painter.palette_rgba(0, 1.0), [255, 0, 0, 255]);
+        assert_eq!(painter.palette_rgba(1, 0.5), [0, 0, 255, 128]);
+        assert_eq!(painter.palette_rgba(2, 0.0), [255, 255, 255, 0]);
+        // 0xFFFF (foreground) and out-of-range indices use white.
+        assert_eq!(painter.palette_rgba(0xFFFF, 1.0), FOREGROUND_COLOR);
+        assert_eq!(painter.palette_rgba(99, 1.0), FOREGROUND_COLOR);
+        // Cell boxes that exceed the bounded surface edge are rejected before
+        // allocating a surface (cell_w/h clamp to 2048; span 2 => 4096 wide).
+        assert!(rasterize_colr_v1(COLR_V1_FIXTURE, 0, '\u{1F600}', 2, 2048, 2048).is_none());
+    }
+
+    #[test]
+    fn svg_fixture_renders_plain_gzip_and_rejects_malformed() {
+        assert!(has_color_support(SVG_FIXTURE, 0));
+        let plain = rasterize_color_glyph(SVG_FIXTURE, 0, '\u{1F600}', 2, 12, 20)
+            .expect("SVG plain document");
+        assert_eq!((plain.width, plain.height), (20, 20));
+        assert_eq!((plain.x_off, plain.y_off), (2, 0));
+        let (red, blue, white, ..) = pixel_stats(&plain);
+        assert!(red > 100, "SVG red half missing: {red}");
+        assert!(blue > 100, "SVG blue half missing: {blue}");
+        assert!(white > 0, "SVG white circle missing: {white}");
+
+        let green = rasterize_svg(SVG_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
+            .expect("SVG solid green document");
+        let (_, _, _, _, green_px, _) = pixel_stats(&green);
+        assert!(green_px > 300, "SVG green document missing: {green_px}");
+
+        let gz = rasterize_svg(SVG_FIXTURE, 0, '\u{1F602}', 2, 12, 20).expect("SVG gzip document");
+        let (_, _, _, magenta, _, yellow) = pixel_stats(&gz);
+        assert!(magenta > 20, "SVGZ magenta corner missing: {magenta}");
+        assert!(yellow > 50, "SVGZ yellow field missing: {yellow}");
+
+        // Malformed SVG XML falls back safely.
+        let mut broken = SVG_FIXTURE.to_vec();
+        let pos = broken
+            .windows(4)
+            .position(|w| w == b"<svg")
+            .expect("fixture contains <svg");
+        broken[pos + 1] = b'x';
+        assert!(rasterize_color_glyph(&broken, 0, '\u{1F600}', 2, 12, 20).is_none());
+        // Out-of-range glyph / missing tables / garbage never panic.
+        assert!(rasterize_svg(SVG_FIXTURE, 0, 'M', 2, 12, 20).is_none());
+        assert!(rasterize_svg(b"not a font", 0, '\u{1F600}', 2, 12, 20).is_none());
+    }
+
+    #[test]
+    fn decode_svg_document_bounds_size_gzip_and_dtd() {
+        assert!(decode_svg_document(b"<svg/>").is_some());
+        assert!(decode_svg_document(b"").is_none());
+        assert!(decode_svg_document(&vec![b'a'; MAX_SVG_RAW_BYTES + 1]).is_none());
+        assert!(decode_svg_document(b"<!DOCTYPE svg><svg/>").is_none());
+        assert!(decode_svg_document(b"<!ENTITY x 'y'><svg/>").is_none());
+        assert!(decode_svg_document(&[0x1f, 0x8b, 0, 0, 0]).is_none());
+        // Valid gzip within bounds.
+        let doc = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let mut gz = Vec::new();
+        {
+            use std::io::Write as _;
+            let mut enc = flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
+            enc.write_all(doc).unwrap();
+            enc.finish().unwrap();
+        }
+        assert_eq!(decode_svg_document(&gz).as_deref(), Some(&doc[..]));
+        // Gzip bomb: small input, oversized output must be rejected without
+        // unbounded allocation.
+        let bomb_plain = vec![b' '; MAX_SVG_DECOMPRESSED_BYTES + 16];
+        let mut bomb = Vec::new();
+        {
+            use std::io::Write as _;
+            let mut enc = flate2::write::GzEncoder::new(&mut bomb, flate2::Compression::best());
+            enc.write_all(&bomb_plain).unwrap();
+            enc.finish().unwrap();
+        }
+        assert!(bomb.len() < MAX_SVG_RAW_BYTES);
+        assert!(decode_svg_document(&bomb).is_none());
+    }
+
+    #[test]
+    fn malformed_colr_v1_and_truncated_fixtures_fall_back_without_panicking() {
+        assert!(rasterize_colr_v1(b"garbage", 0, '\u{1F600}', 2, 12, 20).is_none());
+        // Truncated font bytes.
+        for cut in [0usize, 12, 200, COLR_V1_FIXTURE.len() / 2] {
+            assert!(
+                rasterize_color_glyph(&COLR_V1_FIXTURE[..cut], 0, '\u{1F600}', 2, 12, 20).is_none()
+            );
+        }
+        // Corrupt the COLR header's BaseGlyphList offset (byte 14..18).
+        let colr = table_offset(COLR_V1_FIXTURE, b"COLR").expect("COLR table");
+        let mut broken = COLR_V1_FIXTURE.to_vec();
+        broken[colr + 14..colr + 18].copy_from_slice(&0xFFFF_FF00u32.to_be_bytes());
+        assert!(rasterize_color_glyph(&broken, 0, '\u{1F600}', 2, 12, 20).is_none());
+        // Invalid paint format byte at the BaseGlyphList's first paint record.
+        let base_list =
+            u32::from_be_bytes(COLR_V1_FIXTURE[colr + 14..colr + 18].try_into().unwrap()) as usize;
+        let first_paint_offset = u32::from_be_bytes(
+            COLR_V1_FIXTURE[colr + base_list + 4 + 2..colr + base_list + 4 + 6]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut bad_paint = COLR_V1_FIXTURE.to_vec();
+        bad_paint[colr + base_list + first_paint_offset] = 0xFE;
+        // gid 2 is the first base glyph record; query it via M mapping.
+        assert!(rasterize_colr_v1(&bad_paint, 0, 'M', 1, 12, 20).is_none());
+    }
 
     #[test]
     fn colr_v0_fixture_paints_red_blue_and_white_layers() {
@@ -373,7 +1721,10 @@ mod tests {
             .expect("COLR v0 fixture glyph");
         assert!(image.width > 0 && image.height > 0);
         assert!(image.width <= 24 && image.height <= 20);
-        assert_eq!(image.rgba.len(), image.width as usize * image.height as usize * 4);
+        assert_eq!(
+            image.rgba.len(),
+            image.width as usize * image.height as usize * 4
+        );
         let mut red = 0;
         let mut blue = 0;
         let mut white = 0;
