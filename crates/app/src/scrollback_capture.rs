@@ -5,10 +5,13 @@
 //! gzip；25 个卡住的 actor 可冻结窗口约 50 秒。这里把导出做成：
 //! - 布局/cwd/Profile 与可跨线程的 [`ScrollbackExportHandle`] 在 UI 线程快速
 //!   收集（不碰 actor）；
-//! - 每个 leaf 的导出在后台线程执行，整批共享一个有界等待时间，超时的 leaf
-//!   只丢自己的历史，布局继续；
-//! - 捕获按会话 cell 预算逐个进行：请求历史行数前先扣除可见屏估算，预算
-//!   耗尽/可见屏放不下时跳过，未编码快照任一时刻最多一份；
+//! - 每个 leaf 的导出在后台线程执行，整批共享一个有界等待时间；每个 pane
+//!   只拿一段有界切片（最后一个 pane 可用剩余预算），卡住的 pane 不会吃掉
+//!   整批时间导致后续健康 pane 在发请求前就被跳过；
+//! - 捕获按会话 cell 预算逐个进行：请求历史行数前先扣除可见屏估算，并把
+//!   剩余会话预算作为 `max_cells` 随请求交给 actor/core，由 actor 按当前
+//!   实际网格尺寸再次裁剪（pane 在计划后变宽也不会超预算）；预算耗尽/实际
+//!   可见屏放不下时跳过，未编码快照任一时刻最多一份；
 //! - `ScrollbackBlob::encode`（JSON + gzip + base64）与共享 session 预算在
 //!   后台线程执行（clean exit 则在退出线程执行），不占 UI 线程。
 //!
@@ -29,6 +32,19 @@ use crate::session::{
 /// 每个 pane 的 actor 回复自身超时仍是 2s；这里整批共享等待预算，超时的
 /// leaf 只丢自己的历史，布局继续；手动重启时这段等待在后台线程。
 pub const EXPORT_WAIT_BUDGET: Duration = Duration::from_secs(2);
+
+/// 单个非末尾 leaf 在一次捕获中最多占用的等待切片。
+///
+/// 整批仍受 `timeout` 上限约束；除按剩余 leaf 数均分的份额外再设这个上限，
+/// 让排在前面的慢 pane 只消耗有限时间，后续健康 pane 仍能拿到请求窗口。
+pub const EXPORT_PER_PANE_SLICE: Duration = Duration::from_millis(500);
+
+/// 调度器等导出 worker 返回超时错误的短宽限（不超过单 pane 切片的 1/4）。
+///
+/// 生产导出句柄在 `pane_wait` 后主动放弃 actor 回复并退出，调度器多等这一
+/// 小段就能拿到结果并确保超时 worker 已结束、迟到的 actor 回复被丢弃，
+/// 不会让被放弃的 pane 快照与下一个 pane 的在途快照重叠。
+const EXPORT_REPLY_GRACE: Duration = Duration::from_millis(10);
 
 /// 单个 leaf 的可跨线程导出句柄（带 PaneId/当前网格尺寸用于日志与预算规划）。
 #[derive(Clone)]
@@ -117,8 +133,17 @@ where
         .spawn(work)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ExportRequest {
+    history_limit: usize,
+    /// 整次捕获剩余会话 cell 预算；actor/core 按自己的实际网格尺寸再次裁剪。
+    max_cells: usize,
+    /// 该 pane 自己的 actor 回复等待上限（不超过整批剩余时间）。
+    timeout: Duration,
+}
+
 type CaptureExport =
-    Box<dyn FnOnce(usize) -> Result<ScrollbackSnapshot, SnapshotError> + Send + 'static>;
+    Box<dyn FnOnce(ExportRequest) -> Result<ScrollbackSnapshot, SnapshotError> + Send + 'static>;
 
 struct CaptureTarget {
     window_index: usize,
@@ -142,8 +167,12 @@ fn snapshot_cells(snapshot: &ScrollbackSnapshot) -> usize {
 ///
 /// - 叶子句柄缺失/导出失败/超时：该 leaf 置 None，其它 leaf 与布局不受影响；
 /// - **逐个**导出并在编码后立即释放未编码快照：请求的 `history_limit` 按当前
-///   剩余会话 cell 预算扣除可见屏估算后裁剪，预算耗尽或可见屏放不下时跳过，
+///   剩余会话 cell 预算扣除可见屏估算后裁剪，并把剩余预算作为 `max_cells`
+///   交给 actor/core 按实际尺寸再裁剪；预算耗尽或实际可见屏放不下时跳过，
 ///   因此任一时刻最多一份在途未编码快照且不超过剩余预算；
+/// - 每个 leaf 只拿有界等待切片（按剩余 leaf 数均分且不超过
+///   [`EXPORT_PER_PANE_SLICE`]，最后一个 leaf 可用剩余整批预算），慢 pane 不会
+///   让后续健康 pane 在发请求前被跳过；
 /// - 编码共享一个 `ScrollbackEncodeBudget`，按窗口/标签/叶子前序确定性扣账；
 /// - 整批等待受 `timeout` 约束（超过后跳过剩余 leaf，布局继续）。
 pub fn fill_snapshot_scrollbacks(
@@ -176,7 +205,13 @@ pub fn fill_snapshot_scrollbacks(
                         pane_id: entry.pane_id,
                         cols: entry.cols.max(1),
                         rows: entry.rows.max(1),
-                        export: Box::new(move |limit| handle.export_scrollback(limit)),
+                        export: Box::new(move |request: ExportRequest| {
+                            handle.export_scrollback_with_cells_timeout(
+                                request.history_limit,
+                                request.max_cells,
+                                request.timeout,
+                            )
+                        }),
                     });
                 }
             }
@@ -215,8 +250,9 @@ fn fill_snapshot_scrollbacks_inner(
     let mut planned_remaining = session_cell_budget;
     let mut summary = ExportSummary::default();
     let deadline = Instant::now() + timeout;
+    let total_targets = targets.len();
 
-    for mut target in targets {
+    for (target_index, target) in targets.into_iter().enumerate() {
         if planned_remaining == 0 {
             summary.dropped += 1;
             eprintln!(
@@ -249,15 +285,46 @@ fn fill_snapshot_scrollbacks_inner(
             );
             continue;
         }
+        // 非末尾 leaf 只拿整批剩余时间里公平分得的一段、且不超过固定上限；
+        // 这样排第一的卡死 pane 不会在发请求后吃光整批时间，后续健康 pane
+        // 仍有窗口被导出。末尾 leaf 没有后继，可用完整剩余预算。
+        let remaining_targets = total_targets.saturating_sub(target_index);
+        let pane_wait = if remaining_targets <= 1 {
+            remaining_wait
+        } else {
+            let fair_share = remaining_wait
+                / u32::try_from(remaining_targets).unwrap_or(u32::MAX);
+            fair_share.min(EXPORT_PER_PANE_SLICE)
+        };
+        let pane_wait = if pane_wait.is_zero() {
+            remaining_wait.min(Duration::from_millis(1))
+        } else {
+            pane_wait
+        };
+        let outer_wait = if remaining_targets <= 1 {
+            remaining_wait
+        } else {
+            let grace = EXPORT_REPLY_GRACE.min(pane_wait / 4);
+            pane_wait
+                .saturating_add(grace)
+                .min(remaining_wait)
+        };
+        let max_cells = planned_remaining;
+        let request = ExportRequest {
+            history_limit: requested_limit,
+            max_cells,
+            timeout: pane_wait,
+        };
         let export = target.export;
-        let job = Box::new(move || export(requested_limit));
-        let results = run_bounded_exports(vec![job], remaining_wait);
+        let job = Box::new(move || export(request));
+        let results = run_bounded_exports(vec![job], outer_wait);
         let Some(result) = results.into_iter().next().flatten() else {
             summary.timed_out += 1;
             summary.dropped += 1;
             eprintln!(
-                "[session] pane={} scrollback 导出超时（整批预算 {}ms），跳过",
+                "[session] pane={} scrollback 导出超时（单 pane 切片 {}ms / 整批预算 {}ms），跳过",
                 target.pane_id,
+                pane_wait.as_millis(),
                 timeout.as_millis()
             );
             continue;
@@ -387,7 +454,8 @@ mod tests {
     struct CaptureProbe {
         live: AtomicUsize,
         peak: AtomicUsize,
-        requests: Mutex<Vec<(u64, usize)>>,
+        /// (pane_id, history_limit, max_cells)
+        requests: Mutex<Vec<(u64, usize, usize)>>,
     }
 
     impl CaptureProbe {
@@ -456,11 +524,14 @@ mod tests {
         }])
     }
 
-    fn fake_target(
+    #[allow(clippy::too_many_arguments)]
+    fn fake_target_with_actual_dims(
         tab_index: usize,
         pane_id: u64,
-        cols: usize,
-        rows: usize,
+        planned_cols: usize,
+        planned_rows: usize,
+        actual_cols: usize,
+        actual_rows: usize,
         actual_history: usize,
         fail: bool,
         delay: Duration,
@@ -472,23 +543,67 @@ mod tests {
             tab_index,
             leaf_index: 0,
             pane_id,
-            cols,
-            rows,
-            export: Box::new(move |requested_limit| {
-                probe
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .push((pane_id, requested_limit));
+            cols: planned_cols,
+            rows: planned_rows,
+            export: Box::new(move |request: ExportRequest| {
+                probe.requests.lock().unwrap().push((
+                    pane_id,
+                    request.history_limit,
+                    request.max_cells,
+                ));
                 std::thread::sleep(delay);
                 if fail {
                     return Err(SnapshotError::PaneUnavailable);
                 }
-                let snapshot = fake_snapshot(cols, rows, actual_history, requested_limit);
+                // 模拟 actor/core：按实际网格尺寸与请求携带的 max_cells 裁剪历史。
+                let visible_cells = actual_cols.saturating_mul(actual_rows);
+                if visible_cells > request.max_cells {
+                    return Err(SnapshotError::CellBudgetExceeded {
+                        limit: request.max_cells,
+                        required: visible_cells,
+                    });
+                }
+                let allowed_history = if actual_cols == 0 {
+                    0
+                } else {
+                    (request.max_cells - visible_cells) / actual_cols
+                };
+                let effective_limit = request.history_limit.min(allowed_history);
+                let snapshot = fake_snapshot(
+                    actual_cols,
+                    actual_rows,
+                    actual_history,
+                    effective_limit,
+                );
                 probe.produced(snapshot_cells(&snapshot));
                 Ok(snapshot)
             }),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fake_target(
+        tab_index: usize,
+        pane_id: u64,
+        cols: usize,
+        rows: usize,
+        actual_history: usize,
+        fail: bool,
+        delay: Duration,
+        probe: &Arc<CaptureProbe>,
+    ) -> CaptureTarget {
+        fake_target_with_actual_dims(
+            tab_index,
+            pane_id,
+            cols,
+            rows,
+            cols,
+            rows,
+            actual_history,
+            fail,
+            delay,
+            probe,
+        )
     }
 
     #[test]
@@ -533,7 +648,7 @@ mod tests {
         assert_eq!(summary.dropped, 2);
         assert_eq!(summary.timed_out, 0);
         let requests = probe.requests.lock().unwrap().clone();
-        assert_eq!(requests, vec![(100, 10), (101, 3)]);
+        assert_eq!(requests, vec![(100, 10, 60), (101, 3, 16)]);
         let blobs = snapshot.windows[0]
             .tabs
             .iter()
@@ -614,7 +729,7 @@ mod tests {
         assert!(probe.peak.load(Ordering::SeqCst) <= 50);
         assert_eq!(probe.live.load(Ordering::SeqCst), 0);
         let requests = probe.requests.lock().unwrap().clone();
-        assert_eq!(requests, vec![(200, 7), (201, 10), (202, 0)]);
+        assert_eq!(requests, vec![(200, 7, 50), (201, 10, 50), (202, 0, 6)]);
         let blobs = snapshot.windows[0]
             .tabs
             .iter()
@@ -677,7 +792,7 @@ mod tests {
         );
         assert_eq!(summary.exported, 1);
         assert_eq!(summary.dropped, 1);
-        assert_eq!(probe.requests.lock().unwrap().clone(), vec![(301, 5)]);
+        assert_eq!(probe.requests.lock().unwrap().clone(), vec![(301, 5, 30)]);
         assert!(probe.peak.load(Ordering::SeqCst) <= 30);
         assert_eq!(probe.live.load(Ordering::SeqCst), 0);
         let blobs = snapshot.windows[0]
@@ -687,5 +802,126 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(blobs[0].is_none());
         assert!(blobs[1].is_some());
+    }
+
+    #[test]
+    fn stalled_first_pane_does_not_starve_healthy_second_pane() {
+        let probe = Arc::new(CaptureProbe::default());
+        let mut snapshot = snapshot_with_tabs(2);
+        let leaf_counts = vec![vec![1; 2]];
+        let stall = Duration::from_millis(1200);
+        let batch_timeout = Duration::from_millis(400);
+        // 排第一的 pane 卡住（模拟 actor 迟迟不回复，超过整批 400ms 预算）；
+        // 排第二的健康 pane 必须在整批预算内仍被导出且 blob 可解码恢复。
+        let targets = vec![
+            fake_target(
+                0,
+                400,
+                4,
+                1,
+                10,
+                false,
+                stall,
+                &probe,
+            ),
+            fake_target(
+                1,
+                401,
+                4,
+                1,
+                10,
+                false,
+                Duration::from_millis(1),
+                &probe,
+            ),
+        ];
+        let release_probe = probe.clone();
+        let started = Instant::now();
+        let summary = fill_snapshot_scrollbacks_inner(
+            &mut snapshot,
+            leaf_counts,
+            targets,
+            10,
+            batch_timeout,
+            1000,
+            &mut |cells| release_probe.released(cells),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(summary.exported, 1, "healthy second pane exported");
+        assert_eq!(summary.dropped, 1, "stalled first pane dropped");
+        assert_eq!(summary.timed_out, 1, "stalled first pane timed out");
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "capture waited for stalled pane instead of bounded slice: {elapsed:?}"
+        );
+        let requests = probe.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "healthy pane request must be sent: {requests:?}");
+        assert_eq!(requests[0].0, 400);
+        assert_eq!(requests[1], (401, 10, 1000));
+        let blobs = snapshot.windows[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.tree.leaf_scrollbacks()[0].clone())
+            .collect::<Vec<_>>();
+        assert!(blobs[0].is_none(), "stalled first pane has no blob");
+        let healthy = blobs[1]
+            .as_ref()
+            .expect("healthy second pane blob must be present")
+            .decode(&mut crate::session::ScrollbackDecodeBudget::new())
+            .expect("healthy second pane blob must decode");
+        assert_eq!(healthy.history.len(), 10);
+        assert_eq!(healthy.visible.len(), 1);
+    }
+
+    #[test]
+    fn widened_pane_caps_history_to_requested_cell_budget() {
+        let probe = Arc::new(CaptureProbe::default());
+        let mut snapshot = snapshot_with_tabs(1);
+        let leaf_counts = vec![vec![1]];
+        // 计划时 UI 看到 4x1、预算 60：按旧尺寸算出 history_limit=10，
+        // 以为 44 cells；实际捕获时 pane 已变宽到 8x1，若仍按 10 行历史会占
+        // 88 cells 超预算。请求携带 max_cells=60，actor/core 必须裁剪到 6 行
+        // 历史（8 * (6+1) = 56 cells <= 60）。
+        let target = fake_target_with_actual_dims(
+            0,
+            500,
+            4,
+            1,
+            8,
+            1,
+            10,
+            false,
+            Duration::from_millis(1),
+            &probe,
+        );
+        let release_probe = probe.clone();
+        let summary = fill_snapshot_scrollbacks_inner(
+            &mut snapshot,
+            leaf_counts,
+            vec![target],
+            10,
+            Duration::from_secs(1),
+            60,
+            &mut |cells| release_probe.released(cells),
+        );
+        assert_eq!(summary.exported, 1);
+        assert_eq!(summary.dropped, 0);
+        assert_eq!(probe.requests.lock().unwrap().clone(), vec![(500, 10, 60)]);
+        assert!(
+            probe.peak.load(Ordering::SeqCst) <= 60,
+            "widened pane exceeded session cell budget: {}",
+            probe.peak.load(Ordering::SeqCst)
+        );
+        assert_eq!(probe.live.load(Ordering::SeqCst), 0);
+        let scrollbacks = snapshot.windows[0].tabs[0].tree.leaf_scrollbacks();
+        let blob = scrollbacks[0].as_ref().expect("blob present");
+        let decoded = blob
+            .decode(&mut crate::session::ScrollbackDecodeBudget::new())
+            .expect("decode");
+        assert_eq!((decoded.cols, decoded.rows), (8, 1));
+        assert_eq!(decoded.history.len(), 6);
+        assert_eq!(decoded.visible.len(), 1);
+        let cells = (decoded.history.len() + decoded.visible.len()) * decoded.cols as usize;
+        assert!(cells <= 60, "decoded cells {cells} exceeded budget 60");
     }
 }

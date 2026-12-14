@@ -235,18 +235,61 @@ pub fn capture_scrollback<T: EventListener>(
 ) -> ScrollbackSnapshot {
     let cols = term.columns();
     let rows = term.screen_lines();
-    let grid = term.grid();
 
     // 预算：可见屏优先，剩余单元格预算才分给历史行。
     let visible_cells = cols.saturating_mul(rows);
-    let mut effective_limit = history_limit.min(MAX_SNAPSHOT_HISTORY_LIMIT);
     let cell_budget_lines = if cols == 0 {
         0
     } else {
         MAX_SNAPSHOT_CELLS.saturating_sub(visible_cells) / cols
     };
-    effective_limit = effective_limit.min(cell_budget_lines);
+    let effective_limit = history_limit
+        .min(MAX_SNAPSHOT_HISTORY_LIMIT)
+        .min(cell_budget_lines);
+    capture_scrollback_with_limit(term, effective_limit)
+}
 
+/// 按调用方给出的会话 cell 预算导出快照。
+///
+/// 与 [`capture_scrollback`] 一样，可见屏优先、剩余预算分给最新历史行；区别是
+/// `max_cells` 按 `Term` **当前实际**的 cols/rows 计算并严格生效（同时仍受
+/// [`MAX_SNAPSHOT_CELLS`] 约束）。后台捕获按 UI 收集时的尺寸计划预算，若 pane
+/// 在捕获前变宽/变高，actor/core 因此仍能把历史行裁剪到剩余会话预算内。
+/// 若当前可见屏本身已超过预算，返回 [`SnapshotError::CellBudgetExceeded`]，
+/// 不分配快照。
+pub fn capture_scrollback_with_cells<T: EventListener>(
+    term: &Term<T>,
+    history_limit: usize,
+    max_cells: usize,
+) -> Result<ScrollbackSnapshot, SnapshotError> {
+    let cols = term.columns();
+    let rows = term.screen_lines();
+    let visible_cells = cols.saturating_mul(rows);
+    let budget = max_cells.min(MAX_SNAPSHOT_CELLS);
+    if visible_cells > budget {
+        return Err(SnapshotError::CellBudgetExceeded {
+            limit: budget,
+            required: visible_cells,
+        });
+    }
+    let cell_budget_lines = if cols == 0 {
+        0
+    } else {
+        (budget - visible_cells) / cols
+    };
+    let effective_limit = history_limit
+        .min(MAX_SNAPSHOT_HISTORY_LIMIT)
+        .min(cell_budget_lines);
+    Ok(capture_scrollback_with_limit(term, effective_limit))
+}
+
+fn capture_scrollback_with_limit<T: EventListener>(
+    term: &Term<T>,
+    effective_limit: usize,
+) -> ScrollbackSnapshot {
+    let cols = term.columns();
+    let rows = term.screen_lines();
+    let grid = term.grid();
     let history_total = grid.history_size();
     let kept = history_total.min(effective_limit);
 
@@ -347,17 +390,23 @@ impl fmt::Display for RestoreError {
 
 impl std::error::Error for RestoreError {}
 
-/// 导出侧 actor 不可用错误。
+/// 导出侧错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotError {
     /// PaneHandle 侧 actor 已退出/控制队列阻塞/回复超时。
     PaneUnavailable,
+    /// 当前可见屏本身已超过请求的 cell 预算，未分配快照。
+    CellBudgetExceeded { limit: usize, required: usize },
 }
 
 impl fmt::Display for SnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PaneUnavailable => write!(f, "pane actor 不可用或回复超时"),
+            Self::CellBudgetExceeded { limit, required } => write!(
+                f,
+                "scrollback 可见屏超出 cell 预算（需要 {required}，上限 {limit}）"
+            ),
         }
     }
 }
@@ -854,6 +903,44 @@ mod tests {
         assert!(clamped.history_limit <= MAX_SNAPSHOT_HISTORY_LIMIT);
         assert_eq!(clamped.truncated_history, 0);
         assert_eq!(clamped.history.len(), history_size);
+    }
+
+    #[test]
+    fn capture_with_cells_caps_history_against_actual_widened_dimensions() {
+        // 计划时是 4x2，实际捕获前 pane 变宽到 10x2：历史行上限必须按
+        // Term 当前实际尺寸重算，而不是沿用 UI 侧旧尺寸的 history_limit。
+        let mut source = test_term(4, 2, 64);
+        for i in 0..20 {
+            feed(&mut source, format!("L{i}\r\n").as_bytes());
+        }
+        source.resize(GridSize::new(10, 2));
+        assert_eq!(source.columns(), 10);
+        assert_eq!(source.screen_lines(), 2);
+        assert!(source.history_size() >= 2);
+
+        // 可见屏 10*2=20 cells；预算 40 只允许再保留 2 行历史。
+        let bounded = capture_scrollback_with_cells(&source, 10, 40).expect("within budget");
+        assert_eq!((bounded.cols, bounded.rows), (10, 2));
+        assert_eq!(bounded.history_limit, 2);
+        assert_eq!(bounded.history.len(), 2);
+        assert_eq!(bounded.visible.len(), 2);
+        let cells = (bounded.history.len() + bounded.visible.len()) * bounded.cols as usize;
+        assert!(cells <= 40, "captured cells {cells} exceeded budget 40");
+
+        // 预算连实际可见屏（20 cells）都放不下：拒绝导出，不分配超预算快照。
+        assert_eq!(
+            capture_scrollback_with_cells(&source, 10, 19).unwrap_err(),
+            SnapshotError::CellBudgetExceeded {
+                limit: 19,
+                required: 20
+            }
+        );
+
+        // 旧 API 保持兼容：仍按 core 硬上限导出完整可见屏与请求范围内的历史。
+        let legacy = capture_scrollback(&source, 10);
+        assert_eq!((legacy.cols, legacy.rows), (10, 2));
+        assert_eq!(legacy.history.len(), 10);
+        assert_eq!(legacy.visible.len(), 2);
     }
 
     #[test]

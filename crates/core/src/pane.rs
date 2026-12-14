@@ -67,8 +67,8 @@ use crate::osc::OscScanner;
 use crate::palette::Palette;
 use crate::recording::{Recorder, RecorderHandle, RecordingExport, RecordingStatus};
 use crate::scrollback::{
-    capture_scrollback, restore_scrollback, RestoreError, RestoreReport, ScrollbackSnapshot,
-    SnapshotError,
+    capture_scrollback_with_cells, restore_scrollback, RestoreError, RestoreReport,
+    ScrollbackSnapshot, SnapshotError, MAX_SNAPSHOT_CELLS,
 };
 use crate::sixel::{rewrite_da1, SixelEvent, SixelFilter, SixelImage};
 
@@ -675,9 +675,13 @@ enum Ctrl {
     /// 取全部内容（回滚 + 视口），保存到文件用。
     Contents(Sender<Option<String>>),
     /// 导出有界回滚/屏幕快照（session v3 恢复用；不经过 UI 帧）。
+    ///
+    /// `max_cells` 是整次会话剩余的 cell 预算；actor/core 按 Term 当前实际
+    /// cols/rows 计算并裁剪历史行，避免计划后 pane 变宽导致超预算分配。
     ExportScrollback {
         history_limit: usize,
-        reply: Sender<ScrollbackSnapshot>,
+        max_cells: usize,
+        reply: Sender<Result<ScrollbackSnapshot, SnapshotError>>,
     },
     /// 把快照恢复到**空 Term**；必须在真实输出之前投递。
     RestoreScrollback {
@@ -863,30 +867,75 @@ pub struct ScrollbackExportHandle {
 
 impl ScrollbackExportHandle {
     /// 导出该 pane 的有界滚动/屏幕快照（最多等 actor 2s；超时返回错误）。
+    ///
+    /// 兼容旧调用：使用 core 自身的 [`MAX_SNAPSHOT_CELLS`] 作为 cell 上限。
     pub fn export_scrollback(
         &self,
         history_limit: usize,
     ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        self.export_scrollback_with_cells(history_limit, MAX_SNAPSHOT_CELLS)
+    }
+
+    /// 导出该 pane 的有界滚动/屏幕快照，并按请求携带的会话 cell 预算
+    /// `max_cells` 在 actor 当前实际尺寸上裁剪历史（最多等 actor 2s）。
+    pub fn export_scrollback_with_cells(
+        &self,
+        history_limit: usize,
+        max_cells: usize,
+    ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        self.export_scrollback_with_cells_timeout(
+            history_limit,
+            max_cells,
+            SNAPSHOT_REPLY_TIMEOUT,
+        )
+    }
+
+    /// 同 [`Self::export_scrollback_with_cells`]，但允许调用方指定等待 actor
+    /// 回复的切片上限（批量捕获时单个慢 pane 不能吃掉整批等待预算）。
+    pub fn export_scrollback_with_cells_timeout(
+        &self,
+        history_limit: usize,
+        max_cells: usize,
+        timeout: Duration,
+    ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        if timeout.is_zero() {
+            return Err(SnapshotError::PaneUnavailable);
+        }
+        let started = Instant::now();
         let (tx, rx) = bounded(1);
         if !send_ctrl_channel(
             &self.ctrl_tx,
             &self.stats,
             Ctrl::ExportScrollback {
                 history_limit,
+                max_cells,
                 reply: tx,
             },
         ) {
             return Err(SnapshotError::PaneUnavailable);
         }
-        match rx.recv_timeout(SNAPSHOT_REPLY_TIMEOUT) {
-            Ok(snapshot) => Ok(snapshot),
+        // timeout 是整个调用的上限（包括 ctrl 队列投递等待），保证调用方
+        // 的调度切片不会被 send_ctrl_channel 的阻塞额外拉长。
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            self.stats
+                .ctrl_reply_timeouts
+                .fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "[pty] export_scrollback 回复超时（{}ms）",
+                timeout.as_millis()
+            );
+            return Err(SnapshotError::PaneUnavailable);
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(result) => result,
             Err(_) => {
                 self.stats
                     .ctrl_reply_timeouts
                     .fetch_add(1, Ordering::Relaxed);
                 eprintln!(
                     "[pty] export_scrollback 回复超时（{}ms）",
-                    SNAPSHOT_REPLY_TIMEOUT.as_millis()
+                    timeout.as_millis()
                 );
                 Err(SnapshotError::PaneUnavailable)
             }
@@ -1324,6 +1373,19 @@ impl PaneHandle {
         history_limit: usize,
     ) -> Result<ScrollbackSnapshot, SnapshotError> {
         self.export_handle().export_scrollback(history_limit)
+    }
+
+    /// 同 [`Self::export_scrollback`]，但携带会话 cell 预算 `max_cells`；
+    /// actor/core 会按 Term 当前实际 cols/rows 裁剪历史，确保快照 cell 数
+    /// 不超过 `max_cells`（可见屏本身放不下时返回
+    /// [`SnapshotError::CellBudgetExceeded`]）。
+    pub fn export_scrollback_with_cells(
+        &self,
+        history_limit: usize,
+        max_cells: usize,
+    ) -> Result<ScrollbackSnapshot, SnapshotError> {
+        self.export_handle()
+            .export_scrollback_with_cells(history_limit, max_cells)
     }
 
     /// 把快照恢复到 pane 的**空** `Term`，返回截断/损坏单元格统计。
@@ -4582,10 +4644,16 @@ impl Actor {
             }
             Ctrl::ExportScrollback {
                 history_limit,
+                max_cells,
                 reply,
             } => {
                 // 纯读 grid，不消费 damage；导出本身不改变任何终端状态。
-                let _ = reply.send(capture_scrollback(&self.term, history_limit));
+                // 预算是会话级的，历史行数必须按 actor 当前实际的 Term 尺寸裁剪。
+                let _ = reply.send(capture_scrollback_with_cells(
+                    &self.term,
+                    history_limit,
+                    max_cells,
+                ));
                 true
             }
             Ctrl::RestoreScrollback { snapshot, reply } => {
