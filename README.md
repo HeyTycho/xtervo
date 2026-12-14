@@ -136,6 +136,24 @@ Ubuntu 22.04 · Intel i7-14700 · **软件渲染（Xvfb / winit-software）** ·
 测量条件与复现命令见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)；
 GPU 路径（wgpu30）的帧统计用 `[gpu-native] cpu_us=` 日志采集，本表不含 GPU 数值。
 
+### 同机初测（2026-12-14，非发布门禁）
+
+同一台机器、Xvfb 1280×800 + 软件渲染（`LIBGL_ALWAYS_SOFTWARE=1`，
+xtervo `SLINT_BACKEND=winit-software`）；测“spawn 到窗口首次映射”和窗口出现
+2 秒后**终端进程树 PSS**（PSS 不重复计算共享库）。3 次取中位数；测试期间
+宿主有 CI/构建负载，绝对值会偏高，只作量级参考。
+
+| 终端 | 启动到窗口映射 | 进程树 PSS |
+|---|---:|---:|
+| **xtervo** | 157.8 ms | **49.3 MB** |
+| kitty | **111.9 ms** | 99.3 MB |
+| WezTerm | 188.3 ms | 146.7 MB |
+| GNOME Terminal（client + `gnome-terminal-server`） | 169.4 ms | **48.5 MB** |
+
+结论：相对 kitty / WezTerm，xtervo 常驻内存约为 **50% / 34%**；相对
+GNOME Terminal/VTE 内存基本持平，启动同量级。GNOME Terminal 有一次冷启动
+样本超时（仅 2 个有效样本），本表不是严格 benchmark，后续会补干净基线。
+
 ## 安装
 
 ### 从 Release 安装
