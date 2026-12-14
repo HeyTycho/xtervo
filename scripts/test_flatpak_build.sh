@@ -243,18 +243,11 @@ grep -q "/app/bin/xtervo" "$WORK/run.log" &&
 if [[ "$SKIP_GUI" == 1 ]]; then
     skip "SKIP_GUI=1，跳过 Xvfb GUI smoke"
 else
-    # 已知限制：app 的默认内置等宽字体路径是 Debian/Ubuntu 布局
-    # (/usr/share/fonts/truetype/dejavu/...)，而 freedesktop runtime 用
-    # /usr/share/fonts/dejavu/...。不设 font_family 时启动会报“找不到等宽字体”。
-    # GUI smoke 通过用户配置显式指定 runtime 里存在的 DejaVu Sans Mono（不改 Rust 代码）。
+    # 默认字体链必须能找到 Freedesktop runtime 的 /usr/share/fonts/dejavu/...；
+    # 这里故意不写 font_family，验证默认字体路径修复。
     APP_DATA="$HOME_DIR/.var/app/$APP_ID"
     rm -rf "$APP_DATA"
     mkdir -p "$APP_DATA/config/xtervo"
-    cat >"$APP_DATA/config/xtervo/config.toml" <<'EOF'
-version = 1
-font_family = "DejaVu Sans Mono"
-EOF
-    chmod 600 "$APP_DATA/config/xtervo/config.toml"
     cat >"$WORK/gui-smoke.sh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -286,7 +279,7 @@ EOF
         fail "Xvfb GUI smoke 失败（日志 $WORK/gui-smoke.log）"
     fi
     grep -q "FIRST_DAMAGE_US" "$WORK/gui-smoke.log" &&
-        pass "Xvfb 首帧 GUI smoke 通过（--exit-after-first，winit-software，font_family=DejaVu Sans Mono）" ||
+        pass "Xvfb 首帧 GUI smoke 通过（--exit-after-first，winit-software，默认字体）" ||
         fail "Xvfb GUI smoke 缺少首帧输出（日志 $WORK/gui-smoke.log）"
 fi
 
