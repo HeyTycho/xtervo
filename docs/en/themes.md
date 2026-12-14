@@ -13,17 +13,19 @@ Select a theme in the Settings panel (⚙). Changing a built-in theme updates th
 | `catppuccin-mocha` / `-macchiato` / `-frappe` / `-latte` | Catppuccin 4 variants | Dark ×3 / Light |
 | `dracula` | Dracula | Dark |
 | `nord` | Nord | Dark |
-| `gruvbox-dark` | Gruvbox | Dark |
+| `gruvbox-dark` / `gruvbox-light` | Gruvbox | Dark / Light |
 | `one-dark` | One Dark | Dark |
-| `solarized-light` | Solarized | Light |
+| `solarized-light` / `solarized-dark` | Solarized | Light / Dark |
+| `github-dark` | GitHub Dark | Dark |
+| `kanagawa-wave` | Kanagawa Wave | Dark |
 
-The default is `theme = "auto"`: xtervo follows the system light/dark preference, using **Yaru Dark** for dark and **Yaru Light** for light. `auto_dark` and `auto_light` can point to any built-in or custom theme.
+With `theme = "auto"` (the default), xtervo follows the system light/dark preference. For the active appearance, it uses `auto_dark` or `auto_light` if the configured theme matches. Otherwise, it tries a matching pair from the theme configured for the opposite appearance, then falls back to **Gruvbox Dark** or **Gruvbox Light**. The overrides can point to built-in or custom themes.
 
 ```toml
 # ~/.config/xtervo/config.toml
 theme = "auto"
-auto_dark = "custom:my-dark"    # optional; omitted = Yaru Dark
-auto_light = "custom:my-light"  # optional; when omitted, prefer auto_dark's pair, then Yaru Light
+auto_dark = "custom:my-dark"    # optional dark override
+auto_light = "custom:my-light"  # optional light override
 ```
 
 ## Custom theme directory
