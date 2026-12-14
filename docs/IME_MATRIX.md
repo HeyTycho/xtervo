@@ -44,11 +44,12 @@ sha256sum /tmp/xtervo
 | 3 | X11 + fcitx5 XIM 提交（独立回归行） | **PASS** | 脚本全 PASS；窗口 `Map State: IsViewable` 720×412；`[ime] "你好"`；`x11=true`；PTY 同一 UTF-8 字节 |
 | 4 | Wayland fcitx5 候选/preedit 视觉证据 | **SKIP** | 组合态截图已拍，但 headless 中 fcitx5 候选窗不可见；`org.gnome.Shell.Screenshot` 返回 `Screenshot is not allowed`；`gnome-screenshot` 会抢焦点并取消 preedit |
 | 5 | X11 fcitx5 XIM 候选/preedit 视觉证据 | **PASS** | `x11-preedit.png` 可见 preedit `ni hao` 与候选 `1. 你好 2. 你 3. …`；空格前未提交 |
-| 6 | Wayland fcitx5 焦点边界：组合中切 Tab / 分屏后继续输入 | **PASS** | `PASS=23 FAIL=0 SKIP=2`，连续 3 次；`[ws] new tab: tabs=2`；`[ws] split pane=2 dir=Row`；pane 1/2/3 各一次 `[ime] "你好"`；无 stale preedit reset |
+| 6 | Wayland fcitx5 组合中切 Tab 的 preedit 连续性 | **SKIP** | 当前脚本没有非抢焦点的 preedit 状态断言；`gnome-screenshot` 回退会失焦并取消组合态，不能证明快捷键前仍有非空 preedit、中间无 Commit/Disabled。需独立日志/截图路径后再签收 |
 | 7 | Settings / 命令面板等覆盖层焦点边界 | **SKIP** | 本轮只验证 Tab/分屏；未打开 Settings，不把“没测”写成 PASS |
 | 8 | ibus 候选/preedit 视觉证据 | **SKIP** | headless shell 以 `ibus-daemon --panel disable` 启动，候选窗不可见；只验证提交 |
 | 9 | 真实 GNOME 用户会话 / 物理键盘 / 其他合成器 / RIME | **UNVERIFIED** | 本矩阵只覆盖 headless GNOME 46 + 虚拟注入 |
 | 10 | Debian 12 KVM + X11 XIM（fcitx5） | **PASS** | `scripts/e2e_x11_ime.sh` PASS；Debian 12 / kernel 6.1.0-58-cloud-amd64 / fcitx5 5.0.21；`[ime] "你好"` + UTF-8 字节；`x11=true`；证据 `docs/evidence/ime-matrix-2026-12-14/debian-x11*` |
+| 11 | Wayland fcitx5 切 Tab + 分屏后继续提交 | **PASS** | `XTERVO_E2E_IME_EXTRA=1`；`[ws] new tab: tabs=2`；`[ws] split pane=2 dir=Row`；pane 1/2/3 各一次 `[ime] "你好"`；不证明切换瞬间 preedit 连续（见第 6 行） |
 
 ## 3. 精确命令
 
@@ -201,13 +202,13 @@ UTF-8 `[239, 156, 144]` 写进 PTY（`app.log:36`）。这是 harness 注入产�
   Disabled 后 preedit 已经消失。因此 Wayland 候选窗的**像素位置/可见性**
   仍未被验证，不能凭这张图说候选窗 PASS。
 
-### 4.5 焦点边界（PASS）
+### 4.5 切 Tab / 分屏后继续提交（PASS；preedit 连续性 SKIP）
 
 `XTERVO_E2E_IME_EXTRA=1` 的流程：
 
 1. 终端里提交一次 `你好`；
 2. 组合 `nihao`（不按空格），3s 时截图；
-3. 组合中按 `Ctrl+Shift+T` 切 Tab；
+3. 组合中按 `Ctrl+Shift+T` 切 Tab（本行只验证动作成功和之后能继续提交，不证明组合态 preedit 在切换瞬间被保留）；
 4. 在新 Tab 输入 `nihao` + 空格，提交到 pane 2；
 5. `Ctrl+Shift+E` 分屏；
 6. 在新 pane 输入 `nihao` + 空格，提交到 pane 3。
@@ -227,7 +228,10 @@ UTF-8 `[239, 156, 144]` 写进 PTY（`app.log:36`）。这是 harness 注入产�
 
 额外断言：没有 `[send] ... bytes=[27]`（无 Esc 泄漏）、没有
 `[ime] stale preedit reset (>8s)`（不依赖 8s 超时自愈）、裸拼音没有写进
-PTY。截图 `wayland-fcitx5-focus.png` 显示 Terminal 2 的两个 pane 都是
+PTY。注意：这些断言只能证明“切 Tab/分屏后仍能提交”，不能证明“快捷键前
+存在非空 preedit 且中间没有 Commit/Disabled”；因此第 6 行明确记 SKIP。
+即使截图走了会失焦的 `gnome-screenshot` 回退，也只降低该行证据，不影响
+“之后各 pane 提交中文”的结论。截图 `wayland-fcitx5-focus.png` 显示 Terminal 2 的两个 pane 都是
 `你好`。连续 extra5/6/7 三次 `PASS=23 FAIL=0 SKIP=2`。
 
 **未测**：打开 Settings / 命令面板后再回终端。应用代码里

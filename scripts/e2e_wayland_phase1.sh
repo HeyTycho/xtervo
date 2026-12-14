@@ -411,7 +411,7 @@ PY
         if nested_shot_dbus "$OUT/shots/04-wl-ime-preedit.png"; then
             pass "组合态截图 04-wl-ime-preedit.png（Shell D-Bus，不抢焦点）"
         elif nested_shot "$OUT/shots/04-wl-ime-preedit.png"; then
-            pass "组合态截图 04-wl-ime-preedit.png（gnome-screenshot 回退）"
+            skip "组合态截图走 gnome-screenshot 回退（可能取消 preedit，不作为连续性证据）"
         else
             skip "组合态截图失败"
         fi
@@ -427,12 +427,12 @@ PY
         FLOW_PID=""
         sleep 1
         grep -q '\[ws\] new tab: tabs=2' "$OUT/app-wl-ime.log" \
-            && pass "组合中 Ctrl+Shift+T 切 Tab" || fail "组合中切 Tab 未生效"
+            && pass "Ctrl+Shift+T 切 Tab" || fail "切 Tab 未生效"
         grep -q '\[ws\] split pane=' "$OUT/app-wl-ime.log" \
             && pass "Ctrl+Shift+E 分屏" || fail "分屏未生效"
         after_split=$(grep -ac '\[ime\] "你好"' "$OUT/app-wl-ime.log" || true)
         [ "$after_split" -eq $((committed + 2)) ] \
-            && pass "切 Tab + 分屏后 IME 各提交一次中文" || fail "切 Tab/分屏后提交次数=$after_split（期望 $((committed + 2))）"
+            && pass "切 Tab + 分屏后 IME 各提交一次中文（不证明 preedit 连续性）" || fail "切 Tab/分屏后提交次数=$after_split（期望 $((committed + 2))）"
         ! grep -q '\[ime\] stale preedit reset (>8s)' "$OUT/app-wl-ime.log" \
             && pass "未触发 8s stale preedit 自愈" || fail "焦点边界依赖 stale preedit 超时自愈"
         nested_shot "$OUT/shots/05-wl-ime-focus.png" \
