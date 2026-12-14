@@ -97,7 +97,9 @@ nested_x11() {
 
 launch_wl() { # <name> <log> [extra args...]
     local name=$1 log=$2; shift 2
-    nested "$BIN" --title "$name" --cols 80 --rows 20 "$@" >"$log" 2>&1 &
+    XTERVO_INSTANCE_DIR="$OUT/instance-$name" XTERVO_SINGLE_INSTANCE=0 \
+        XTERVO_IME_LOG=1 XTERVO_KEYLOG=1 \
+        nested "$BIN" --title "$name" --cols 80 --rows 20 "$@" >"$log" 2>&1 &
     APP_PID=$!
     sleep 5
 }
@@ -134,6 +136,7 @@ session = dbus.Interface(
     "org.gnome.Mutter.RemoteDesktop.Session",
 )
 session.Start()
+time.sleep(0.3)
 keys = {"F11": 0xffc8, "F12": 0xffc9, "Space": 0x20, "Enter": 0xff0d}
 for arg in sys.argv[1:]:
     if arg in keys:
@@ -143,7 +146,7 @@ for arg in sys.argv[1:]:
         for ch in arg:
             session.NotifyKeyboardKeysym(ord(ch), True)
             session.NotifyKeyboardKeysym(ord(ch), False)
-            time.sleep(0.03)
+            time.sleep(0.08)
 PY
 }
 
@@ -282,10 +285,14 @@ time.sleep(0.3)
 PY
     # fcitx5-remote 没有 -s 选项；必须用 D-Bus controller 设置当前 IM。
     if command -v busctl >/dev/null 2>&1; then
-        DBUS_SESSION_BUS_ADDRESS="$BUS" busctl --user call org.fcitx.Fcitx5 /controller \
-            org.fcitx.Fcitx.Controller1 SetCurrentIM s pinyin >/dev/null 2>&1 || true
+        busctl --address="$BUS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 SetCurrentIM s pinyin >>"$OUT/fcitx-im.log" 2>&1 || true
+        busctl --address="$BUS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 CurrentInputMethod >>"$OUT/fcitx-im.log" 2>&1 || true
     fi
-    inject nihao Space >/dev/null 2>&1 || true
+    sleep 1
+    # 首字母用于激活 text-input 时会被吞；多发一个 n 作为哑键。
+    inject nnihao Space >/dev/null 2>&1 || true
     sleep 1.5
     if grep -q '\[ime\] "你好"' "$OUT/app-wl-ime.log"; then
         pass "text-input-v3 提交中文"
