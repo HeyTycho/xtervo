@@ -1,0 +1,30 @@
+== 1. 环境与协议侦察 ==
+PASS: headless sway 启动（display=wayland-1，wlroots=0.15.1-6）
+PASS: wayland-info 广播 zwp_text_input_manager_v3
+PASS: wayland-info 广播 zwp_input_method_manager_v2
+PASS: wayland-info 广播 zwp_virtual_keyboard_manager_v1
+== 2. fcitx5 pinyin（私有 profile）==
+PASS: fcitx5 已注册私有 session bus
+PASS: fcitx5 已加载 waylandim + pinyin addon
+PASS: 私有 fcitx5 profile DefaultIM=pinyin
+== 3. sway 上启动 xtervo + 注入 nihao + 空格 ==
+PASS: xtervo 在 sway Wayland 上 READY
+PASS: winit raw handle 确认 Wayland
+PASS: 渲染路径 actual_renderer=winit-software
+PASS: 候选点 x11=false
+PASS: sway IPC 识别 app_id=xtervo 窗口
+PASS: xtervo 获得 sway 焦点
+PASS: 应用连接后当前输入法=pinyin（fcitx5-remote state=1）
+PASS: text-input-v3 恰好提交一次 你好
+PASS: PTY 收到 UTF-8 e4 bd a0 e5 a5 bd
+PASS: 仅一次 PTY 提交，裸拼音/哑键未写进 PTY
+PASS: 裸拼音未写进 PTY
+PASS: fcitx5 经 input-method-v2 键盘抓取收到按键
+PASS: fcitx5 input-method-v2 commit_string("你好") 恰好一次
+PASS: fcitx5 Wayland input-method 前端已加载
+PASS: sway text_input.c 记录 committed update
+PASS: fcitx5 key_trace 收到 n/i/h/a/o/space（IME 真实处理按键）
+PASS: 提交截图 sway-fcitx5-commit.png
+
+结果：PASS=24 FAIL=0 SKIP=0
+证据：/tmp/e2e-wl-sway-final

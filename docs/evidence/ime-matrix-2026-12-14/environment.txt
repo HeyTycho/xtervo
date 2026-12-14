@@ -21,3 +21,18 @@ RIME addendum (branch agent/ime-rime, same guest, 2026-12-14):
   rime-essay 0.0~git20230204.e0519d0-1; rime-prelude 0.0~git20220409.dd84abe-1
   Guest user ~/.config/fcitx5/profile unchanged:
     sha256 896d8f97d3d4ec46dc580610ba2240d39437bd67bf556a376f04386043b3cf13
+
+Debian 12 sway addendum (branch agent/ime-sway, Debian guest port 2223, 2026-12-14):
+  Guest: Debian GNU/Linux 12 (bookworm), kernel 6.1.0-58-cloud-amd64
+  Installed for this row: apt-get install -y sway wayland-utils grim wtype ydotool python3-dbus
+    sway 1.7-6; libwlroots10 0.15.1-6; wayland-utils 1.1.0-1+b1;
+    grim 1.4.0+ds-2; wtype 0.4-3; ydotool 0.1.8-3+b2
+    fcitx5 5.0.21-3; fcitx5-chinese-addons 5.0.16-1; fcitx5-pinyin 5.0.16-1
+  Binary: /tmp/xtervo-sway (scp from host dist/xtervo-sliced)
+    xtervo 0.6.1, commit 485028a3ac31, built 2026-12-14T13:36:52Z
+    sha256 6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e
+  Protocol advertisement: zwp_text_input_manager_v3 v1, zwp_input_method_manager_v2 v1
+  Injection boundary: /dev/uinput missing; CONFIG_INPUT_UINPUT absent;
+    ydotool "failed to open uinput device" (exit 134); wtype virtual keyboard used,
+    proven via input-method-v2 keyboard grab + commit_string and app text-input-v3 commit.
+  Guest real ~/.config/fcitx5 left untouched (directory empty).

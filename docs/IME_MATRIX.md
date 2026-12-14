@@ -11,6 +11,11 @@ Wayland fcitx5、Wayland ibus、X11 XIM 是三条不同的输入链路，不能�
 - 本轮未改产品代码；只改 harness、补测试脚本与文档。
 - RIME 行只安装 guest 包（`fcitx5-rime`/`librime-data`）并新增 harness/证据/文档，
   未改产品代码；guest 真实 `~/.config/fcitx5/profile` 保持未变。
+- Debian 12 sway 行由 `agent/ime-sway`（基于 `485028a`）在同一 Debian 12 KVM guest
+  （端口 2223）补测；被测二进制为复制到 guest `/tmp/xtervo-sway` 的
+  `dist/xtervo-sliced`：`xtervo 0.6.1`，commit `485028a3ac31`，
+  sha256 `6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e`；
+  本轮只改 harness/证据/文档，未改产品代码。
 
 ## 1. 环境
 
@@ -26,7 +31,30 @@ Wayland fcitx5、Wayland ibus、X11 XIM 是三条不同的输入链路，不能�
 | RIME | `fcitx5-rime 5.1.4-2build2` + `librime1t64 1.10.0+dfsg1-2build2` + `librime-data 0.38.20210909-4build1` + `rime-data-luna-pinyin 0.0~git20230204.79aeae2-4`（`agent/ime-rime` 安装；guest 用户 fcitx5 profile 未改） |
 | 截图 | Wayland `gnome-screenshot`；X11 `scrot 1.10`（不抢焦点） |
 
-版本复核命令（guest）：
+### Debian 12 sway 子环境（第 15–17 行）
+
+| 项 | 值 |
+|---|---|
+| Guest | Debian GNU/Linux 12 (bookworm) KVM guest `xtervo-debian`（SSH port 2223），kernel `6.1.0-58-cloud-amd64` |
+| 合成器 | `sway 1.7-6` + `libwlroots10 0.15.1-6`；`WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 WLR_NO_HARDWARE_CURSORS=1`；sway 配置 `xwayland disable`、`output HEADLESS-1 resolution 1280x800` |
+| 广播协议 | `wayland-info`：`zwp_text_input_manager_v3` v1、`zwp_input_method_manager_v2` v1、`zwp_virtual_keyboard_manager_v1` v1、`wl_seat` v7 |
+| fcitx5 | `fcitx5 5.0.21-3` + `fcitx5-chinese-addons 5.0.16-1` + `fcitx5-pinyin 5.0.16-1` + `fcitx5-modules 5.0.21-3`；私有 profile `DefaultIM=pinyin` |
+| 注入工具 | `wtype 0.4-3`（经 `zwp_virtual_keyboard_manager_v1` 注入合成 seat0）；`grim 1.4.0+ds-2` 截图；guest 无 `/dev/uinput` 且内核无 `CONFIG_INPUT_UINPUT`，`ydotool 0.1.8-3+b2` 报 `failed to open uinput device`（exit 134） |
+| 二进制 | `/tmp/xtervo-sway`，`xtervo 0.6.1` commit `485028a3ac31` built `2026-12-14T13:36:52Z`，sha256 `6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e` |
+
+Sway 子环境版本复核命令（Debian guest）：
+
+```bash
+uname -r; . /etc/os-release; echo "$PRETTY_NAME"
+sway --version
+dpkg-query -W -f='${Package} ${Version}\n' \
+  sway libwlroots10 wayland-utils fcitx5 fcitx5-chinese-addons fcitx5-pinyin \
+  fcitx5-modules grim wtype ydotool
+/tmp/xtervo-sway --version
+sha256sum /tmp/xtervo-sway
+```
+
+Ubuntu guest 版本复核命令（第 1–14 行）：
 
 ```bash
 uname -r; . /etc/os-release; echo "$PRETTY_NAME"
@@ -58,6 +86,13 @@ sha256sum /tmp/xtervo
 | 12 | Wayland GNOME 46 + fcitx5 RIME（luna_pinyin），text-input-v3 提交 | **PASS** | `scripts/e2e_wayland_rime.sh`；`PASS=14 FAIL=0 SKIP=0`；私有 XDG fcitx5 profile `DefaultIM=rime`；`CurrentInputMethod s "rime"`；`Rime1.GetCurrentSchema s "luna_pinyin"`；`[ime] "你好"`；PTY `bytes=[228, 189, 160, 229, 165, 189]`；`x11=false`；证据 `docs/evidence/ime-matrix-2026-12-14/wayland-rime*` |
 | 13 | X11 + fcitx5 RIME（luna_pinyin）XIM 提交（独立回归行，不是 Wayland 验收） | **PASS** | `XTERVO_X11_IME=rime scripts/e2e_x11_ime.sh`；`CurrentInputMethod s "rime"` + schema `luna_pinyin`；`x11=true`；`[ime] "你好"` + UTF-8 字节；preedit 候选 `1 你好 2 妳好 3 逆號 4 你 5 擬`；证据 `x11-rime*` |
 | 14 | Wayland fcitx5 RIME 候选/preedit 视觉证据 | **SKIP** | 本行只断言提交/字节并截上屏图，未拍组合态：`gnome-screenshot` 会失焦取消 preedit，headless `org.gnome.Shell.Screenshot` 受限（同第 4 行）；X11 RIME 截图不能代替 Wayland 候选窗 |
+| 15 | Debian 12 KVM + sway 1.7（wlroots 0.15.1）+ fcitx5 pinyin，text-input-v3 提交 | **PASS** | `scripts/e2e_wayland_sway.sh`；`PASS=24 FAIL=0 SKIP=0`；headless sway 广播 `zwp_text_input_manager_v3` + `zwp_input_method_manager_v2`；私有 profile `DefaultIM=pinyin`；fcitx5 `zwp_input_method_keyboard_grab_v2` 收键并 `zwp_input_method_v2.commit_string("你好")`；应用 `zwp_text_input_v3.preedit_string("ni hao")` → `commit_string("你好")`；`[ime] "你好"`；PTY `bytes=[228, 189, 160, 229, 165, 189]`；`x11=false`；证据 `sway-fcitx5*` |
+| 16 | Debian 12 sway 焦点边界（失焦/回焦后继续提交） | **SKIP** | 完成一次 IME 提交后切工作区（`workspace 2`/`workspace 1`）或新开 foot 窗口，sway 1.7/wlroots 0.15.1 在 `libwlroots.so.10` segfault（dmesg `sway[4291]: segfault at fc ... in libwlroots.so.10`；`wtype: Wayland connection failed`；应用 `Io error: Broken pipe`）；回焦后未取得提交证据，见 `sway-fcitx5-focus.txt` |
+| 17 | Debian 12 sway 真实 evdev/uinput 注入 / 物理键盘 | **SKIP** | guest 无 `/dev/uinput`、内核无 `CONFIG_INPUT_UINPUT`（`modprobe uinput` 失败，`ydotool` `failed to open uinput device` exit 134）；headless sway 只有 headless 后端。第 15 行 PASS 仅基于 wtype 虚拟键盘（已由 fcitx5/应用协议日志证明经过 input-method-v2 + text-input-v3，未绕过 IME），不等同于 evdev/uinput/物理键盘验收 |
+
+说明：第 9 行原“真实 GNOME 用户会话 / 物理键盘 / 其他合成器”仍保持 **UNVERIFIED**；
+其中其他合成器部分由第 15–17 行补充了 Debian 12 sway 1.7（仅 headless + wtype 虚拟
+键盘）；weston/KDE、真实 GNOME 用户会话、物理/uinput 注入与第 16 行的焦点边界仍未验证。
 
 ## 3. 精确命令
 
@@ -179,6 +214,30 @@ XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11-postrime-pinyin \
 
 三条都不使用 RIME 配置目录，用来证明安装 `fcitx5-rime`/`librime-data` 和新增 RIME
 harness 没有破坏既有 pinyin/ibus 行。
+
+### 3.9 Debian 12 KVM + headless sway + fcitx5 pinyin（Wayland）
+
+```bash
+# guest，安装一次（sway 依赖会带入 foot/swaybg 等；不安装 Xwayland）
+sudo apt-get update
+sudo apt-get install -y sway wayland-utils grim wtype ydotool python3-dbus
+
+# host：把当前构建二进制送进 guest
+scp -i .tmp/kvm/vm-debian/id_ed25519 -P 2223 \
+  dist/xtervo-sliced tester@127.0.0.1:/tmp/xtervo-sway
+
+# guest：运行（默认 stdout 即 PASS=24 FAIL=0 SKIP=0）
+XTERVO_E2E_WAYLAND_DEBUG=1 XTERVO_BIN=/tmp/xtervo-sway \
+  XTERVO_E2E_OUT=/tmp/e2e-wl-sway-final timeout 150 /tmp/e2e_wayland_sway.sh
+```
+
+脚本使用私有 `dbus-run-session`、私有 HOME/XDG 与私有 fcitx5 profile
+（`DefaultIM=pinyin`），sway 配置 `xwayland disable`，注入后用协议日志断言：
+`wayland-info` 必须广播 `zwp_text_input_manager_v3`、`zwp_input_method_manager_v2`、
+`zwp_virtual_keyboard_manager_v1`；缺协议/缺 fcitx5 waylandim+pinyin addon 时 SKIP
+（exit 2）；fcitx5/input-method 日志必须显示键盘抓取 + `commit_string("你好")`，
+应用必须出现 `[ime] "你好"` 与 UTF-8 字节；若 wtype 裸键绕过 IME（fcitx5 无按键/
+提交）则 SKIP（exit 2）不伪 PASS。脚本不含焦点边界步骤（见第 16 行与 4.9）。
 
 ## 4. 逐行细节
 
@@ -385,6 +444,64 @@ Guest 用户 `~/.config/fcitx5/profile` 在安装/运行前后 sha256 都是
 （`DefaultIM=keyboard-us`）；没有创建 `~/.local/share/fcitx5` 或 `~/.config/rime`；
 运行结束后无残留 fcitx5/gnome-shell/ibus-daemon/Xvfb/xtervo e2e 进程。
 
+### 4.9 Debian 12 sway + fcitx5 pinyin（PASS）与阻断边界（SKIP）
+
+`/tmp/e2e-wl-sway-final` 的运行结果：
+
+```text
+结果：PASS=24 FAIL=0 SKIP=0
+```
+
+**协议可用性**：`wayland-info` 明确列出
+
+```text
+interface: 'zwp_input_method_manager_v2',                version:  1, name: 19
+interface: 'zwp_text_input_manager_v3',                  version:  1, name: 20
+interface: 'zwp_virtual_keyboard_manager_v1',            version:  1, name: 32
+```
+
+**提交链路证据**（不是 XIM/XWayland 替代；wtype 也没有绕过 IME）：
+
+```text
+fcitx5.log:
+  72:  Loaded addon waylandim
+  247: [3182442.140] zwp_input_method_keyboard_grab_v2@5.key(20, 0, 1, 1)
+  360: [3183063.844]  -> zwp_input_method_v2@15.commit_string("你好")
+app.log（同时开启 WAYLAND_DEBUG=1）:
+  432: [platform] ui_backend=wayland (winit raw handle confirmed) ... xwayland=false
+  696: [3182942.359] zwp_text_input_v3@18.preedit_string("ni hao", 0, 6)
+  708: [3183064.098] zwp_text_input_v3@18.commit_string("你好")
+  715: [ime] "你好"
+  717: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+sway.log:
+  80: New xdg_shell toplevel title='e2e-wl-sway' app_id='xtervo'
+  103: adding virtual keyboard: '0:0:virtual_keyboard'
+  105+: sway/input/text_input.c:161 Text input committed update
+```
+
+`sway-fcitx5-commit.png`（grim）显示终端里的 `你好`。合成器未启动 Xwayland
+（`xwayland disable`，app 日志 `xwayland=false`），应用走 `winit-software`。
+
+**注入方式与 uinput 边界（第 17 行 SKIP）**：guest 内核缺少 `CONFIG_INPUT_UINPUT`，
+无 `/dev/uinput`，`modprobe uinput` 失败，`ydotool type hi` 以
+`failed to open uinput device` 退出 134；且 `WLR_BACKENDS=headless` 没有 libinput
+后端。因此本行只能用 `wtype` 的 `zwp_virtual_keyboard_manager_v1` 注入合成 seat0
+键盘（一次调用发 `"nnihao "`，前导 n 用于吸收虚拟键盘加入/移除焦点周期的首键）。
+这**不是** evdev/uinput/物理键盘验收；但 fcitx5 `input_method_keyboard_grab_v2`
+与 `commit_string`、应用 `zwp_text_input_v3.preedit_string`/`commit_string` 日志
+证明该路径确实经过 sway input-method-v2 与 text-input-v3，而非裸键绕过。应用 PTY
+只收到一次 UTF-8 提交，无裸拼音/哑键写入。
+
+**焦点边界（第 16 行 SKIP）**：完成一次 IME 提交后，用
+`swaymsg workspace 2` → `swaymsg workspace 1` 或打开第二个 Wayland 窗口 foot
+（floating/tiled 都试过），应用收到 `[focus] focused=false/true` 后 sway 1.7 /
+wlroots 0.15.1 在 `libwlroots.so.10` segfault，dmesg 记录
+`sway[4291]: segfault at fc ... in libwlroots.so.10[...]`，随后 `wtype` 报
+`Wayland connection failed`、应用 `Io error: Broken pipe`，无法验证回焦后继续提交。
+隔离探测：未提交 IME 前做相同工作区切换 sway 存活；`xtervo` 不启 fcitx5 时焦点
+切换也存活。该崩溃位于 libwlroots，未定位到可做最小修复的产品代码问题，故本轮
+不改产品代码并把焦点边界记为 SKIP。详见 `sway-fcitx5-focus.txt`。
+
 ## 5. 证据路径
 
 ### 5.1 提交进仓库的副本
@@ -405,6 +522,8 @@ Guest 用户 `~/.config/fcitx5/profile` 在安装/运行前后 sha256 都是
 | `wayland-rime.txt`, `wayland-rime-run.txt`, `wayland-rime-commit.png` | Wayland RIME 行（text-input-v3 提交 + 激活证据） |
 | `x11-rime.txt`, `x11-rime-run.txt`, `x11-rime-preedit.png`, `x11-rime-commit.png` | X11 XIM RIME 行（独立回归，非 Wayland） |
 | `post-rime-baseline.txt`, `post-rime-fcitx5-run.txt`, `post-rime-ibus-run.txt`, `post-rime-x11-pinyin-run.txt` | 安装 RIME 后基线复跑 |
+| `sway-fcitx5.txt`, `sway-fcitx5-run.txt`, `sway-fcitx5-commit.png` | Debian 12 sway 1.7 + fcitx5 pinyin text-input-v3 提交（PASS）、协议/日志/uinput 限制 |
+| `sway-fcitx5-focus.txt` | sway 焦点边界尝试证据（libwlroots segfault，SKIP 第 16 行） |
 
 ### 5.2 Host 原始副本（gitignored）
 
@@ -428,6 +547,17 @@ e2e-wl-postrime-pinyin/ e2e-wl-postrime-ibus/ e2e-x11-postrime-pinyin/
 postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
 ```
 
+Sway 轮（`agent/ime-sway`）host 原始副本
+`.logs/kvm-ime/2026-12-14-ime-sway/`：
+
+```text
+e2e-wl-sway-final/   app.log, fcitx5.log, sway.log, environment.txt, wayland-info.txt,
+                     ime-state.txt, sway-tree-initial.txt, shots/sway-fcitx5-commit.png
+focus-ws/            焦点切换失败尝试的 app.log, sway.log, wtype.log
+sway-fcitx5-run.txt  harness stdout
+guest-state.txt      guest 版本、dmesg segfault、残留进程/真实配置核对
+```
+
 ### 5.3 Guest 原始路径（`/tmp`，重启会丢）
 
 ```text
@@ -439,6 +569,9 @@ postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
 /tmp/e2e-x11-rime3/        RIME X11 XIM 主证据
 /tmp/e2e-wl-postrime-pinyin/ /tmp/e2e-wl-postrime-ibus/ /tmp/e2e-x11-postrime-pinyin/
                            安装 RIME 后基线复跑
+/tmp/xtervo-sway           Debian sway 行被测二进制（sha256 6c9d58de...）
+/tmp/e2e-wl-sway-final/    Debian 12 sway 主证据（PASS=24）
+/tmp/e2e-wl-sway-ws/       焦点边界失败尝试证据（SKIP）
 ```
 
 ## 6. 明确未验证 / 非声明
@@ -450,7 +583,10 @@ postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
 - Wayland RIME 的候选/preedit 视觉（第 14 行 SKIP；`x11-rime-preedit.png` 只是 X11）；
 - Settings / 命令面板 / 搜索框覆盖层的 IME 焦点边界；
 - 真实 GNOME 用户会话（非 headless）、物理键盘、真实 seat；
-- sway / weston / KDE 等其他合成器；
+- sway/Wayland 上的 Settings / 命令面板覆盖层焦点边界；
+- weston / KDE 等其他合成器；sway 仅验证了 headless 合成器 + wtype 虚拟键盘路径
+  （第 15 行 PASS）；sway 焦点边界（第 16 行）、真实 evdev/uinput/物理键盘（第 17 行）
+  与 sway 候选窗/preedit 像素可见性未验证；
 - ibus、fcitx5（pinyin/RIME luna_pinyin）以外的 Wayland IME；RIME 其他 schema、
   用户词典/同步、候选词顺序定制未测；
 - X11 + ibus；X11 + RIME 只能算 X11 XIM 回归，不能作为 Wayland 验收；
@@ -485,6 +621,13 @@ postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
   缺少 RIME addon/数据或未激活时 SKIP（exit 2），不写 guest 真实配置。
 - 证据与环境文档：`docs/evidence/ime-matrix-2026-12-14/` 新增
   `wayland-rime*`、`x11-rime*`、`post-rime-*`；`environment.txt` 增加 RIME 包版本附录。
+- `scripts/e2e_wayland_sway.sh`（新增，`agent/ime-sway`）：Debian 12 headless sway
+  1.7/wlroots 0.15.1 独立行；私有 XDG/DBus/fcitx5 profile、`xwayland disable`；
+  断言 `zwp_text_input_manager_v3` + `zwp_input_method_manager_v2` + virtual keyboard
+  协议、fcitx5 waylandim/pinyin addon、winit Wayland 窗口、fcitx5 input-method 键盘
+  抓取与 `commit_string("你好")`、应用 `[ime] "你好"` + UTF-8 字节、无裸拼音/哑键
+  写入、grim 截图；协议/addon 缺失或 wtype 绕过 IME 时 SKIP（exit 2）。
+  证据文档新增 `sway-fcitx5*`；`environment.txt` 增加 Debian sway 附录。
 - 未改产品 Rust/Slint 代码。
 
 ## 8. 复跑顺序
@@ -499,6 +642,7 @@ postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
 5) Wayland fcitx5 附加          -> PASS=23 FAIL=0 SKIP=2
 6) Wayland ibus                 -> PASS=11 FAIL=0 SKIP=0
 7) X11 XIM pinyin 基线          -> PASS（exit 0）
+8) Debian 12 sway + fcitx5       -> PASS=24 FAIL=0 SKIP=0（仅 wtype，uinput/焦点边界 SKIP）
 ```
 
 如果 RIME 行缺少 addon/数据或 RIME 未激活，脚本按 SKIP 退出（exit 2），不要把它
