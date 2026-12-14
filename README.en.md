@@ -302,9 +302,13 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 
 > As of 2026-12-14, **3 of the original 7 remaining limitations are done**
 > (settings control-level focus, multi-page atlas, session v3 scrollback/screen
-> restore). **Four large items remain**: ligatures/shaping + COLR/SVG, native
-> Wayland cross-window DnD, the IME device matrix, and release/distribution.
-> Other bullets below are platform boundaries or implemented behavior, not TODOs.
+> restore). **Three are partial**: shaping + COLR/SVG (A/B/C landed; COLR v1/SVG
+> not done), the IME matrix (Ubuntu KVM Wayland fcitx5/ibus + Debian X11 verified;
+> other rows unverified), and release (local packaging/container/signature
+> verification done; account publishing and Flatpak build not done). Native
+> Wayland cross-window DnD remains blocked upstream by winit/Slint (decision doc
+> plus an off-by-default same-process approximation). Other bullets below are
+> platform boundaries or implemented behavior, not TODOs.
 
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
   persistent frames: `Image` is only a refcount clone, no per-frame full
@@ -345,9 +349,12 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 - Terminal fonts can be chosen from installed monospace families; the bundled
   JetBrains Mono and DejaVu are fallbacks. Chinese automatically falls back to
   WenQuanYi Micro Hei / Droid / Noto CJK. Color emoji are enabled by default (Noto
-  Color Emoji CBDT/CBLC/sbix; disable with `XTERVO_COLOR_EMOJI=0`). Ligatures and
-  script shaping are not supported yet; COLR/SVG color emoji still fall back to
-  monochrome/placeholder.
+  Color Emoji CBDT/CBLC/sbix; disable with `XTERVO_COLOR_EMOJI=0`). Opt-in primary
+  ASCII ligature shaping is available on GPU (`XTERVO_GPU_LIGATURES=1`) and CPU
+  (`XTERVO_CPU_LIGATURES=1`), default off. COLR v0 and CBDT/CBLC/sbix PNG color
+  glyphs are supported (GPU uses a lazy separate RGBA color atlas, 8 MiB total by
+  default); **COLR v1 paint graphs and SVG are not implemented** and still fall
+  back to monochrome/placeholder.
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
   input has been tested with GNOME 46 + fcitx5 (pinyin); ibus-libpinyin and X11 fcitx5
   XIM have also been regressed separately. Uncovered rows such as Wayland

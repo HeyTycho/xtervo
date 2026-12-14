@@ -1,18 +1,19 @@
 # 剩余已知限制落地计划
 
-更新时间：2026-12-14（Wayland DnD 取证）
-范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas 已完成；
-跨窗口 X11 已完成（Wayland DnD 仍缺）、发布本地打包/容器验收与 Flatpak 元数据已完成
-（公开发布/账号/密钥/Flatpak 构建仍缺）。
-当前 **4 个未完成大项**：shaping+COLR/SVG、Wayland DnD、IME 矩阵、发布。
-滚动恢复已接线（session v3 opt-in；实现与剩余验收见 `docs/SCROLLBACK_RESTORE_PLAN.md`）。
+更新时间：2026-12-14（shaping Slice C / scrollback v3 收口）
+范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas、滚动恢复
+v3（opt-in）已完成；跨窗口 X11 已完成（Wayland 原生 DnD 上游阻塞，见
+`docs/WAYLAND_DND_DECISION.md`）；shaping Slice A/B/C 已实现（COLR v1/SVG
+Slice D 未做）；IME 矩阵已完成 Ubuntu KVM Wayland fcitx5/ibus 与 Debian X11
+行（RIME/KDE/sway/真实会话待测）；本地发布打包/容器验收/签名验签/Flatpak
+元数据已完成（账号发布、真实签名 key、Flatpak 构建仍缺）。
 Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
 
 ## 顺序
 
 1. ~~设置控件级焦点~~（已完成）
-2. 滚动历史/屏幕恢复（M，core + session）
-3. 连字/shaping + COLR/SVG（L，渲染核心）
+2. ~~滚动历史/屏幕恢复~~（已完成，session v3 opt-in）
+3. 连字/shaping + COLR/SVG（A/B/C 已完成；Slice D COLR v1/SVG 未做）
 4. ~~多页 atlas~~（已完成，默认 4 页 texture array）
 5. 跨窗口 Tab（L，X11 DnD；Wayland 上游）
 6. IME 矩阵（验证，需真机）

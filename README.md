@@ -290,9 +290,12 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 ## 已知限制
 
 > 截至 2026-12-14：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
-> atlas、滚动历史/屏幕恢复 v3），**4 个未完成大项**：连字 shaping + COLR/SVG、
-> 原生 Wayland 跨窗口 DnD、IME 矩阵、发布分发。其余条目是平台边界或已实现
-> 行为说明，不是待办。
+> atlas、滚动历史/屏幕恢复 v3）；**3 项部分完成**：连字 shaping + COLR/SVG
+> （A/B/C 已落地，COLR v1/SVG 未做）、IME 矩阵（Ubuntu KVM Wayland
+> fcitx5/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
+> 验签已验证，账号发布与 Flatpak 构建未做）；原生 Wayland 跨窗口 DnD 仍受
+> winit/Slint 上游限制（有决策文档与默认关闭的同进程近似）。其余条目是平台
+> 边界或已实现行为说明，不是待办。
 
 - 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认有 `/dev/dri` 走 Skia/GL/WGPU，
@@ -313,8 +316,10 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）。GPU-native 路径可用
   `XTERVO_GPU_LIGATURES=1` 开启主字体 ASCII 连字 shaping（默认关；关闭时与
   逐字符路径逐字节一致）；CPU 回退路径提供同样的可选主字体 shaping（默认关），
-  用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR/COLRv1/SVG
-  彩色 emoji 仍会回落单色/占位。
+  用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR v0 与
+  CBDT/CBLC/sbix PNG 彩色 emoji 已支持（GPU 使用独立、按需分配的 RGBA color
+  atlas，默认总常驻 8 MiB；`XTERVO_COLOR_EMOJI=0` 可关）；**COLR v1 paint graph
+  与 SVG 尚未实现**，仍回落单色/占位。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
   ibus-libpinyin 与 X11 fcitx5 XIM 也已单独回归，Wayland 候选窗可见性和 Settings 焦点边界
@@ -330,7 +335,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   输出之前完成。损坏/缺字段的单个 leaf 历史只丢该 pane，布局与其它窗口继续。
   资源上限：单 leaf 压缩 512 KiB / 解压 8 MiB，整次会话写入 1,000,000 cells /
   恢复解压 32 MiB（跨所有窗口共享），session.json 与 `.bak` 文件 32 MiB；
-  手动重启的 actor 导出/编码在后台并发进行且有界等待，不阻塞 UI。
+  手动重启的 actor 导出/编码在后台逐个进行且有界等待，不阻塞 UI；任一时刻最多
+  一份未编码快照，并按剩余会话 cell 预算请求历史。
   Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
   `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
