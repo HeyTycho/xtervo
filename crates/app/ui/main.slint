@@ -2478,7 +2478,8 @@ export component MainWindow inherits Window {
     in-out property <int> drop-gap: -1;
     in-out property <bool> drop-valid: false;
     in property <int> pinned-count: 0;
-    callback tab-reorder(int, length, length);
+    // 第 4 个参数：释放点是否在窗口外（Wayland 近似 tear-off 用；X11 忽略）。
+    callback tab-reorder(int, length, length, bool);
     callback tab-drag-move(int, length, length);
     callback tab-drag-cancelled();
     // 单个 Tab 的右键菜单（窗口坐标）
@@ -3448,6 +3449,12 @@ export component MainWindow inherits Window {
                                     let was-drag = root.drag-active;
                                     let final-x = root.drag-x;
                                     let moved = Math.abs(root.drag-x - root.drag-start) > 6px;
+                                    // 释放点换算到窗口坐标：Wayland 合成器在隐式
+                                    // grab 期间仍把窗口外坐标送进来（实测可为负）。
+                                    let up-win-x = self.absolute-position.x + self.mouse-x;
+                                    let up-win-y = self.absolute-position.y + self.mouse-y;
+                                    let released-outside = up-win-x < 0px || up-win-y < 0px
+                                        || up-win-x > root.width || up-win-y > root.height;
                                     root.drag-tab = -1;
                                     root.drag-active = false;
                                     root.drop-index = -1;
@@ -3455,7 +3462,7 @@ export component MainWindow inherits Window {
                                     root.drop-valid = false;
                                     // 只有真的拖动过才接管；否则放行给 clicked / double-clicked
                                     if (was-drag || moved) {
-                                        root.tab-reorder(i, final-x, root.drag-strip-w);
+                                        root.tab-reorder(i, final-x, root.drag-strip-w, released-outside);
                                         return EventResult.accept;
                                     }
                                     return EventResult.reject;
