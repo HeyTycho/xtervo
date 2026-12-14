@@ -299,11 +299,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Known limitations
 
-> As of 2026-12-14, **2 of the original 7 remaining limitations are done**
-> (settings control-level focus, multi-page atlas). **Five large items remain**:
-> scrollback/screen restore, ligatures/shaping + COLR/SVG, native Wayland
-> cross-window DnD, the IME device matrix, and release/distribution. Other
-> bullets below are platform boundaries or implemented behavior, not TODOs.
+> As of 2026-12-14, **3 of the original 7 remaining limitations are done**
+> (settings control-level focus, multi-page atlas, session v3 scrollback/screen
+> restore). **Four large items remain**: ligatures/shaping + COLR/SVG, native
+> Wayland cross-window DnD, the IME device matrix, and release/distribution.
+> Other bullets below are platform boundaries or implemented behavior, not TODOs.
 
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
   persistent frames: `Image` is only a refcount clone, no per-frame full
@@ -357,11 +357,17 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   focus chain is implemented. Dynamic list rows still require Tab; read-only path and
   socket rows highlight without stealing keyboard focus.
 - Session snapshots restore layout/geometry/title/cwd/profile association and pinned
-  tabs, but not scrollback, screen contents, or running processes.
-  With `restore_session_on_startup=true` autosave runs every 2s; unclean exits are
-  detected via a running marker and restored. Session v2 stores geometry/maximized/
-  active_tab/tabs for all windows; a corrupt primary falls back to the previous `.bak`.
-  SSH/Serial/Telnet do not reconnect automatically.
+  tabs, but not running processes. Screen/scrollback contents are off by default;
+  enabling "Restore scrollback and screen" (`restore_scrollback=true`) makes a clean
+  exit save each pane's visible screen plus bounded history (0–2000 lines, 500 by
+  default) into session v3 as gzip+base64, restored before any PTY output. The
+  snapshot and its `.bak` are unencrypted on disk (and may contain secrets), and a
+  hard crash may miss the latest history. With `restore_session_on_startup=true`
+  autosave runs every 2s (layout-only, never blocking the UI); unclean exits are
+  detected via a running marker and restored. Session v3 stores geometry/maximized/
+  active_tab/tabs for all windows plus the optional per-pane scrollback; a corrupt
+  primary falls back to the previous `.bak`. SSH/Serial/Telnet do not reconnect
+  automatically.
 - SSH/Serial/Telnet profiles are not reconnected by session restore (the user must open
   them explicitly, avoiding connections at startup); they are restored as a plain shell
   with the tab title/layout/cwd preserved.

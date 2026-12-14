@@ -2140,6 +2140,10 @@ export component MainWindow inherits Window {
     in-out property <string> cfg-close-action: "end";
     /// 启动时自动恢复上次退出快照（默认关 = 保持旧行为）。
     in-out property <bool> cfg-restore-session: false;
+    /// session v3：退出/手动保存时同时保存屏幕 + 有界滚动历史（默认关，隐私优先）。
+    in-out property <bool> cfg-restore-scrollback: false;
+    /// 每个 pane 保存/恢复的历史行数（0–2000；0 = 只恢复可见屏）。
+    in-out property <int> restore-scrollback-lines: 500;
     /// SESS-006：恢复边界文案（布局/cwd/本地 Profile 会恢复；进程/历史/远端连接不会）。
     in-out property <string> restore-note: "";
     in-out property <bool> cfg-sidebar-visible: false;
@@ -2205,6 +2209,8 @@ export component MainWindow inherits Window {
     callback toggle-confirm-close();
     callback set-close-action(string);
     callback toggle-restore-session();
+    callback toggle-restore-scrollback();
+    callback bump-restore-scrollback(int);
     callback toggle-confirm-paste();
     callback set-right-click(string);
     callback toggle-paste-middle();
@@ -6325,6 +6331,26 @@ export component MainWindow inherits Window {
                                     focus-token: "terminal.behavior.restore-session";
                                     on: root.cfg-restore-session;
                                     toggled => { root.toggle-restore-session(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Restore scrollback and screen", "恢复滚动历史与屏幕内容");
+                                description: Lang.t("Save terminal text (may contain passwords or tokens) into the unencrypted session file on clean exit. Off by default; only used together with session restore.", "正常退出时把终端文本（可能含密码/令牌）写入未加密的 session 文件。默认关闭；只在会话恢复开启时生效。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-scrollback";
+                                    on: root.cfg-restore-scrollback;
+                                    toggled => { root.toggle-restore-scrollback(); }
+                                }
+                            }
+                            SettingField {
+                                label: Lang.t("Restored history lines", "恢复的历史行数");
+                                control-width: 200px;
+                                description: Lang.t("Per pane, 0–2000. 0 keeps only the visible screen; oldest lines are dropped first.", "每个窗格 0–2000 行；0 只保存可见屏，超出时先丢最旧历史。");
+                                Stepper {
+                                    focus-token: "terminal.behavior.restore-scrollback-lines";
+                                    text: Lang.t("\{root.restore-scrollback-lines} lines", "\{root.restore-scrollback-lines} 行");
+                                    minus => { root.bump-restore-scrollback(-100); }
+                                    plus => { root.bump-restore-scrollback(100); }
                                 }
                             }
                             Text {

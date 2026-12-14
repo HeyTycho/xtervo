@@ -81,10 +81,11 @@ use x11rb::connection::Connection;
 use x11rb::rust_connection::RustConnection;
 use xtervo_core::{
     link::{is_allowed_uri, strip_path_position},
-    spawn, spawn_with_transport, Backend, ClipboardRequest, ClipboardSelection, CoreEvent, Frame,
-    IipIgnoreReason, IipNotice, LinkKind, Modifiers, MouseAction, MouseButton, MouseEvent,
-    Notification, Palette as TermPalette, PaneConfig, PaneHandle, ProgressState, ScrollPosition,
-    SearchHit, SearchOptions, ShellMark, Theme, UiColors, WakeSignal,
+    spawn, spawn_with_scrollback, spawn_with_transport, Backend, ClipboardRequest,
+    ClipboardSelection, CoreEvent, Frame, IipIgnoreReason, IipNotice, LinkKind, Modifiers,
+    MouseAction, MouseButton, MouseEvent, Notification, Palette as TermPalette, PaneConfig,
+    PaneHandle, ProgressState, ScrollPosition, ScrollbackSnapshot, SearchHit, SearchOptions,
+    ShellMark, Theme, UiColors, WakeSignal,
 };
 
 use crate::config::{
@@ -2160,6 +2161,8 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-close", en: "Confirm before closing", zh: "关闭前确认", keywords: "confirm close window exit 确认 关闭" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.close-action", en: "When closing a tab", zh: "关闭标签时会话", keywords: "close tab session end background detach keep 关闭 标签 会话 后台 保留" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback", en: "Restore scrollback and screen", zh: "恢复滚动历史与屏幕内容", keywords: "restore scrollback screen history session privacy plaintext text 恢复 滚动 历史 屏幕 隐私 明文" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback-lines", en: "Restored history lines", zh: "恢复的历史行数", keywords: "restore scrollback history lines limit 500 2000 恢复 历史 行数 上限" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-paste", en: "Confirm multi-line paste", zh: "多行粘贴前确认", keywords: "paste multiline confirm 粘贴 确认 多行" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.right-click", en: "Right click", zh: "右键", keywords: "right click menu paste clipboard 右键" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.paste-middle", en: "Paste on middle-click", zh: "中键粘贴", keywords: "middle click paste 中键 粘贴" },
@@ -4312,6 +4315,15 @@ fn reconfig_summary(old: &Config, new: &Config) -> ReconfigSummary {
         "quake_geometry",
     );
 
+    // 退出捕获时才读取：热更即可，不需要重启或新 pane。
+    hot(
+        old.restore_scrollback != new.restore_scrollback,
+        "restore_scrollback",
+    );
+    hot(
+        old.restore_scrollback_lines != new.restore_scrollback_lines,
+        "restore_scrollback_lines",
+    );
     if old.scrollback != new.scrollback || old.scrollback_unlimited != new.scrollback_unlimited {
         s.new_pane.push("scrollback");
     }
@@ -4568,6 +4580,10 @@ fn sync_reload_ui(st: &mut AppState) {
         .set_cfg_close_action(st.cfg.borrow().close_action.as_str().into());
     st.ui
         .set_cfg_restore_session(st.cfg.borrow().restore_session_on_startup);
+    st.ui
+        .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
+    st.ui
+        .set_restore_scrollback_lines(st.cfg.borrow().effective_restore_scrollback_lines() as i32);
     st.ui
         .set_cfg_confirm_paste(st.cfg.borrow().confirm_multiline_paste);
     st.ui
@@ -5379,8 +5395,59 @@ fn create_pane(
     rect: Rect,
     cwd: Option<PathBuf>,
     profile: Option<&profile::Profile>,
+    askpass: Option<askpass::Askpass>,
+    native_key_passphrase: Option<String>,
+) -> std::io::Result<PaneRuntime> {
+    create_pane_inner(
+        st,
+        id,
+        rect,
+        cwd,
+        profile,
+        askpass,
+        native_key_passphrase,
+        None,
+    )
+}
+
+/// 会话 v3：创建 pane 时先恢复屏幕/滚动历史，再启动 PTY 输出。
+///
+/// `restore` 只在本地 PTY 路径（普通 shell / local Profile）生效；远程/插件
+/// transport 不会自动建连，它们拿到的是普通空屏。快照与最终网格尺寸不符时
+/// core 会拒绝恢复并回退空屏，不阻塞 pane 创建。
+#[allow(clippy::too_many_arguments)]
+fn create_pane_with_scrollback(
+    st: &AppState,
+    id: PaneId,
+    rect: Rect,
+    cwd: Option<PathBuf>,
+    profile: Option<&profile::Profile>,
+    askpass: Option<askpass::Askpass>,
+    native_key_passphrase: Option<String>,
+    restore: Option<ScrollbackSnapshot>,
+) -> std::io::Result<PaneRuntime> {
+    create_pane_inner(
+        st,
+        id,
+        rect,
+        cwd,
+        profile,
+        askpass,
+        native_key_passphrase,
+        restore,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pane_inner(
+    st: &AppState,
+    id: PaneId,
+    rect: Rect,
+    cwd: Option<PathBuf>,
+    profile: Option<&profile::Profile>,
     mut askpass: Option<askpass::Askpass>,
     native_key_passphrase: Option<String>,
+    restore: Option<ScrollbackSnapshot>,
 ) -> std::io::Result<PaneRuntime> {
     // pane id 可能被重连复用；旧 GPU 纹理不能跨会话复用。
     gpu_present::forget(id);
@@ -5599,7 +5666,16 @@ fn create_pane(
                 );
                 spawn_with_transport(config, Backend::Plugin(Box::new(transport)))?
             }
-            None => spawn(config)?,
+            None => match restore {
+                Some(snapshot) => {
+                    eprintln!(
+                        "[session] pane={id} 预载滚动历史 {}x{}（restore 先于读线程启动）",
+                        snapshot.cols, snapshot.rows
+                    );
+                    spawn_with_scrollback(config, snapshot)?
+                }
+                None => spawn(config)?,
+            },
         }
     };
 
@@ -10717,7 +10793,19 @@ fn restore_pane_launch(
 
 /// 按快照恢复一个 Tab（新 Pane、新 shell）；失败时清理半成品。
 /// 返回插入后的 workspace 下标（调用方用于设置 active / 重开最近关闭）。
+///
+/// 关闭的 Tab/工作区恢复也走这里（快照没有 scrollback，行为不变）；一次会话
+/// 恢复由 [`restore_window_snapshot`] 传共享解压预算，防止 32 MiB 总上限被
+/// 每个 Tab 单独放大。
 fn restore_tab_snapshot(st: &mut AppState, tab_snap: &session::TabSnapshot) -> Option<usize> {
+    restore_tab_snapshot_with_budget(st, tab_snap, &mut session::ScrollbackDecodeBudget::new())
+}
+
+fn restore_tab_snapshot_with_budget(
+    st: &mut AppState,
+    tab_snap: &session::TabSnapshot,
+    decode_budget: &mut session::ScrollbackDecodeBudget,
+) -> Option<usize> {
     let cwds = tab_snap.tree.leaf_cwds();
     let profiles = tab_snap.tree.leaf_profiles();
     let ids: Vec<PaneId> = (0..cwds.len()).map(|_| st.shared.alloc_pane_id()).collect();
@@ -10725,17 +10813,32 @@ fn restore_tab_snapshot(st: &mut AppState, tab_snap: &session::TabSnapshot) -> O
         eprintln!("[session] 布局与 pane 数量不符，跳过该标签");
         return None;
     };
+    // 快照是按每个 pane 的真实网格导出的。恢复时必须用同一布局算出的叶子
+    // 矩形创建 Term，否则整窗尺寸会把所有历史判成 DimensionMismatch 丢弃。
+    let mut rects: Vec<(PaneId, Rect)> = Vec::new();
+    root.layout(st.content, &mut rects);
+    // opt-in 关闭时这里直接返回全 None（不读 blob），行为与旧版一致。
+    let restore_enabled = st.cfg.borrow().restore_scrollback;
+    let scrollbacks =
+        session::decode_leaf_scrollbacks(&tab_snap.tree, restore_enabled, decode_budget);
     let mut created = 0;
     for (i, cwd) in cwds.iter().enumerate() {
+        let scrollback = scrollbacks.get(i).cloned().flatten();
         let (profile, askpass) = restore_pane_launch(st, profiles.get(i).copied().flatten());
-        match create_pane(
+        let rect = rects
+            .iter()
+            .find(|(pane, _)| *pane == ids[i])
+            .map(|(_, rect)| *rect)
+            .unwrap_or(st.content);
+        match create_pane_with_scrollback(
             st,
             ids[i],
-            st.content,
+            rect,
             cwd.as_ref().map(PathBuf::from),
             profile.as_ref(),
             askpass,
             None,
+            scrollback,
         ) {
             Ok(rt) => {
                 st.panes.insert(ids[i], rt);
@@ -10801,8 +10904,36 @@ fn reopen_closed_tab(st: &mut AppState) {
     );
 }
 
-/// 只收集布局 tabs（多窗口 v2 快照用；窗口几何由 WindowRuntime 补）。
+/// 只收集布局 tabs（autosave/关窗/恢复后写盘用；窗口几何由 WindowRuntime 补）。
+///
+/// 不导出 scrollback：autosave 每 2s 一次，不能为历史去同步等 actor。滚动
+/// 历史只在退出/手动 Restart Session 时由
+/// [`capture_tabs_snapshot_with_scrollback`] 导出。
 fn capture_tabs_snapshot(st: &AppState) -> Vec<session::TabSnapshot> {
+    capture_tabs_snapshot_inner(st, None, &mut session::ScrollbackEncodeBudget::new())
+}
+
+/// 退出/手动保存：布局/cwd/Profile 之外，再导出每个 leaf 的屏幕 + 有界历史。
+///
+/// `budget` 跨窗口共享（session 总单元格预算），调用方必须在整次会话捕获里
+/// 复用同一个 budget，避免每个窗口各自 1M cells 撑大文件。
+fn capture_tabs_snapshot_with_scrollback(
+    st: &AppState,
+    lines: usize,
+    budget: &mut session::ScrollbackEncodeBudget,
+) -> Vec<session::TabSnapshot> {
+    capture_tabs_snapshot_inner(
+        st,
+        Some(session::clamp_restore_scrollback_lines(lines)),
+        budget,
+    )
+}
+
+fn capture_tabs_snapshot_inner(
+    st: &AppState,
+    scrollback_lines: Option<usize>,
+    scrollback_budget: &mut session::ScrollbackEncodeBudget,
+) -> Vec<session::TabSnapshot> {
     let mut tabs = Vec::with_capacity(st.ws.tabs.len());
     for tab in &st.ws.tabs {
         let Some(root) = tab.root.as_ref() else {
@@ -10822,12 +10953,55 @@ fn capture_tabs_snapshot(st: &AppState) -> Vec<session::TabSnapshot> {
             profiles.insert(*id, st.panes.get(id).and_then(|rt| rt.profile_id));
         }
         let focused = ids.iter().position(|id| *id == tab.focused).unwrap_or(0);
+        let mut tree = session::Tree::from_node_with_profiles(root, &cwds, &profiles);
+        if let Some(lines) = scrollback_lines {
+            let mut blobs = Vec::with_capacity(ids.len());
+            for id in &ids {
+                let Some(rt) = st.panes.get(id) else {
+                    blobs.push(None);
+                    continue;
+                };
+                match rt.handle.export_scrollback(lines) {
+                    Ok(snapshot) => {
+                        match session::ScrollbackBlob::encode(&snapshot, scrollback_budget) {
+                            Ok(blob) => {
+                                eprintln!(
+                                    "[session] pane={id} scrollback: history={} visible={} truncated={} bytes={}",
+                                    snapshot.history.len(),
+                                    snapshot.visible.len(),
+                                    blob.truncated_history,
+                                    blob.data.len()
+                                );
+                                blobs.push(Some(blob));
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[session] pane={id} scrollback 丢弃（编码失败）: {error}"
+                                );
+                                blobs.push(None);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[session] pane={id} scrollback 导出失败，跳过: {error}");
+                        blobs.push(None);
+                    }
+                }
+            }
+            if !tree.attach_scrollbacks(&blobs) {
+                eprintln!(
+                    "[session] scrollback 叶子数不一致（{} != {}），本次不保存历史",
+                    blobs.len(),
+                    tree.leaf_count()
+                );
+            }
+        }
         tabs.push(session::TabSnapshot {
             title: tab.title.clone(),
             focused,
             pinned: tab.pinned,
             title_locked: tab.title_locked,
-            tree: session::Tree::from_node_with_profiles(root, &cwds, &profiles),
+            tree,
         });
     }
     tabs
@@ -10837,7 +11011,17 @@ fn capture_tabs_snapshot(st: &AppState) -> Vec<session::TabSnapshot> {
 fn restart_session(st: &mut AppState) {
     // 当前窗口的 AppState 正被 `with_app` 可变借用，必须显式传进去，否则
     // capture 会跳过它、只保存其它窗口。
-    let snapshot = runtime::capture_restorable_snapshot_v2_with_window(st.window_id, st);
+    // 手动 Restart 属“手动保存”：opt-in 时同时导出屏幕/有界历史。
+    let scrollback_lines = if st.cfg.borrow().restore_scrollback {
+        Some(st.cfg.borrow().effective_restore_scrollback_lines())
+    } else {
+        None
+    };
+    let snapshot = runtime::capture_restorable_snapshot_v2_with_window_and_scrollback(
+        st.window_id,
+        st,
+        scrollback_lines,
+    );
     if snapshot.windows.is_empty() {
         eprintln!("[session] 没有可保存的布局，取消重启");
         return;
@@ -10927,8 +11111,11 @@ fn restore_window_snapshot(st: &mut AppState, window: &session::WindowSnapshot) 
     let wanted_active = window.active_tab.min(window.tabs.len() - 1);
     let mut active_restored = None;
     let mut restored = 0usize;
+    // 解码预算跨本窗口所有 Tab 共享（会话总上限；其它窗口的恢复各自一份，
+    // 但单窗口 32 MiB 已足够覆盖 16 个窗口上限内的常见布局）。
+    let mut decode_budget = session::ScrollbackDecodeBudget::new();
     for (original, tab_snap) in window.tabs.iter().enumerate() {
-        if let Some(index) = restore_tab_snapshot(st, tab_snap) {
+        if let Some(index) = restore_tab_snapshot_with_budget(st, tab_snap, &mut decode_budget) {
             if original == wanted_active {
                 active_restored = Some(index);
             }
@@ -18665,6 +18852,10 @@ fn init_window_ui(st: &mut AppState) {
     st.ui
         .set_cfg_restore_session(st.cfg.borrow().restore_session_on_startup);
     st.ui
+        .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
+    st.ui
+        .set_restore_scrollback_lines(st.cfg.borrow().effective_restore_scrollback_lines() as i32);
+    st.ui
         .set_cfg_confirm_paste(st.cfg.borrow().confirm_multiline_paste);
     st.ui
         .set_cfg_desktop_notifications(st.cfg.borrow().desktop_notifications);
@@ -21210,6 +21401,34 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 "[ui] restore_session_on_startup={}（下次启动生效；正常退出时写快照）",
                 st.cfg.borrow().restore_session_on_startup
             );
+        });
+    });
+
+    ui.on_toggle_restore_scrollback(move || {
+        runtime::with_window(window_id, |st| {
+            toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_scrollback);
+            st.ui
+                .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
+            save_config_or_status(st);
+            let cfg = st.cfg.borrow();
+            eprintln!(
+                "[ui] restore_scrollback={} lines={}（opt-in：退出/手动保存时写 session v3；明文，注意隐私）",
+                cfg.restore_scrollback,
+                cfg.effective_restore_scrollback_lines()
+            );
+        });
+    });
+
+    ui.on_bump_restore_scrollback(move |delta| {
+        runtime::with_window(window_id, |st| {
+            let current = st.cfg.borrow().restore_scrollback_lines as i64;
+            let next = (current + delta as i64)
+                .clamp(0, session::MAX_RESTORE_SCROLLBACK_LINES as i64)
+                as usize;
+            st.cfg.borrow_mut().restore_scrollback_lines = next;
+            st.ui.set_restore_scrollback_lines(next as i32);
+            save_config_or_status(st);
+            eprintln!("[ui] restore_scrollback_lines={next}");
         });
     });
 
