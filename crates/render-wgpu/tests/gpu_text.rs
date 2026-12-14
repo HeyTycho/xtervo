@@ -2204,12 +2204,13 @@ fn jetbrains_mono_contextual_ligature_spans_two_cells() {
     );
 }
 
-/// Shaping makes a ligature's ink span neighbouring cells. A partial repaint
-/// that includes the whole damaged row must still match a full redraw after the
-/// ligature disappears; repainting only the changed cell leaves stale ink in its
-/// neighbour (which is why the app expands shaped damage to rows).
+/// Shaping makes a ligature's ink span neighbouring cells and may leave ink
+/// behind when a later partial repaint damages only one of those cells. The
+/// public `GpuImageRenderer::render_scene` entry must expand damaged shaped
+/// rows (including previously shaped rows) on its own, so second-cell damage
+/// after `=>` becomes `=a` is pixel-identical to a full redraw.
 #[test]
-fn shaped_ligature_row_damage_matches_full_redraw() {
+fn shaped_ligature_cell_damage_matches_full_redraw() {
     use xtervo_scene::{DamageRect, DamageRegion, DrawItem, Scene, SceneLayer, TEXT_LAYER_Z};
 
     let Some(font) = explicit_font(&[
@@ -2281,8 +2282,176 @@ fn shaped_ligature_row_damage_matches_full_redraw() {
             .expect("render ligature scene");
     };
 
-    // Seed the live target with the `=>` ligature.
-    let (initial_scene, initial_batch) = scene_for(">", DamageRegion::full());
+    let Fixture {
+        gpu,
+        renderer,
+        target,
+    } = &mut fixture;
+    let mut assert_partial_matches_full =
+        |old_second: &str, new_second: &str, damage: DamageRect, label: &str| {
+            let (seed_scene, seed_batch) = scene_for(old_second, DamageRegion::full());
+            render(renderer, &mut images, target, &seed_scene, &seed_batch);
+
+            let cell_damage = DamageRegion {
+                rects: vec![damage],
+                full: false,
+            };
+            let (partial_scene, partial_batch) = scene_for(new_second, cell_damage);
+            render(
+                renderer,
+                &mut images,
+                target,
+                &partial_scene,
+                &partial_batch,
+            );
+
+            let fresh = TextTarget::new(
+                &gpu.device,
+                PhysicalSize {
+                    width: 200,
+                    height: 100,
+                },
+            )
+            .expect("fresh target");
+            let (full_scene, full_batch) = scene_for(new_second, DamageRegion::full());
+            render(renderer, &mut images, &fresh, &full_scene, &full_batch);
+
+            let partial_pixels = read_target_rgba8(&gpu.device, &gpu.queue, target)
+                .expect("read partial shaped frame");
+            let full_pixels =
+                read_target_rgba8(&gpu.device, &gpu.queue, &fresh).expect("read full frame");
+            let difference = compare_rgba(200, 100, &partial_pixels, &full_pixels)
+                .expect("compare partial and full shaped frames");
+            assert_eq!(difference.differing_pixels, 0, "{label}");
+            assert_eq!(partial_pixels, full_pixels, "{label}");
+        };
+
+    let second_cell = DamageRect::new(
+        cell_w.ceil() as u32,
+        0,
+        cell_w.ceil() as u32,
+        cell_h.ceil() as u32,
+    );
+    let first_cell = DamageRect::new(0, 0, cell_w.ceil() as u32, cell_h.ceil() as u32);
+
+    // The ligature disappears (`=>` -> `=a`): damage on the changed cell must
+    // also repaint the stale half of the old ligature in its neighbour.
+    assert_partial_matches_full(
+        ">",
+        "a",
+        second_cell,
+        "second-cell damage after a ligature disappears must match full redraw",
+    );
+    assert_partial_matches_full(
+        ">",
+        "a",
+        first_cell,
+        "first-cell damage after a ligature disappears must match full redraw",
+    );
+    // A ligature appears (`=a` -> `=>`): the new multi-cell glyph must not be
+    // clipped to the damaged cell.
+    assert_partial_matches_full(
+        "a",
+        ">",
+        second_cell,
+        "second-cell damage when a ligature appears must match full redraw",
+    );
+
+    shaped_ligature_previous_ink_survives_partial_frames_without_that_row();
+}
+
+/// The app filters `TextBatch` cells to damaged rows before calling
+/// `render_scene`. A partial frame that omits an undamaged shaped row must not
+/// erase that row's tracked ligature footprint: a later cell-sized damage on
+/// the row must still invalidate the old ligature ink. Runs inside
+/// `shaped_ligature_cell_damage_matches_full_redraw` so shaping tests do not
+/// add another concurrent llvmpipe client to the timing-sensitive suite.
+fn shaped_ligature_previous_ink_survives_partial_frames_without_that_row() {
+    use xtervo_scene::{DamageRect, DamageRegion, DrawItem, Scene, SceneLayer, TEXT_LAYER_Z};
+
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/fira-code/FiraCode-Regular.ttf",
+        "/usr/share/fonts/truetype/cascadia-code/CascadiaCode.ttf",
+    ]) else {
+        eprintln!("skip: no programming-ligature monospace font installed");
+        return;
+    };
+    let mut fixture =
+        fixture_with_font(200, 100, &font, AtlasConfig::default().with_ligatures(true));
+    let text_layout = layout(&fixture.renderer, 22, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+    let viewport = Viewport {
+        cell_w,
+        cell_h,
+        cols: 4,
+        rows: 2,
+    };
+    let scene_for = |row0_second: Option<&str>, row1: Option<&str>, damage: DamageRegion| {
+        let mut batch = TextBatch::new(1);
+        if let Some(second) = row0_second {
+            batch.push(cell(
+                0,
+                0,
+                "=",
+                0x00ff_ffff,
+                CLEAR_RGB,
+                TextAttributes::default(),
+            ));
+            batch.push(cell(
+                0,
+                1,
+                second,
+                0x00ff_ffff,
+                CLEAR_RGB,
+                TextAttributes::default(),
+            ));
+        }
+        if let Some(row1) = row1 {
+            push_line(
+                &mut batch,
+                1,
+                row1,
+                0x00ff_ffff,
+                CLEAR_RGB,
+                TextAttributes::default(),
+            );
+        }
+        let section = batch.clone();
+        let scene = Scene {
+            viewport,
+            revision: 3,
+            damage,
+            selection: None,
+            search: None,
+            cursor: None,
+            layers: vec![SceneLayer {
+                z_index: TEXT_LAYER_Z,
+                items: vec![DrawItem::Text(batch)],
+            }],
+        };
+        (scene, section)
+    };
+    let mut images = GpuImageRenderer::new(fixture.gpu.device.clone(), fixture.gpu.queue.clone());
+    let render = |renderer: &mut GpuTextRenderer,
+                  images: &mut GpuImageRenderer,
+                  target: &TextTarget,
+                  scene: &Scene,
+                  batch: &TextBatch| {
+        images
+            .render_scene(
+                renderer,
+                target,
+                CLEAR,
+                &[TextSection::new(batch, text_layout)],
+                scene,
+            )
+            .expect("render ligature scene");
+    };
+
+    // Initial full frame: row 0 has the `=>` ligature, row 1 has `x`.
+    let (initial_scene, initial_batch) = scene_for(Some(">"), Some("x"), DamageRegion::full());
     render(
         &mut fixture.renderer,
         &mut images,
@@ -2291,58 +2460,29 @@ fn shaped_ligature_row_damage_matches_full_redraw() {
         &initial_batch,
     );
 
-    // The ligature disappears (`=a`). Damage covers the full row.
-    let row_damage = DamageRegion {
-        rects: vec![DamageRect::new(0, 0, 200, cell_h.ceil() as u32)],
+    // App-style partial frame touching only row 1 (`x` -> `y`); the batch
+    // contains row 1 cells only.
+    let row1_damage = DamageRegion {
+        rects: vec![DamageRect::new(
+            0,
+            cell_h.ceil() as u32,
+            cell_w.ceil() as u32,
+            cell_h.ceil() as u32,
+        )],
         full: false,
     };
-    let (partial_scene, partial_batch) = scene_for("a", row_damage);
+    let (row1_scene, row1_batch) = scene_for(None, Some("y"), row1_damage);
     render(
         &mut fixture.renderer,
         &mut images,
         &fixture.target,
-        &partial_scene,
-        &partial_batch,
+        &row1_scene,
+        &row1_batch,
     );
 
-    // Full redraw of the same content on a fresh target.
-    let fresh = TextTarget::new(
-        &fixture.gpu.device,
-        PhysicalSize {
-            width: 200,
-            height: 100,
-        },
-    )
-    .expect("fresh target");
-    let (full_scene, full_batch) = scene_for("a", DamageRegion::full());
-    render(
-        &mut fixture.renderer,
-        &mut images,
-        &fresh,
-        &full_scene,
-        &full_batch,
-    );
-    let partial_pixels =
-        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
-            .expect("read partial shaped frame");
-    let full_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fresh)
-        .expect("read full frame");
-    assert_eq!(
-        partial_pixels, full_pixels,
-        "row-wide shaped damage must match a full redraw"
-    );
-
-    // Counter-example: scissoring only the changed cell leaves the old
-    // ligature's other half behind, so the app must expand shaped damage.
-    let (initial_scene, initial_batch) = scene_for(">", DamageRegion::full());
-    render(
-        &mut fixture.renderer,
-        &mut images,
-        &fixture.target,
-        &initial_scene,
-        &initial_batch,
-    );
-    let cell_damage = DamageRegion {
+    // Later partial frame changes row 0 `=>` -> `=a` with second-cell damage,
+    // again passing only the damaged row's cells.
+    let row0_damage = DamageRegion {
         rects: vec![DamageRect::new(
             cell_w.ceil() as u32,
             0,
@@ -2351,22 +2491,40 @@ fn shaped_ligature_row_damage_matches_full_redraw() {
         )],
         full: false,
     };
-    let (cell_scene, cell_batch) = scene_for("a", cell_damage);
+    let (row0_scene, row0_batch) = scene_for(Some("a"), None, row0_damage);
     render(
         &mut fixture.renderer,
         &mut images,
         &fixture.target,
-        &cell_scene,
-        &cell_batch,
+        &row0_scene,
+        &row0_batch,
     );
-    let cell_only_pixels =
+
+    let fresh = TextTarget::new(
+        &fixture.gpu.device,
+        PhysicalSize {
+            width: 200,
+            height: 100,
+        },
+    )
+    .expect("fresh target");
+    let (full_scene, full_batch) = scene_for(Some("a"), Some("y"), DamageRegion::full());
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fresh,
+        &full_scene,
+        &full_batch,
+    );
+
+    let partial_pixels =
         read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
-            .expect("read cell-damaged shaped frame");
-    let difference =
-        compare_rgba(200, 100, &full_pixels, &cell_only_pixels).expect("compare cell-only damage");
-    assert!(
-        difference.differing_pixels > 0,
-        "cell-only damage should expose stale ligature ink; if this stops being          true, the app's row expansion can be reconsidered"
+            .expect("read partial shaped frame");
+    let full_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fresh)
+        .expect("read full frame");
+    assert_eq!(
+        partial_pixels, full_pixels,
+        "cell damage after an intervening partial frame must match full redraw"
     );
 }
 
