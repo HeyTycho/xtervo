@@ -64,6 +64,12 @@ pub const MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION: usize = 32 * 1024 * 102
 /// 一次写盘允许的 scrollback 单元格总数（约 16 MiB 解压前）。
 pub const MAX_SCROLLBACK_CELLS_PER_SESSION: usize = 1_000_000;
 
+/// 单个 session.json / `.bak` 文件（也就是外层 JSON）的硬上限。
+///
+/// 必须在 `fs::read` 分配整份文件之前用 metadata/有界读取拒绝超大文件；
+/// 布局 + 正常预算内的 scrollback 远小于该值。
+pub const MAX_SESSION_FILE_BYTES: usize = 32 * 1024 * 1024;
+
 /// 默认每 pane 恢复多少行历史；设置项范围 0..=2000。
 pub const DEFAULT_RESTORE_SCROLLBACK_LINES: usize = 500;
 
@@ -127,7 +133,7 @@ impl std::fmt::Display for ScrollbackCodecError {
             } => write!(f, "scrollback {stage} 超限: {actual}B > {limit}B"),
             Self::SessionBudgetExceeded { limit, requested } => write!(
                 f,
-                "scrollback 会话解压预算不足: 需要 {requested}B，剩余上限 {limit}B"
+                "scrollback 会话预算不足: 需要 {requested}，剩余上限 {limit}"
             ),
             Self::Corrupt(reason) => write!(f, "scrollback 数据损坏: {reason}"),
             Self::Io(reason) => write!(f, "scrollback 编解码 IO 失败: {reason}"),
@@ -189,6 +195,11 @@ impl ScrollbackDecodeBudget {
         self.remaining_bytes
     }
 
+    /// 从已消耗后的剩余额度恢复预算（SessionService 跨窗口共享用）。
+    pub fn from_remaining_bytes(remaining_bytes: usize) -> Self {
+        Self { remaining_bytes }
+    }
+
     fn consume(&mut self, bytes: usize) -> Result<(), ScrollbackCodecError> {
         if bytes > self.remaining_bytes {
             return Err(ScrollbackCodecError::SessionBudgetExceeded {
@@ -213,14 +224,24 @@ impl ScrollbackBlob {
         }
         let cols = snapshot.cols as usize;
         let visible_cells = snapshot.visible.len().saturating_mul(cols);
+        // 会话总预算耗尽（连可见屏都放不下）时明确拒绝，绝不置零后继续写后续 pane。
+        if budget.remaining_cells == 0 || visible_cells > budget.remaining_cells {
+            return Err(ScrollbackCodecError::SessionBudgetExceeded {
+                limit: budget.remaining_cells,
+                requested: visible_cells.max(1),
+            });
+        }
         // 可见屏永远保留；历史行只能用剩余单元格预算。预算不足时不写历史。
-        let allowed_history = budget.remaining_cells.saturating_sub(visible_cells) / cols;
+        let allowed_history = (budget.remaining_cells - visible_cells) / cols;
         let mut keep = snapshot.history.len().min(allowed_history);
         let mut trimmed = snapshot.history.len().saturating_sub(keep);
 
         let compressed = loop {
             let mut candidate = snapshot.clone();
-            candidate.history.truncate(keep);
+            // history 是“最旧 → 最新”顺序：超出预算时丢最旧前缀，保留最新后缀。
+            if keep < candidate.history.len() {
+                candidate.history.drain(..candidate.history.len() - keep);
+            }
             candidate.truncated_history = snapshot.truncated_history.saturating_add(trimmed);
             let json = serde_json::to_vec(&candidate)
                 .map_err(|error| ScrollbackCodecError::Corrupt(error.to_string()))?;
@@ -254,6 +275,7 @@ impl ScrollbackBlob {
             break compressed;
         };
         let consumed = visible_cells.saturating_add(keep.saturating_mul(cols));
+        debug_assert!(consumed <= budget.remaining_cells);
         budget.remaining_cells = budget.remaining_cells.saturating_sub(consumed);
         Ok(Self {
             codec: SCROLLBACK_CODEC.to_string(),
@@ -273,7 +295,9 @@ impl ScrollbackBlob {
             return Err(ScrollbackCodecError::UnsupportedCodec(self.codec.clone()));
         }
         // 先按 base64 长度上限拒绝，避免为超大数据分配解码缓冲。
-        let max_encoded = MAX_SCROLLBACK_COMPRESSED_BYTES.div_ceil(3) * 4;
+        let max_encoded = MAX_SCROLLBACK_COMPRESSED_BYTES
+            .div_ceil(3)
+            .saturating_mul(4);
         if self.data.len() > max_encoded {
             return Err(ScrollbackCodecError::TooLarge {
                 stage: "base64",
@@ -291,18 +315,50 @@ impl ScrollbackBlob {
                 actual: compressed.len(),
             });
         }
-        let decoder = GzDecoder::new(compressed.as_slice());
-        let mut json = Vec::new();
-        decoder
-            .take(MAX_SCROLLBACK_DECOMPRESSED_BYTES as u64 + 1)
-            .read_to_end(&mut json)
-            .map_err(|error| ScrollbackCodecError::Corrupt(format!("gzip: {error}")))?;
-        if json.len() > MAX_SCROLLBACK_DECOMPRESSED_BYTES {
-            return Err(ScrollbackCodecError::TooLarge {
-                stage: "解压后",
-                limit: MAX_SCROLLBACK_DECOMPRESSED_BYTES,
-                actual: json.len(),
+        // 先看会话余额，再决定解压上限：余额为 0 时连 gzip 都不启动；
+        // 余额不足 8 MiB 时最多读到余额本身，绝不先解压 8 MiB+1 再扣账。
+        let remaining = budget.remaining_bytes();
+        if remaining == 0 {
+            return Err(ScrollbackCodecError::SessionBudgetExceeded {
+                limit: 0,
+                requested: 1,
             });
+        }
+        let stream_limit = MAX_SCROLLBACK_DECOMPRESSED_BYTES.min(remaining);
+        let mut decoder = GzDecoder::new(compressed.as_slice());
+        let mut json = Vec::new();
+        let mut buf = [0u8; 16 * 1024];
+        let mut reached_eof = false;
+        while json.len() < stream_limit {
+            let want = (stream_limit - json.len()).min(buf.len());
+            let n = decoder
+                .read(&mut buf[..want])
+                .map_err(|error| ScrollbackCodecError::Corrupt(format!("gzip: {error}")))?;
+            if n == 0 {
+                reached_eof = true;
+                break;
+            }
+            json.extend_from_slice(&buf[..n]);
+        }
+        if !reached_eof {
+            // 只探测 1 字节判断是否超过上限，不把超限数据扩进 json。
+            let mut probe = [0u8; 1];
+            let n = decoder
+                .read(&mut probe)
+                .map_err(|error| ScrollbackCodecError::Corrupt(format!("gzip: {error}")))?;
+            if n > 0 {
+                if stream_limit == MAX_SCROLLBACK_DECOMPRESSED_BYTES {
+                    return Err(ScrollbackCodecError::TooLarge {
+                        stage: "解压后",
+                        limit: MAX_SCROLLBACK_DECOMPRESSED_BYTES,
+                        actual: json.len().saturating_add(1),
+                    });
+                }
+                return Err(ScrollbackCodecError::SessionBudgetExceeded {
+                    limit: remaining,
+                    requested: json.len().saturating_add(1),
+                });
+            }
         }
         budget.consume(json.len())?;
         let snapshot: ScrollbackSnapshot = serde_json::from_slice(&json)
@@ -387,14 +443,20 @@ pub struct Snapshot {
     pub tabs: Vec<TabSnapshot>,
 }
 
-/// 窗口像素几何。
+/// 窗口几何。
+///
+/// `w/h/x/y` 均为**物理像素**（与窗口系统/`Window::size()` 一致）；pane 布局
+/// 使用 Slint 逻辑像素，因此恢复时用同一份 `scale_factor` 把物理宽高换算成
+/// 逻辑宽高（`logical_size()`），避免 2× HiDPI 下按物理像素算出的网格翻倍
+/// 导致历史 preload 尺寸不匹配。`scale_factor` 是 additive 字段，旧 v2/v3
+/// 快照没有该键时按 1.0（历史上 X11 1× 几何）处理。
 ///
 /// `w == 0 || h == 0` 表示未知：v1 迁移还没有像素坐标，恢复端应回退平台
 /// 默认尺寸，等窗口打开后的下一次 autosave 再写入真实几何。
 ///
 /// `position_known == false` 表示只有尺寸可信：Wayland 客户端不能读写全局
 /// 位置，必须写 false，避免把 (0,0) 污染共享 session 后下次 X11 恢复到左上角。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
     pub x: i32,
     pub y: i32,
@@ -403,10 +465,38 @@ pub struct WindowGeometry {
     /// 旧版本没有该字段；历史快照都来自 X11，缺省按位置有效处理。
     #[serde(default = "default_position_known")]
     pub position_known: bool,
+    /// 保存/恢复正常换算用的 DPI 缩放因子（物理像素 / 逻辑像素）。
+    /// 默认 1.0 且不写出，保持旧快照 JSON 形状。
+    #[serde(
+        default = "default_scale_factor",
+        skip_serializing_if = "is_default_scale_factor"
+    )]
+    pub scale_factor: f32,
 }
 
 fn default_position_known() -> bool {
     true
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            position_known: false,
+            scale_factor: 1.0,
+        }
+    }
+}
+
+fn default_scale_factor() -> f32 {
+    1.0
+}
+
+fn is_default_scale_factor(scale: &f32) -> bool {
+    *scale == 1.0
 }
 
 impl WindowGeometry {
@@ -417,12 +507,31 @@ impl WindowGeometry {
         w: 0,
         h: 0,
         position_known: false,
+        scale_factor: 1.0,
     };
 
     /// 是否有可用的像素尺寸。
-    #[allow(dead_code)] // WindowRegistry 接入前只有测试使用
     pub fn is_known(self) -> bool {
         self.w > 0 && self.h > 0
+    }
+
+    /// 物理宽高换算成 Slint 逻辑宽高（pane 布局/网格计算单位）。
+    ///
+    /// 旧快照缺 `scale_factor` 时为 1.0，行为与旧版一致；非法值（<=0/NaN）
+    /// 也回退 1.0，避免恢复出 0 尺寸或 NaN 布局。
+    pub fn logical_size(self) -> Option<(f32, f32)> {
+        if !self.is_known() {
+            return None;
+        }
+        let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        Some((
+            (self.w as f32 / scale).max(1.0),
+            (self.h as f32 / scale).max(1.0),
+        ))
     }
 }
 
@@ -580,6 +689,33 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Leaf `scrollback` 的容错反序列化：先收成 raw JSON value，再单独解析 blob。
+///
+/// 损坏/缺字段/类型不对的 `scrollback` 只丢弃该 leaf 历史并打印警告；
+/// 外层窗口/标签/布局仍正常加载。顶层版本号校验仍在 `parse_snapshot_bytes`
+/// 里处理未知/未来版本（照旧拒绝并回退 `.bak`）。
+fn deserialize_leaf_scrollback<'de, D>(deserializer: D) -> Result<Option<ScrollbackBlob>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    match serde_json::from_value::<ScrollbackBlob>(raw) {
+        Ok(blob) => Ok(Some(blob)),
+        Err(error) => {
+            eprintln!(
+                "[session] 忽略损坏的 leaf scrollback（仅丢弃该 pane 历史，布局继续）: {error}"
+            );
+            Ok(None)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Tree {
@@ -593,7 +729,14 @@ pub enum Tree {
         ///
         /// 默认关闭（`restore_scrollback=false`）时始终为 None 且不写出键，
         /// 保持 v2 体积；v2 文件读入同样得到 None。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ///
+        /// 反序列化在 JSON 边界容错：单个 leaf 的 `scrollback` 缺字段/类型错误
+        /// 只丢该 leaf 的历史并记警告，不让整份布局解析失败或回退 `.bak`。
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_leaf_scrollback"
+        )]
         scrollback: Option<ScrollbackBlob>,
     },
     Split {
@@ -871,7 +1014,7 @@ pub fn load() -> Option<Snapshot> {
 /// v2/未知版本/坏文件返回 `None`；不会像 [`load`] 那样对多窗口 v2 打
 /// “旧 API 不恢复”日志（启动探测阶段没有必要）。
 pub fn legacy_grid() -> Option<(u16, u16)> {
-    let bytes = std::fs::read(snapshot_path()).ok()?;
+    let bytes = read_capped_file(&snapshot_path(), MAX_SESSION_FILE_BYTES).ok()?;
     let probe: VersionProbe = serde_json::from_slice(&bytes).ok()?;
     if probe.version != LEGACY_VERSION {
         return None;
@@ -902,6 +1045,37 @@ fn sync_parent(path: &Path) {
             let _ = dir.sync_all();
         }
     }
+}
+
+/// 创建/截断仅所有者可读写的文件（Unix 0600），不依赖进程 umask。
+///
+/// v3 session 可能含明文终端文本（token/密码）；临时文件、主文件（由临时文件
+/// rename 而来）和 `.bak` 都必须从创建时就只有 0600。已存在的残留临时文件
+/// 也显式收紧权限，避免旧版留下的 0664 被 rename 成主文件。
+fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::create(path)
+    }
+}
+
+/// 把 src 复制到新的仅所有者可读写目标文件（不继承源文件较宽的权限）。
+fn copy_private_file(src: &Path, dst: &Path) -> io::Result<u64> {
+    let mut input = std::fs::File::open(src)?;
+    let mut output = create_private_file(dst)?;
+    io::copy(&mut input, &mut output)
 }
 
 fn unique_window_ids(windows: &[WindowSnapshot]) -> bool {
@@ -954,10 +1128,20 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
     let mut ordered = snap.clone();
     ordered.sort_windows();
     let json = serde_json::to_vec_pretty(&ordered).map_err(io::Error::other)?;
+    if json.len() > MAX_SESSION_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "session snapshot {}B exceeds limit {}B",
+                json.len(),
+                MAX_SESSION_FILE_BYTES
+            ),
+        ));
+    }
 
     let tmp = tmp_path(path);
     {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut file = create_private_file(&tmp)?;
         file.write_all(&json)?;
         file.sync_all()?;
     }
@@ -974,7 +1158,7 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
             backup.file_name().unwrap_or_default().to_string_lossy(),
             std::process::id()
         ));
-        let copied = std::fs::copy(path, &backup_tmp).is_ok();
+        let copied = copy_private_file(path, &backup_tmp).is_ok();
         let valid = copied && parse_snapshot(&backup_tmp).is_some();
         if valid {
             let synced = std::fs::File::open(&backup_tmp)
@@ -1004,12 +1188,51 @@ struct VersionProbe {
     version: u32,
 }
 
+/// 先看 metadata 上限，再做有界读取；避免超大/被替换的文件先整份进内存。
+fn read_capped_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let len = metadata.len();
+    if len > limit as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("文件大小 {len}B 超过上限 {limit}B"),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    let mut limited = file.take(limit as u64 + 1);
+    limited.read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("读取大小 {}B 超过上限 {limit}B", bytes.len()),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn parse_snapshot(path: &Path) -> Option<SnapshotV2> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = match read_capped_file(path, MAX_SESSION_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("[session] 拒绝读取 {}: {error}", path.display());
+            }
+            return None;
+        }
+    };
     parse_snapshot_bytes(&bytes)
 }
 
 fn parse_snapshot_bytes(bytes: &[u8]) -> Option<SnapshotV2> {
+    if bytes.len() > MAX_SESSION_FILE_BYTES {
+        eprintln!(
+            "[session] 快照 JSON {}B 超过上限 {}B，拒绝解析",
+            bytes.len(),
+            MAX_SESSION_FILE_BYTES
+        );
+        return None;
+    }
     let probe: VersionProbe = serde_json::from_slice(bytes).ok()?;
     match probe.version {
         // 旧单窗口文件：结构校验交给 Snapshot，再包装成单窗口 v3。
@@ -1213,6 +1436,7 @@ mod tests {
             w,
             h,
             position_known: true,
+            scale_factor: 1.0,
         }
     }
 
@@ -1253,6 +1477,40 @@ mod tests {
             toml::from_str("x = 0\ny = 0\nw = 800\nh = 600\nposition_known = false\n").unwrap();
         assert!(!parsed.position_known);
         assert!(parsed.is_known());
+    }
+
+    #[test]
+    fn hidpi_geometry_restores_logical_layout_from_physical_size() {
+        // 2× 显示器：窗口物理 2400×1600，逻辑 1200×800（pane 布局单位）。
+        let saved = WindowGeometry {
+            x: 0,
+            y: 0,
+            w: 2400,
+            h: 1600,
+            position_known: true,
+            scale_factor: 2.0,
+        };
+        assert_eq!(saved.logical_size(), Some((1200.0, 800.0)));
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(json.contains("\"scale_factor\":2.0"), "{json}");
+        let back: WindowGeometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, saved);
+
+        // 同一台 2× 显示器恢复：逻辑内容区/网格与保存时一致，不会因物理像素翻倍丢历史。
+        let (logical_w, logical_h) = saved.logical_size().unwrap();
+        let content = crate::content_rect(logical_w, logical_h, 0.0, crate::TabbarPos::Top);
+        let (cols, rows) = crate::cell_of(content, (8, 16));
+        assert_eq!((cols, rows), (150, 48));
+
+        // 旧 v2/v3 快照没有 scale_factor：按 1.0 处理，保持旧行为。
+        let legacy: WindowGeometry = serde_json::from_str(
+            r#"{"x":10,"y":20,"w":800,"h":600,"position_known":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.scale_factor, 1.0);
+        assert_eq!(legacy.logical_size(), Some((800.0, 600.0)));
+        let plain = serde_json::to_string(&legacy).unwrap();
+        assert!(!plain.contains("scale_factor"), "{plain}");
     }
 
     fn window(
@@ -2489,6 +2747,469 @@ mod tests {
         assert!(enabled[1].is_none());
         assert!(enabled[2].is_none());
         assert!(budget.remaining_bytes() < before);
+    }
+
+    fn line_text(line: &xtervo_core::LineSnapshot) -> String {
+        line.cells
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    fn letter_snapshot(
+        cols: u16,
+        rows: u16,
+        history: &[char],
+        visible: &[char],
+    ) -> ScrollbackSnapshot {
+        use xtervo_core::{CellSnapshot, CursorSnapshot, LineSnapshot};
+        let make_line = |text: &str| {
+            let mut cells: Vec<CellSnapshot> = text
+                .chars()
+                .take(cols as usize)
+                .map(|ch| CellSnapshot {
+                    ch,
+                    ..CellSnapshot::default()
+                })
+                .collect();
+            cells.resize(
+                cols as usize,
+                CellSnapshot {
+                    ch: ' ',
+                    ..CellSnapshot::default()
+                },
+            );
+            LineSnapshot {
+                cells,
+                zerowidth: Vec::new(),
+            }
+        };
+        ScrollbackSnapshot {
+            version: xtervo_core::SNAPSHOT_VERSION,
+            cols,
+            rows,
+            history_limit: history.len(),
+            truncated_history: 0,
+            history: history
+                .iter()
+                .map(|ch| make_line(&ch.to_string()))
+                .collect(),
+            visible: visible
+                .iter()
+                .map(|ch| make_line(&ch.to_string()))
+                .collect(),
+            cursor: CursorSnapshot {
+                row: 0,
+                col: 0,
+                pending_wrap: false,
+            },
+        }
+    }
+
+    #[test]
+    fn trimming_history_keeps_newest_suffix_not_oldest_prefix() {
+        // history 顺序是“最旧 → 最新”：A B C D，保留 2 行必须是 C D（紧邻可见屏）。
+        let snapshot = letter_snapshot(4, 1, &['A', 'B', 'C', 'D'], &['V']);
+        let mut budget = ScrollbackEncodeBudget::new();
+        // 可见屏 4 cells + 2 行历史 8 cells = 12 cells。
+        budget.remaining_cells = 12;
+        let blob = ScrollbackBlob::encode(&snapshot, &mut budget).expect("encode trimmed");
+        assert!(blob.truncated_history);
+        assert_eq!(budget.remaining_cells(), 0);
+        let decoded = blob
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .expect("decode trimmed");
+        let history: Vec<String> = decoded.history.iter().map(line_text).collect();
+        assert_eq!(history, vec!["C".to_string(), "D".to_string()]);
+        assert_eq!(
+            decoded.visible.iter().map(line_text).collect::<Vec<_>>(),
+            vec!["V".to_string()],
+            "visible screen must be preserved"
+        );
+        assert_eq!(decoded.truncated_history, 2);
+
+        // 预算只够 1 行历史时保留最新 D；0 历史时 visible 仍在。
+        let mut one = ScrollbackEncodeBudget::new();
+        one.remaining_cells = 8;
+        let blob_one = ScrollbackBlob::encode(&snapshot, &mut one).expect("one history");
+        let decoded_one = blob_one
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .expect("decode one");
+        assert_eq!(
+            decoded_one
+                .history
+                .iter()
+                .map(line_text)
+                .collect::<Vec<_>>(),
+            vec!["D".to_string()]
+        );
+        assert_eq!(decoded_one.truncated_history, 3);
+        assert_eq!(
+            decoded_one
+                .visible
+                .iter()
+                .map(line_text)
+                .collect::<Vec<_>>(),
+            vec!["V".to_string()]
+        );
+    }
+
+    #[test]
+    fn encode_rejects_when_session_cell_budget_cannot_fit_visible() {
+        let snapshot = letter_snapshot(4, 1, &['A', 'B', 'C', 'D'], &['V']);
+        // 剩余 4 cells 正好只够 visible：不写历史，预算扣到 0。
+        let mut budget = ScrollbackEncodeBudget::new();
+        budget.remaining_cells = 4;
+        let first = ScrollbackBlob::encode(&snapshot, &mut budget).expect("visible only");
+        assert_eq!(budget.remaining_cells(), 0);
+        let decoded = first.decode(&mut ScrollbackDecodeBudget::new()).unwrap();
+        assert!(decoded.history.is_empty());
+        assert_eq!(decoded.truncated_history, 4);
+        // 预算已耗尽：后续 pane 必须失败而不能再写出 visible 并继续。
+        let err = ScrollbackBlob::encode(&snapshot, &mut budget).unwrap_err();
+        assert!(matches!(
+            err,
+            ScrollbackCodecError::SessionBudgetExceeded { limit: 0, .. }
+        ));
+        assert_eq!(budget.remaining_cells(), 0);
+
+        // 剩余连 visible 都放不下：直接拒绝且不把余额置零/继续。
+        let mut too_tight = ScrollbackEncodeBudget::new();
+        too_tight.remaining_cells = 3;
+        let err = ScrollbackBlob::encode(&snapshot, &mut too_tight).unwrap_err();
+        assert!(matches!(
+            err,
+            ScrollbackCodecError::SessionBudgetExceeded {
+                limit: 3,
+                requested: 4
+            }
+        ));
+        assert_eq!(
+            too_tight.remaining_cells(),
+            3,
+            "failed encode must not consume"
+        );
+    }
+
+    #[test]
+    fn malformed_leaf_scrollback_is_isolated_at_json_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let snapshot = codec_snapshot(20, 2, 3);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let good_blob = ScrollbackBlob::encode(&snapshot, &mut encode_budget).unwrap();
+
+        let mut healthy_tree = leaf(Some("/healthy"), Some(7));
+        assert!(healthy_tree.attach_scrollbacks(&[Some(good_blob.clone())]));
+        let mut bad_tree = leaf(Some("/bad"), None);
+        assert!(bad_tree.attach_scrollbacks(&[Some(good_blob.clone())]));
+        let snap = v2(vec![
+            window(
+                1,
+                geometry(0, 0, 800, 600),
+                false,
+                0,
+                vec![tab("bad-pane", 0, false, bad_tree)],
+            ),
+            window(
+                2,
+                geometry(0, 0, 800, 600),
+                false,
+                0,
+                vec![tab("healthy", 0, false, healthy_tree)],
+            ),
+        ]);
+        save_v2_to(&path, &snap).unwrap();
+        let base: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(base["windows"][0]["id"].as_u64(), Some(1));
+
+        // 让 .bak 指向另一个可恢复布局：如果坏 leaf 触发整份回退会读到窗口 9。
+        let backup_snap = v2(vec![window(
+            9,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("backup", 0, false, leaf(Some("/backup"), None))],
+        )]);
+        std::fs::write(
+            backup_path(&path),
+            serde_json::to_vec(&backup_snap).unwrap(),
+        )
+        .unwrap();
+
+        enum Mutation {
+            RemoveData,
+            WrongDataType,
+            MissingCols,
+            ScrollbackWrongType,
+        }
+        let mutations = [
+            Mutation::RemoveData,
+            Mutation::WrongDataType,
+            Mutation::MissingCols,
+            Mutation::ScrollbackWrongType,
+        ];
+        for mutation in mutations {
+            let mut value = base.clone();
+            let leaf_json = &mut value["windows"][0]["tabs"][0]["tree"];
+            match mutation {
+                Mutation::RemoveData => {
+                    leaf_json["scrollback"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("data");
+                }
+                Mutation::WrongDataType => {
+                    leaf_json["scrollback"]["data"] = serde_json::Value::from(12345u64)
+                }
+                Mutation::MissingCols => {
+                    leaf_json["scrollback"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("cols");
+                }
+                Mutation::ScrollbackWrongType => {
+                    leaf_json["scrollback"] = serde_json::Value::from("not-an-object");
+                }
+            }
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+            let loaded = load_v2_from(&path).expect("malformed leaf must not reject layout");
+            assert_eq!(ids(&loaded), vec![1, 2], "must use primary, not .bak");
+            assert_eq!(loaded.windows.len(), 2);
+            assert_eq!(
+                loaded.windows[0].tabs[0].tree.leaf_cwds(),
+                vec![Some("/bad".to_string())],
+                "bad leaf layout/cwd must survive"
+            );
+            assert_eq!(
+                loaded.windows[0].tabs[0].tree.leaf_scrollbacks(),
+                vec![None],
+                "malformed leaf scrollback becomes None"
+            );
+            assert_eq!(
+                loaded.windows[1].tabs[0].tree.leaf_scrollbacks(),
+                vec![Some(good_blob.clone())],
+                "healthy window scrollback must survive"
+            );
+            // opt-out（默认 restore_scrollback=false）同样能加载布局且不解码。
+            let mut budget = ScrollbackDecodeBudget::new();
+            let before = budget.remaining_bytes();
+            let disabled =
+                decode_leaf_scrollbacks(&loaded.windows[1].tabs[0].tree, false, &mut budget);
+            assert_eq!(disabled, vec![None]);
+            assert_eq!(budget.remaining_bytes(), before);
+        }
+    }
+
+    fn decoded_json_len(blob: &ScrollbackBlob) -> usize {
+        let compressed = base64::engine::general_purpose::STANDARD
+            .decode(blob.data.as_bytes())
+            .unwrap();
+        let mut json = Vec::new();
+        GzDecoder::new(compressed.as_slice())
+            .read_to_end(&mut json)
+            .unwrap();
+        json.len()
+    }
+
+    #[test]
+    fn decode_uses_shared_budget_across_windows_and_checks_before_decompress() {
+        let snapshot_a = codec_snapshot(16, 2, 3);
+        let snapshot_b = codec_snapshot(16, 2, 8);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let blob_a = ScrollbackBlob::encode(&snapshot_a, &mut encode_budget).unwrap();
+        let blob_b = ScrollbackBlob::encode(&snapshot_b, &mut encode_budget).unwrap();
+        let len_a = decoded_json_len(&blob_a);
+        let len_b = decoded_json_len(&blob_b);
+        assert!(len_b > 1 && len_b > len_a / 2, "test needs a larger second leaf");
+
+        let make_tree = |blob: ScrollbackBlob| {
+            let mut tree = leaf(Some("/win"), Some(3));
+            assert!(tree.attach_scrollbacks(&[Some(blob)]));
+            tree
+        };
+        let window_a = window(
+            1,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("w1", 0, false, make_tree(blob_a.clone()))],
+        );
+        let window_b = window(
+            2,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("w2", 0, false, make_tree(blob_b.clone()))],
+        );
+        let multi = v2(vec![window_a, window_b]);
+
+        // 一份 budget 服务两个窗口：只够第一份，第二份在解压前按剩余额度拒绝，
+        // 既不扣成负数也不丢窗口/标签布局。
+        let initial = len_a + len_b / 2;
+        let mut shared = ScrollbackDecodeBudget::from_remaining_bytes(initial);
+        let first = decode_leaf_scrollbacks(
+            &multi.windows[0].tabs[0].tree,
+            true,
+            &mut shared,
+        );
+        assert_eq!(first[0].as_ref().map(|s| s.history.len()), Some(3));
+        assert_eq!(shared.remaining_bytes(), initial - len_a);
+        let remaining_before = shared.remaining_bytes();
+        assert!(remaining_before > 0 && remaining_before < len_b);
+
+        let second = decode_leaf_scrollbacks(
+            &multi.windows[1].tabs[0].tree,
+            true,
+            &mut shared,
+        );
+        assert_eq!(second, vec![None]);
+        assert_eq!(
+            shared.remaining_bytes(),
+            remaining_before,
+            "failed over-budget decode must not consume/overrun remaining bytes"
+        );
+        assert_eq!(multi.windows[1].tabs[0].tree.leaf_cwds().len(), 1);
+        assert_eq!(multi.windows[1].tabs[0].tree.leaf_scrollbacks().len(), 1);
+
+        // 余额正好用尽：后续 leaf 直接按 0 余额拒绝，不再启动 gzip 解压 8MiB+1。
+        let mut exhausted = ScrollbackDecodeBudget::from_remaining_bytes(len_a);
+        assert!(blob_a.decode(&mut exhausted).is_ok());
+        assert_eq!(exhausted.remaining_bytes(), 0);
+        assert!(matches!(
+            blob_b.decode(&mut exhausted),
+            Err(ScrollbackCodecError::SessionBudgetExceeded {
+                limit: 0,
+                requested: 1
+            })
+        ));
+        assert_eq!(exhausted.remaining_bytes(), 0);
+        let later = decode_leaf_scrollbacks(
+            &multi.windows[1].tabs[0].tree,
+            true,
+            &mut exhausted,
+        );
+        assert_eq!(later, vec![None]);
+    }
+
+    #[test]
+    fn base64_and_session_file_caps_are_checked_before_parsing_or_decoding() {
+        let max_encoded = MAX_SCROLLBACK_COMPRESSED_BYTES.div_ceil(3) * 4;
+        let oversized = ScrollbackBlob {
+            codec: SCROLLBACK_CODEC.into(),
+            cols: 1,
+            rows: 1,
+            truncated_history: false,
+            data: "A".repeat(max_encoded + 1),
+        };
+        match oversized.decode(&mut ScrollbackDecodeBudget::new()) {
+            Err(ScrollbackCodecError::TooLarge {
+                stage,
+                limit,
+                actual,
+            }) => {
+                assert_eq!(stage, "base64");
+                assert_eq!(limit, max_encoded);
+                assert_eq!(actual, max_encoded + 1);
+            }
+            other => panic!("expected base64 TooLarge, got {other:?}"),
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        // 稀疏超大文件：metadata 超限必须在读取/分配整份文件前拒绝。
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SESSION_FILE_BYTES as u64 + 1).unwrap();
+        drop(file);
+        let err = read_capped_file(&path, MAX_SESSION_FILE_BYTES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(load_v2_from(&path).is_none());
+
+        // 外层 JSON 字节数同样有硬上限（即便直接拿到内存切片也先拒绝）。
+        let too_big_json = vec![b' '; MAX_SESSION_FILE_BYTES + 1];
+        assert!(parse_snapshot_bytes(&too_big_json).is_none());
+
+        // 主文件超限按损坏处理并回退上一代 .bak（备份本身仍受同一上限约束）。
+        let first = v2(vec![window(
+            1,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("first", 0, false, leaf(None, None))],
+        )]);
+        let second = v2(vec![window(
+            2,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("second", 0, false, leaf(None, None))],
+        )]);
+        std::fs::remove_file(&path).unwrap();
+        save_v2_to(&path, &first).unwrap();
+        save_v2_to(&path, &second).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SESSION_FILE_BYTES as u64 + 1).unwrap();
+        drop(file);
+        assert_eq!(load_v2_from(&path), Some(first));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_files_are_owner_only_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        fn mode(path: &Path) -> u32 {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let first = v2(vec![window(
+            1,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("first", 0, false, leaf(None, None))],
+        )]);
+        // 模拟旧版遗留的 0664 主文件；下一次保存必须把它替换为 0600，且备份也为 0600。
+        save_v2_to(&path, &first).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(mode(&path), 0o664);
+
+        let second = v2(vec![window(
+            2,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("second", 0, false, leaf(None, None))],
+        )]);
+        save_v2_to(&path, &second).unwrap();
+        assert_eq!(mode(&path), 0o600, "主文件必须 0600");
+        assert_eq!(mode(&backup_path(&path)), 0o600, ".bak 必须 0600");
+        assert!(!tmp_path(&path).exists());
+
+        // 临时文件创建辅助本身从创建起就是 0600（默认 umask 022 下若用 File::create 会是 0644）。
+        let tmp = tmp_path(&path);
+        {
+            let mut file = create_private_file(&tmp).unwrap();
+            file.write_all(b"secret-token").unwrap();
+        }
+        assert_eq!(mode(&tmp), 0o600, "临时文件必须 0600");
+        // 已存在的宽权限旧临时文件也会被收紧。
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o664)).unwrap();
+        drop(create_private_file(&tmp).unwrap());
+        assert_eq!(mode(&tmp), 0o600, "残留临时文件也要收紧");
+
+        // 已存在目录的权限保持不变（不 chmod 父目录）。
+        let sub = dir.path().join("state");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sub_path = sub.join("session.json");
+        save_v2_to(&sub_path, &first).unwrap();
+        assert_eq!(mode(&sub), 0o755);
+        assert_eq!(mode(&sub_path), 0o600);
     }
 
     #[test]

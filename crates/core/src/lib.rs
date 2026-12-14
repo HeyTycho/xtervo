@@ -39,8 +39,8 @@ pub use palette::{Palette, PaletteSpec, Theme, UiColors};
 pub use pane::fill_frame;
 pub use pane::{
     spawn, spawn_with_scrollback, spawn_with_transport, spawn_with_transport_and_scrollback,
-    Backend, GridSize, OutputFilter, OutputFilterHandle, PaneConfig, PaneHandle, ScrollPosition,
-    SearchHit, SearchOptions, MAX_OUTPUT_FILTER_BYTES,
+    Backend, GridSize, OutputFilter, OutputFilterHandle, PaneConfig, PaneHandle,
+    ScrollPosition, ScrollbackExportHandle, SearchHit, SearchOptions, MAX_OUTPUT_FILTER_BYTES,
 };
 pub use recording::{Recorder, RecordingExport, RecordingStatus, DEFAULT_RECORDING_CAPACITY_BYTES};
 pub use scrollback::{

@@ -1,9 +1,11 @@
 # 滚动历史/屏幕恢复：session v3 接线方案
 
-状态：**session v3 codec + 退出捕获/恢复已接线**（autosave 仍是布局-only）。
+状态：**session v3 codec + 退出/手动捕获/恢复已接线**（autosave 仍是布局-only）。
 core 的 snapshot/restore API 在 `6188614` 落地；v3 实现见
-`crates/app/src/session.rs`（codec/预算/v2 兼容）与 `crates/app/src/main.rs`
-（退出/手动捕获、按 leaf 矩形恢复）。剩余验收：Xvfb e2e 与 15m 内存 soak。
+`crates/app/src/session.rs`（codec/预算/v2 兼容/文件权限）与
+`crates/app/src/scrollback_capture.rs` + `main.rs`（后台并发有界捕获、按 leaf
+矩形恢复、HiDPI scale 换算）。已覆盖 Xvfb 常规 + 2× HiDPI e2e；剩余验收：
+opt-in 的 15m 内存 soak（由 lead 跑门禁）。
 
 实现偏差（相对下文设计）：没有引入 `new_empty/start` 两阶段公开 API；PTY/插件
 后端可以先建立，但**读线程在 `restore_scrollback` 之后才启动**，真实输出只会
@@ -69,10 +71,25 @@ PaneHandle::restore_scrollback(ScrollbackSnapshot) -> Result<RestoreReport, Rest
 - 每个 leaf 最多 1 份；树结构不变，不新增并行数组，避免 leaf 顺序漂移。
 - 编码先用 `serde_json` 序列化 core snapshot，再 gzip，再 base64（session 是 JSON）。
   `flate2` 已在依赖图中；若不想新增直接依赖，可换手写 RLE，但 gzip 更简单、可测。
-- 解码上限：压缩后 ≤ 512 KiB/leaf、解压后 ≤ 8 MiB/leaf、总解压 ≤ 32 MiB/session；
+- 解码上限：压缩后 ≤ 512 KiB/leaf、解压后 ≤ 8 MiB/leaf、总解压 ≤ 32 MiB/session
+  （一份共享预算跨所有窗口/标签/leaf，先查余额再解压，不先解压 8 MiB+1）；
+  session.json / `.bak` 文件 ≤ 32 MiB（metadata + 有界读取，先拒超大文件再解析）；
   超限丢弃该 leaf 历史并记日志，不拒绝布局。
+- leaf 容错：磁盘 JSON 的 `scrollback` 字段先按 raw value 收下再单独解析，
+  缺失/类型错误/缺字段只丢该 leaf 历史并记警告；外层健康窗口/布局仍加载；
+  顶层未知/未来版本仍按损坏拒绝并走 `.bak` 回退。
 - 写盘前裁剪：默认每 pane 最多 500 行历史（可配 0..=2000），总 cell 预算
-  1,000,000（约 16 MiB 解压前），先丢最旧历史；visible 屏始终保留。
+  1,000,000（约 16 MiB 解压前）；超出时丢最旧前缀、保留最新后缀（紧邻可见屏），
+  visible 屏始终保留；预算连 visible 都放不下时 encode 明确失败，不在余额置零后
+  继续写后续 pane。
+- 捕获路径：手动 Restart Session 在 UI 线程只收布局 + 可跨线程 leaf 导出句柄，
+  actor 导出按 leaf 并发且整批最多等 2s，JSON/gzip/base64 编码与写盘在后台线程；
+  clean-exit 走同一套并发有界捕获，仍会写出 scrollback。
+- 几何：快照保存窗口物理像素 + additive `scale_factor`（旧快照缺省 1.0），恢复
+  内容区/网格按 `physical / scale_factor` 换算成逻辑像素，2× HiDPI 同显示器恢复
+  不会因网格翻倍丢历史。
+- 权限：Unix 上临时文件、主文件（rename 自临时文件）与 `.bak` 均从创建起 0600，
+  不依赖 umask；已存在目录权限不变。
 - `version=4` 等未知版本仍按现有损坏/未来版本保护处理（只读，不覆盖）。
 
 ## 4. PTY 启动顺序（关键）
@@ -102,13 +119,11 @@ actor 在 `Start` 之前只接受 Preload/Resize/Export/Shutdown；任何 PTY �
 
 ## 5. capture / restore 接线点
 
-- capture：`capture_tabs_snapshot` 现在只读 `ws`；需要 `st.panes` 才能导出。
-  把每个 leaf 的 `PaneHandle::export_scrollback(limit)` 结果放进同序 `Vec`，
-  再写树。导出是 actor 同步等待（2s 超时），autosave 每 2s 触发时不能阻塞 UI 太久：
-  - autosave 只导出**当前窗口/当前可见 pane**？会话是所有窗口；
-  - 改为每窗口轮转导出（每次最多 N 个 pane），或用后台任务快照缓存；
-  - 首版建议：只在**退出/手动保存**时导出 scrollback，autosave 仍只存布局；
-    文档明确“异常崩溃可能没有最新 scrollback”。
+- capture：`capture_tabs_snapshot`/autosave 只读布局；退出/手动保存才导出
+  scrollback。手动 Restart Session 在 UI 线程只收布局 + 每个 leaf 的可跨线程
+  `ScrollbackExportHandle`，后台 worker 并发执行 actor 导出（整批最多等 2s，
+  超时 leaf 只丢自己历史）、JSON/gzip/base64 编码与写盘；clean-exit 走同一套
+  并发有界捕获。autosave 仍只存布局；异常崩溃可能没有最新 scrollback。
 - restore：`restore_window_snapshot` 建 tab 时把 leaf 的 scrollback 传给
   `create_pane_with_scrollback`；先 restore 再 start；失败回退普通 shell。
 - UI：恢复后 `refresh_views`/`redraw_visible`，光标/滚动条回底部；`force_full` 已在 core 设置。
@@ -133,7 +148,8 @@ restore_scrollback_lines = 500      # 0..=2000
 2. session：v2→v3 additive roundtrip；压缩损坏/超限丢弃单 pane；总预算；旧 v2 读取。
 3. 启动顺序：fake backend emit-after-start 测试；TermNotEmpty 回退。
 4. e2e（Xvfb）：输出 100 行 → 保存/退出 → 重启 → 能向上滚回最后 100 行；
-   关闭 opt-in 时行为与今天一致；异常崩溃走 `.bak` 时历史按旧快照（可能没有）。
+   关闭 opt-in 时行为与今天一致；异常崩溃走 `.bak` 时历史按旧快照（可能没有）；
+   `scripts/e2e_scrollback_hidpi.sh` 覆盖 2× `SLINT_SCALE_FACTOR` 保存/恢复。
 5. 15m soak：RSS/PSS/线程/FD；重点看 session 文件大小和 autosave 阻塞。
 6. 文档：README 已知限制删除该条，写明 opt-in/上限/隐私。
 

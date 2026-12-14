@@ -156,7 +156,6 @@ impl<T: Default> Default for Shared<T> {
 }
 
 /// 会话写盘状态：由 SharedServices 唯一持有，所有窗口共享。
-#[derive(Default)]
 pub struct SessionService {
     /// 最近一次成功写盘的 v2 快照；用于避免每 2s 重复写盘。
     pub last_snapshot: Option<SnapshotV2>,
@@ -166,6 +165,14 @@ pub struct SessionService {
     pub writer: bool,
     /// 启动恢复期间抑制 autosave，避免半恢复布局覆盖磁盘上的原快照。
     pub restoring: bool,
+    /// 整次会话恢复（所有窗口/标签/leaf）共享的 32 MiB 解压剩余额度。
+    pub restore_decode_remaining: usize,
+}
+
+impl Default for SessionService {
+    fn default() -> Self {
+        Self::new(true)
+    }
 }
 
 impl SessionService {
@@ -175,6 +182,7 @@ impl SessionService {
             restarting: false,
             writer,
             restoring: false,
+            restore_decode_remaining: session::MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION,
         }
     }
 }
@@ -321,6 +329,12 @@ impl WindowRuntime {
         let size = self.ui.window().size();
         let position_known = crate::platform::caps().window_positioning;
         let position = self.ui.window().position();
+        let scale_factor = self.ui.window().scale_factor();
+        let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
         WindowGeometry {
             // Wayland 的 position() 恒为 (0,0)；写 position_known=false，恢复端
             // 只恢复尺寸，避免污染下一次 X11 会话的位置。
@@ -329,39 +343,18 @@ impl WindowRuntime {
             w: size.width,
             h: size.height,
             position_known,
+            scale_factor,
         }
     }
 
     /// 收集该窗口的 session 快照纯数据部分（只布局，不含滚动历史）。
     pub fn snapshot(&self, state: &AppState) -> WindowSnapshot {
-        self.snapshot_with_scrollback(
-            state,
-            None,
-            &mut session::ScrollbackEncodeBudget::new(),
-        )
-    }
-
-    /// 会话快照：`scrollback_lines=Some(n)` 时额外导出屏幕 + 有界历史。
-    ///
-    /// `budget` 在一次多窗口捕获里共享；只有退出/手动保存会传 Some，
-    /// autosave 始终走 None，避免每 2s 同步等待所有 pane 的 actor。
-    pub fn snapshot_with_scrollback(
-        &self,
-        state: &AppState,
-        scrollback_lines: Option<usize>,
-        budget: &mut session::ScrollbackEncodeBudget,
-    ) -> WindowSnapshot {
         WindowSnapshot {
             id: self.id.get(),
             geometry: self.geometry(),
             maximized: state.window_maximized,
             active_tab: state.ws.active,
-            tabs: match scrollback_lines {
-                Some(lines) => {
-                    crate::capture_tabs_snapshot_with_scrollback(state, lines, budget)
-                }
-                None => crate::capture_tabs_snapshot(state),
-            },
+            tabs: crate::capture_tabs_snapshot(state),
         }
     }
 }
@@ -658,26 +651,127 @@ pub fn capture_snapshot_v2() -> SnapshotV2 {
     capture_snapshot_v2_with_scrollback(None)
 }
 
-/// [`capture_snapshot_v2`] 的可选滚动历史版本。
+/// 手动 Restart Session 的捕获计划：UI 线程只快速收集布局 + 每个 leaf 的
+/// `ScrollbackExportHandle`，真正的 actor 导出/编码/保存由后台线程消费它。
 ///
-/// `scrollback_lines=Some(n)` 只在退出/手动保存时使用；一个 budget 跨所有
-/// 窗口共享。autosave 传 None，仍是纯布局、零 actor 同步等待。
-pub fn capture_snapshot_v2_with_scrollback(scrollback_lines: Option<usize>) -> SnapshotV2 {
-    let mut windows = Vec::new();
+/// `snapshot` 只包含可恢复窗口（排序 + active_tab clamp）；`export_handles`
+/// 与 `snapshot.windows` 同序，每个窗口的 tabs 与叶子前序一致。
+pub struct RestartCapturePlan {
+    pub snapshot: SnapshotV2,
+    pub export_handles: Vec<crate::scrollback_capture::WindowExportHandles>,
+}
+
+/// 无当前借用窗口时捕获（退出路径/测试）。
+pub fn capture_restart_plan(collect_handles: bool) -> RestartCapturePlan {
+    capture_restart_plan_inner(None, None, true, collect_handles)
+}
+
+/// 在某个窗口的 `with_app` 借用内捕获计划：当前窗口 `AppState` 已被可变
+/// 借用，不能 `try_borrow`，必须显式传入，否则会漏掉触发 Restart 的窗口。
+pub fn capture_restart_plan_with_window(
+    current_id: WindowId,
+    current: &AppState,
+    collect_handles: bool,
+) -> RestartCapturePlan {
+    capture_restart_plan_inner(Some(current_id), Some(current), true, collect_handles)
+}
+
+fn capture_restart_plan_inner(
+    current_id: Option<WindowId>,
+    current: Option<&AppState>,
+    restorable_only: bool,
+    collect_handles: bool,
+) -> RestartCapturePlan {
     let Some(registry) = registry() else {
-        return SnapshotV2::default();
+        return RestartCapturePlan {
+            snapshot: SnapshotV2::default(),
+            export_handles: Vec::new(),
+        };
     };
-    let mut budget = session::ScrollbackEncodeBudget::new();
+    type TabHandles = Vec<Vec<Option<crate::scrollback_capture::LeafExportHandle>>>;
+    let mut entries: Vec<(WindowSnapshot, TabHandles)> = Vec::new();
     for runtime in registry.borrow().runtimes() {
+        if current_id == Some(runtime.id) {
+            let Some(state) = current else { continue };
+            let (tabs, handles) =
+                crate::capture_tabs_layout_and_handles_opt(state, collect_handles);
+            entries.push((
+                WindowSnapshot {
+                    id: runtime.id.get(),
+                    geometry: runtime.geometry(),
+                    maximized: state.window_maximized,
+                    active_tab: state.ws.active,
+                    tabs,
+                },
+                handles,
+            ));
+            continue;
+        }
         let state = runtime.state.clone();
         match state.try_borrow() {
             Ok(st) => {
-                windows.push(runtime.snapshot_with_scrollback(&st, scrollback_lines, &mut budget))
+                let (tabs, handles) =
+                    crate::capture_tabs_layout_and_handles_opt(&st, collect_handles);
+                entries.push((
+                    WindowSnapshot {
+                        id: runtime.id.get(),
+                        geometry: runtime.geometry(),
+                        maximized: st.window_maximized,
+                        active_tab: st.ws.active,
+                        tabs,
+                    },
+                    handles,
+                ));
             }
             Err(_) => eprintln!("[session] capture 跳过 {}（AppState 正被借用）", runtime.id),
         };
     }
-    SnapshotV2::new(windows)
+    if restorable_only {
+        entries.retain(|(window, _)| window.is_restorable());
+        for (window, _) in &mut entries {
+            window.active_tab = window.clamped_active_tab();
+        }
+    }
+    entries.sort_by_key(|(window, _)| window.id);
+    let windows: Vec<WindowSnapshot> = entries.iter().map(|(window, _)| window.clone()).collect();
+    let snapshot = SnapshotV2::new(windows);
+    let export_handles = entries
+        .into_iter()
+        .map(
+            |(window, tabs)| crate::scrollback_capture::WindowExportHandles {
+                window_id: window.id,
+                tabs,
+            },
+        )
+        .collect();
+    RestartCapturePlan {
+        snapshot,
+        export_handles,
+    }
+}
+
+/// [`capture_snapshot_v2`] 的可选滚动历史版本。
+///
+/// `scrollback_lines=Some(n)` 只在退出/手动保存时使用；一个 budget 跨所有
+/// 窗口共享，导出并发且在 `EXPORT_WAIT_BUDGET` 内完成（不按 pane 串行 2s）。
+/// autosave 传 None，仍是纯布局、零 actor 等待。
+pub fn capture_snapshot_v2_with_scrollback(scrollback_lines: Option<usize>) -> SnapshotV2 {
+    let mut plan = capture_restart_plan_inner(None, None, false, scrollback_lines.is_some());
+    if let Some(lines) = scrollback_lines {
+        let summary = crate::scrollback_capture::fill_snapshot_scrollbacks(
+            &mut plan.snapshot,
+            &plan.export_handles,
+            lines,
+            crate::scrollback_capture::EXPORT_WAIT_BUDGET,
+        );
+        if summary.exported + summary.dropped > 0 {
+            eprintln!(
+                "[session] scrollback 捕获: exported={} dropped={} timed_out={}",
+                summary.exported, summary.dropped, summary.timed_out
+            );
+        }
+    }
+    plan.snapshot
 }
 
 /// 可恢复的快照：只有带 Tab 的窗口，active_tab 已 clamp。
@@ -705,32 +799,26 @@ pub fn capture_restorable_snapshot_v2_with_window(
 }
 
 /// [`capture_restorable_snapshot_v2_with_window`] 的可选滚动历史版本。
-///
-/// Restart Session 在开启 opt-in 时用它；budget 跨窗口共享。
 pub fn capture_restorable_snapshot_v2_with_window_and_scrollback(
     current_id: WindowId,
     current: &AppState,
     scrollback_lines: Option<usize>,
 ) -> SnapshotV2 {
-    let mut windows = Vec::new();
-    let Some(registry) = registry() else {
-        return SnapshotV2::default();
-    };
-    let mut budget = session::ScrollbackEncodeBudget::new();
-    for runtime in registry.borrow().runtimes() {
-        if runtime.id == current_id {
-            windows.push(runtime.snapshot_with_scrollback(current, scrollback_lines, &mut budget));
-            continue;
-        }
-        let state = runtime.state.clone();
-        match state.try_borrow() {
-            Ok(st) => {
-                windows.push(runtime.snapshot_with_scrollback(&st, scrollback_lines, &mut budget))
-            }
-            Err(_) => eprintln!("[session] capture 跳过 {}（AppState 正被借用）", runtime.id),
-        };
+    let mut plan = capture_restart_plan_inner(
+        Some(current_id),
+        Some(current),
+        false,
+        scrollback_lines.is_some(),
+    );
+    if let Some(lines) = scrollback_lines {
+        crate::scrollback_capture::fill_snapshot_scrollbacks(
+            &mut plan.snapshot,
+            &plan.export_handles,
+            lines,
+            crate::scrollback_capture::EXPORT_WAIT_BUDGET,
+        );
     }
-    restorable_snapshot(SnapshotV2::new(windows))
+    restorable_snapshot(plan.snapshot)
 }
 
 fn restorable_snapshot(mut snap: SnapshotV2) -> SnapshotV2 {
@@ -936,5 +1024,9 @@ mod tests {
         assert!(!session.restarting);
         assert!(!session.restoring);
         assert!(session.last_snapshot.is_none());
+        assert_eq!(
+            session.restore_decode_remaining,
+            session::MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION
+        );
     }
 }

@@ -46,6 +46,7 @@ mod render_bench;
 mod render_damage_tests;
 mod render_probe;
 mod runtime;
+mod scrollback_capture;
 mod secondary;
 mod session;
 mod sftp;
@@ -10798,7 +10799,23 @@ fn restore_pane_launch(
 /// 恢复由 [`restore_window_snapshot`] 传共享解压预算，防止 32 MiB 总上限被
 /// 每个 Tab 单独放大。
 fn restore_tab_snapshot(st: &mut AppState, tab_snap: &session::TabSnapshot) -> Option<usize> {
-    restore_tab_snapshot_with_budget(st, tab_snap, &mut session::ScrollbackDecodeBudget::new())
+    let mut decode_budget = shared_decode_budget(st);
+    let restored = restore_tab_snapshot_with_budget(st, tab_snap, &mut decode_budget);
+    store_shared_decode_budget(st, &decode_budget);
+    restored
+}
+
+/// 整次恢复进程所有窗口共享一份解压预算，不按窗口重置。
+fn shared_decode_budget(st: &AppState) -> session::ScrollbackDecodeBudget {
+    st.shared.session.with(|session| {
+        session::ScrollbackDecodeBudget::from_remaining_bytes(session.restore_decode_remaining)
+    })
+}
+
+fn store_shared_decode_budget(st: &AppState, budget: &session::ScrollbackDecodeBudget) {
+    st.shared.session.with_mut(|session| {
+        session.restore_decode_remaining = budget.remaining_bytes();
+    });
 }
 
 fn restore_tab_snapshot_with_budget(
@@ -10906,34 +10923,13 @@ fn reopen_closed_tab(st: &mut AppState) {
 
 /// 只收集布局 tabs（autosave/关窗/恢复后写盘用；窗口几何由 WindowRuntime 补）。
 ///
-/// 不导出 scrollback：autosave 每 2s 一次，不能为历史去同步等 actor。滚动
-/// 历史只在退出/手动 Restart Session 时由
-/// [`capture_tabs_snapshot_with_scrollback`] 导出。
+/// 不导出 scrollback：autosave 每 2s 一次，不能为历史去等 actor。滚动历史只在
+/// 退出/手动 Restart Session 时由后台捕获路径导出/编码。
 fn capture_tabs_snapshot(st: &AppState) -> Vec<session::TabSnapshot> {
-    capture_tabs_snapshot_inner(st, None, &mut session::ScrollbackEncodeBudget::new())
+    capture_tabs_snapshot_layout(st)
 }
 
-/// 退出/手动保存：布局/cwd/Profile 之外，再导出每个 leaf 的屏幕 + 有界历史。
-///
-/// `budget` 跨窗口共享（session 总单元格预算），调用方必须在整次会话捕获里
-/// 复用同一个 budget，避免每个窗口各自 1M cells 撑大文件。
-fn capture_tabs_snapshot_with_scrollback(
-    st: &AppState,
-    lines: usize,
-    budget: &mut session::ScrollbackEncodeBudget,
-) -> Vec<session::TabSnapshot> {
-    capture_tabs_snapshot_inner(
-        st,
-        Some(session::clamp_restore_scrollback_lines(lines)),
-        budget,
-    )
-}
-
-fn capture_tabs_snapshot_inner(
-    st: &AppState,
-    scrollback_lines: Option<usize>,
-    scrollback_budget: &mut session::ScrollbackEncodeBudget,
-) -> Vec<session::TabSnapshot> {
+fn capture_tabs_snapshot_layout(st: &AppState) -> Vec<session::TabSnapshot> {
     let mut tabs = Vec::with_capacity(st.ws.tabs.len());
     for tab in &st.ws.tabs {
         let Some(root) = tab.root.as_ref() else {
@@ -10953,49 +10949,7 @@ fn capture_tabs_snapshot_inner(
             profiles.insert(*id, st.panes.get(id).and_then(|rt| rt.profile_id));
         }
         let focused = ids.iter().position(|id| *id == tab.focused).unwrap_or(0);
-        let mut tree = session::Tree::from_node_with_profiles(root, &cwds, &profiles);
-        if let Some(lines) = scrollback_lines {
-            let mut blobs = Vec::with_capacity(ids.len());
-            for id in &ids {
-                let Some(rt) = st.panes.get(id) else {
-                    blobs.push(None);
-                    continue;
-                };
-                match rt.handle.export_scrollback(lines) {
-                    Ok(snapshot) => {
-                        match session::ScrollbackBlob::encode(&snapshot, scrollback_budget) {
-                            Ok(blob) => {
-                                eprintln!(
-                                    "[session] pane={id} scrollback: history={} visible={} truncated={} bytes={}",
-                                    snapshot.history.len(),
-                                    snapshot.visible.len(),
-                                    blob.truncated_history,
-                                    blob.data.len()
-                                );
-                                blobs.push(Some(blob));
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "[session] pane={id} scrollback 丢弃（编码失败）: {error}"
-                                );
-                                blobs.push(None);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("[session] pane={id} scrollback 导出失败，跳过: {error}");
-                        blobs.push(None);
-                    }
-                }
-            }
-            if !tree.attach_scrollbacks(&blobs) {
-                eprintln!(
-                    "[session] scrollback 叶子数不一致（{} != {}），本次不保存历史",
-                    blobs.len(),
-                    tree.leaf_count()
-                );
-            }
-        }
+        let tree = session::Tree::from_node_with_profiles(root, &cwds, &profiles);
         tabs.push(session::TabSnapshot {
             title: tab.title.clone(),
             focused,
@@ -11007,49 +10961,128 @@ fn capture_tabs_snapshot_inner(
     tabs
 }
 
+/// 布局快照 + 每个 leaf 的可跨线程 scrollback 导出句柄（同一前序）。
+///
+/// UI 线程只做内存遍历/克隆 sender，不等任何 pane actor；导出/编码在后台
+/// 线程完成（见 [`scrollback_capture::fill_snapshot_scrollbacks`]）。
+/// `collect_handles=false` 时只收集纯布局（autosave/opt-out）。
+fn capture_tabs_layout_and_handles_opt(
+    st: &AppState,
+    collect_handles: bool,
+) -> (
+    Vec<session::TabSnapshot>,
+    Vec<Vec<Option<scrollback_capture::LeafExportHandle>>>,
+) {
+    let tabs = capture_tabs_snapshot_layout(st);
+    if !collect_handles {
+        return (tabs, Vec::new());
+    }
+    let mut handles = Vec::with_capacity(tabs.len());
+    for tab in &st.ws.tabs {
+        let Some(root) = tab.root.as_ref() else {
+            continue;
+        };
+        let row = root
+            .panes()
+            .into_iter()
+            .map(|id| {
+                st.panes
+                    .get(&id)
+                    .map(|rt| scrollback_capture::LeafExportHandle {
+                        pane_id: id,
+                        handle: rt.handle.export_handle(),
+                    })
+            })
+            .collect();
+        handles.push(row);
+    }
+    debug_assert_eq!(tabs.len(), handles.len());
+    (tabs, handles)
+}
+
+/// 手动 Restart Session 的子进程参数（在 UI 线程收集，后台线程 spawn）。
+#[derive(Clone, Debug)]
+struct RestartLaunchSpec {
+    exe: PathBuf,
+    cols: usize,
+    rows: usize,
+    font_size: f32,
+    scrollback: usize,
+    shell: Option<String>,
+    args: Vec<String>,
+}
+
+impl RestartLaunchSpec {
+    fn spawn(&self) -> std::io::Result<std::process::Child> {
+        let mut cmd = std::process::Command::new(&self.exe);
+        cmd.arg("--restore")
+            .arg("--cols")
+            .arg(self.cols.to_string())
+            .arg("--rows")
+            .arg(self.rows.to_string())
+            .arg("--font-size")
+            .arg(self.font_size.to_string())
+            .arg("--scrollback")
+            .arg(self.scrollback.to_string());
+        if let Some(shell) = &self.shell {
+            cmd.arg("--shell").arg(shell);
+        }
+        if !self.args.is_empty() {
+            cmd.arg("--").args(&self.args);
+        }
+        // 脱离旧进程的会话：旧窗口关掉 / 终端退出都不该把新实例一起带走。
+        #[cfg(unix)]
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        cmd.spawn()
+    }
+}
+
+/// 后台重启保存/拉起失败时回到 UI 线程清除 `restarting`，让 autosave 与后续
+/// 手动重启恢复正常（不能从后台直接碰 Rc/RefCell 的 SharedServices）。
+fn reset_restarting_after_failure() {
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(registry) = runtime::registry() {
+            let shared = registry.borrow().shared();
+            shared
+                .session
+                .with_mut(|session| session.restarting = false);
+        }
+    });
+}
+
 /// 保存多窗口快照 → 拉起新进程（带 `--restore`）→ 退出当前进程。
+///
+/// UI 线程只快速收集布局 + 可跨线程的 leaf 导出句柄，然后立即返回；actor
+/// 导出（并发、整批有界等待）、JSON/gzip 编码与写盘都在后台线程完成，避免
+/// 25 个卡住的 actor 把 UI 串行冻结约 50 秒。clean-exit 捕获仍保留（见
+/// `runtime::save_session_on_exit`），不会因为这里异步化而丢历史。
 fn restart_session(st: &mut AppState) {
+    if st.shared.session.with(|session| session.restarting) {
+        eprintln!("[session] 已有一轮 Restart Session 在进行中，忽略重复触发");
+        return;
+    }
     // 当前窗口的 AppState 正被 `with_app` 可变借用，必须显式传进去，否则
     // capture 会跳过它、只保存其它窗口。
     // 手动 Restart 属“手动保存”：opt-in 时同时导出屏幕/有界历史。
     let scrollback_lines = if st.cfg.borrow().restore_scrollback {
-        Some(st.cfg.borrow().effective_restore_scrollback_lines())
+        Some(session::clamp_restore_scrollback_lines(
+            st.cfg.borrow().effective_restore_scrollback_lines(),
+        ))
     } else {
         None
     };
-    let snapshot = runtime::capture_restorable_snapshot_v2_with_window_and_scrollback(
-        st.window_id,
-        st,
-        scrollback_lines,
-    );
-    if snapshot.windows.is_empty() {
+    let plan =
+        runtime::capture_restart_plan_with_window(st.window_id, st, scrollback_lines.is_some());
+    if plan.snapshot.windows.is_empty() {
         eprintln!("[session] 没有可保存的布局，取消重启");
         return;
     }
-    let (cols, rows) = cell_of(st.content, st.cell);
-    match session::save_v2(&snapshot) {
-        Ok(path) => {
-            let tabs: usize = snapshot.windows.iter().map(|w| w.tabs.len()).sum();
-            let panes: usize = snapshot
-                .windows
-                .iter()
-                .flat_map(|w| w.tabs.iter())
-                .map(|t| t.tree.leaf_count())
-                .sum();
-            eprintln!(
-                "[session] 重启前已保存 {}（{} 个窗口 / {} 个标签 / {} 个 pane）",
-                path.display(),
-                snapshot.windows.len(),
-                tabs,
-                panes
-            )
-        }
-        Err(e) => {
-            eprintln!("[session] 保存失败，取消重启: {e}");
-            return;
-        }
-    }
-
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
@@ -11057,40 +11090,77 @@ fn restart_session(st: &mut AppState) {
             return;
         }
     };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--restore")
-        .arg("--cols")
-        .arg(cols.to_string())
-        .arg("--rows")
-        .arg(rows.to_string())
-        .arg("--font-size")
-        .arg(st.opts.font_size.to_string())
-        .arg("--scrollback")
-        .arg(st.opts.scrollback.to_string());
-    if let Some(shell) = &st.opts.shell {
-        cmd.arg("--shell").arg(shell);
-    }
-    if !st.opts.args.is_empty() {
-        cmd.arg("--").args(&st.opts.args);
-    }
-    // 脱离旧进程的会话：旧窗口关掉 / 终端退出都不该把新实例一起带走。
-    #[cfg(unix)]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    match cmd.spawn() {
-        Ok(child) => {
-            st.shared
-                .session
-                .with_mut(|session| session.restarting = true);
-            eprintln!("[session] 已拉起新实例 pid={}，退出当前进程", child.id());
-            let _ = slint::quit_event_loop();
+    let (cols, rows) = cell_of(st.content, st.cell);
+    let launch = RestartLaunchSpec {
+        exe,
+        cols,
+        rows,
+        font_size: st.opts.font_size,
+        scrollback: st.opts.scrollback,
+        shell: st.opts.shell.clone(),
+        args: st.opts.args.clone(),
+    };
+    // 先置位：后台导出/保存期间抑制 2s autosave 覆盖即将写出的快照；
+    // 失败时由 UI 回调复位，成功则保持到退出（与旧同步路径一致）。
+    st.shared
+        .session
+        .with_mut(|session| session.restarting = true);
+    let runtime::RestartCapturePlan {
+        mut snapshot,
+        export_handles,
+    } = plan;
+    let spawned = scrollback_capture::spawn_restart_worker(move || {
+        if let Some(lines) = scrollback_lines {
+            let summary = scrollback_capture::fill_snapshot_scrollbacks(
+                &mut snapshot,
+                &export_handles,
+                lines,
+                scrollback_capture::EXPORT_WAIT_BUDGET,
+            );
+            eprintln!(
+                "[session] 重启前 scrollback 捕获: exported={} dropped={} timed_out={}",
+                summary.exported, summary.dropped, summary.timed_out
+            );
         }
-        Err(e) => eprintln!("[session] 重启失败（保留当前窗口）: {e}"),
+        match session::save_v2(&snapshot) {
+            Ok(path) => {
+                let tabs: usize = snapshot.windows.iter().map(|w| w.tabs.len()).sum();
+                let panes: usize = snapshot
+                    .windows
+                    .iter()
+                    .flat_map(|w| w.tabs.iter())
+                    .map(|t| t.tree.leaf_count())
+                    .sum();
+                eprintln!(
+                    "[session] 重启前已保存 {}（{} 个窗口 / {} 个标签 / {} 个 pane）",
+                    path.display(),
+                    snapshot.windows.len(),
+                    tabs,
+                    panes
+                );
+            }
+            Err(e) => {
+                eprintln!("[session] 保存失败，取消重启: {e}");
+                reset_restarting_after_failure();
+                return;
+            }
+        }
+        match launch.spawn() {
+            Ok(child) => {
+                eprintln!("[session] 已拉起新实例 pid={}，退出当前进程", child.id());
+                let _ = slint::quit_event_loop();
+            }
+            Err(e) => {
+                eprintln!("[session] 重启失败（保留当前窗口）: {e}");
+                reset_restarting_after_failure();
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        eprintln!("[session] 重启后台任务启动失败: {error}");
+        st.shared
+            .session
+            .with_mut(|session| session.restarting = false);
     }
 }
 
@@ -11111,9 +11181,9 @@ fn restore_window_snapshot(st: &mut AppState, window: &session::WindowSnapshot) 
     let wanted_active = window.active_tab.min(window.tabs.len() - 1);
     let mut active_restored = None;
     let mut restored = 0usize;
-    // 解码预算跨本窗口所有 Tab 共享（会话总上限；其它窗口的恢复各自一份，
-    // 但单窗口 32 MiB 已足够覆盖 16 个窗口上限内的常见布局）。
-    let mut decode_budget = session::ScrollbackDecodeBudget::new();
+    // 解码预算由 SharedServices 持有：跨本窗口所有 Tab **以及后续所有窗口**
+    // 共享同一份 32 MiB，超预算后的 leaf 历史丢弃但布局继续。
+    let mut decode_budget = shared_decode_budget(st);
     for (original, tab_snap) in window.tabs.iter().enumerate() {
         if let Some(index) = restore_tab_snapshot_with_budget(st, tab_snap, &mut decode_budget) {
             if original == wanted_active {
@@ -11127,6 +11197,7 @@ fn restore_window_snapshot(st: &mut AppState, window: &session::WindowSnapshot) 
             );
         }
     }
+    store_shared_decode_budget(st, &decode_budget);
 
     if restored == 0 {
         return false;
@@ -18609,13 +18680,11 @@ fn build_window_state(
     opts: &Options,
     fonts: Rc<FontSet>,
     cell: (usize, usize),
-    win_w: f32,
-    win_h: f32,
+    initial_size: slint::WindowSize,
     content: Rect,
     initial_theme: ThemeData,
 ) -> Rc<RefCell<AppState>> {
-    ui.window()
-        .set_size(slint::PhysicalSize::new(win_w as u32, win_h as u32));
+    ui.window().set_size(initial_size);
 
     // 所有 Slint model 都是窗口私有的；两个窗口共享同一个 Rust 模型会串台。
     let pane_model = Rc::new(VecModel::<PaneView>::default());
@@ -23054,22 +23123,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|window| window.geometry)
         .filter(|geometry| geometry.is_known());
+    // 快照的 w/h 是物理像素；pane 布局/网格按 Slint 逻辑像素计算，必须用
+    // 保存时的 scale_factor 换算，否则 2× HiDPI 下网格翻倍导致 preload 尺寸
+    // 不匹配而整窗丢历史。窗口本身仍按快照物理尺寸创建。
+    let default_size = (
+        opts.cols as f32 * cell.0 as f32
+            + if cfg.tabbar_pos().is_vertical() {
+                TABBAR_W
+            } else {
+                0.0
+            },
+        opts.rows as f32 * cell.1 as f32
+            + if cfg.tabbar_pos().is_vertical() {
+                0.0
+            } else {
+                TABBAR_H
+            },
+    );
     let (win_w, win_h) = match primary_geometry {
-        Some(geometry) => (geometry.w as f32, geometry.h as f32),
-        None => (
-            opts.cols as f32 * cell.0 as f32
-                + if cfg.tabbar_pos().is_vertical() {
-                    TABBAR_W
-                } else {
-                    0.0
-                },
-            opts.rows as f32 * cell.1 as f32
-                + if cfg.tabbar_pos().is_vertical() {
-                    0.0
-                } else {
-                    TABBAR_H
-                },
-        ),
+        Some(geometry) => geometry.logical_size().unwrap_or(default_size),
+        None => default_size,
+    };
+    let initial_window_size = match primary_geometry {
+        Some(geometry) => {
+            slint::WindowSize::Physical(slint::PhysicalSize::new(geometry.w, geometry.h))
+        }
+        None => slint::WindowSize::Logical(slint::LogicalSize::new(win_w, win_h)),
     };
     let content = content_rect(win_w, win_h, sidebar_width_of(&cfg), cfg.tabbar_pos());
     let t_font = t_start.elapsed();
@@ -23181,8 +23260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "tab"
         }
     );
-    ui.window()
-        .set_size(slint::PhysicalSize::new(win_w as u32, win_h as u32));
+    ui.window().set_size(initial_window_size.clone());
 
     // ---- 每用户共享服务（只创建一次，窗口只拿句柄）----
     let mut shared_cfg = cfg.clone();
@@ -23222,8 +23300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &opts,
         fonts,
         cell,
-        win_w,
-        win_h,
+        initial_window_size,
         content,
         initial_theme.clone(),
     );

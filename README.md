@@ -302,10 +302,16 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
   进入；只读路径/只读 socket 行会高亮并滚动而不是抢键盘焦点。
-- 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned。屏幕/滚动历史默认
-  不恢复；设置页开启「恢复滚动历史与屏幕内容」（`restore_scrollback=true`）后，
-  正常退出时会把每个 pane 的可见屏 + 有界历史（0–2000 行，默认 500）写入
-  session v3 的 gzip+base64 字段，恢复在 PTY 输出之前完成。快照与 `.bak` 都是
+- 会话快照恢复布局/几何（含 HiDPI `scale_factor`，按逻辑像素对位网格）/标题/cwd/
+  Profile 关联和 Tab pinned。屏幕/滚动历史默认不恢复；设置页开启「恢复滚动历史
+  与屏幕内容」（`restore_scrollback=true`）后，正常退出/手动 Restart Session
+  时会把每个 pane 的可见屏 + 有界历史（0–2000 行，默认 500；超预算丢最旧、
+  保留最新，可见屏始终保留）写入 session v3 的 gzip+base64 字段，恢复在 PTY
+  输出之前完成。损坏/缺字段的单个 leaf 历史只丢该 pane，布局与其它窗口继续。
+  资源上限：单 leaf 压缩 512 KiB / 解压 8 MiB，整次会话写入 1,000,000 cells /
+  恢复解压 32 MiB（跨所有窗口共享），session.json 与 `.bak` 文件 32 MiB；
+  手动重启的 actor 导出/编码在后台并发进行且有界等待，不阻塞 UI。
+  Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
   `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
   UI）；异常退出通过 running marker 检测并恢复。
