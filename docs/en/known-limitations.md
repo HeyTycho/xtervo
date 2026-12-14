@@ -126,9 +126,8 @@ generator) and a pinned prebuilt Skia source exists under `packaging/flatpak/`.
 (flatpak-builder 1.4.4 with `org.freedesktop.Platform/Sdk/rust-stable` 25.08),
 installs from the local repo, and verifies `flatpak run --command=xtervo ...
 --version` plus an Xvfb first-frame smoke. The Flatpak is **not published to
-Flathub** (no CI or `.flatpakrepo`), and the GUI smoke needs
-`font_family = "DejaVu Sans Mono"` in the user config because the built-in font
-paths do not match the freedesktop runtime; host-shell semantics
+Flathub** (no CI or `.flatpakrepo`); the default-font GUI smoke passes without a
+`font_family` override after adding Freedesktop font paths; host-shell semantics
 (`SHELL=/bin/sh`) and the hard-coded `xdg_app_id=xtervo` also remain unresolved.
 Local verification (`scripts/test_release_local.sh`) covers reproducible AppImage
 builds, clean-container AppImage/tar/.deb runs, and the offline `install-release.sh`

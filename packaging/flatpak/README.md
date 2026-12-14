@@ -102,24 +102,19 @@ Flatpak 1.16.1 / flatpak-builder 1.4.4；`org.freedesktop.Platform//25.08`、
 - **元数据校验通过**：构建目录里的 desktop 通过 `desktop-file-validate`；
   metainfo 通过 `appstreamcli validate --no-net`（仅 info/pedantic：developer
   tag 提示与 app id 大写 pedantic）。
-- **Xvfb GUI smoke 通过（带字体配置）**：容器内 `Xvfb :99` +
+- **Xvfb GUI smoke 通过（默认字体）**：容器内 `Xvfb :99` +
   `dbus-run-session`，`flatpak run --user --env=SLINT_BACKEND=winit-software
   ... --exit-after-first` 首帧后退出码 0，日志含 `READY TIMING`、
   `FIRST_DAMAGE_US`，`actual_renderer=winit-software`（headless 无 `/dev/dri`，
-  不验证 GPU）。GUI smoke 预先在用户配置写入
-  `font_family = "DejaVu Sans Mono"`；**不配置时默认启动失败**（见下）。
+  不验证 GPU）。**不写 `font_family`**，验证 `FONT_SETS` 能找到 Freedesktop
+  runtime 的 `/usr/share/fonts/dejavu/...`。
 
 ## 已知差距 / 仍阻塞发布项
 
-1. **默认字体链不匹配 freedesktop runtime**：`crates/app/src/glyph.rs` 的
-   `FONT_SETS` 硬编码 Debian/Ubuntu 路径
-   `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf`，而
-   `org.freedesktop.Platform//25.08` 的字体在
-   `/usr/share/fonts/dejavu/DejaVuSansMono.ttf`。未设置 `font_family` 时
-   `flatpak run ...` 直接报 `Error: "找不到等宽字体"`；设置
-   `font_family = "DejaVu Sans Mono"` 后可启动（GUI smoke 即此路径）。修复需要
-   在 Rust 侧补 runtime 字体路径（或改用 fontconfig），本次打包任务未改 Rust
-   代码。
+1. ~~默认字体链不匹配 freedesktop runtime~~ **已修复并验证（2026-12-14）**：
+   `crates/app/src/glyph.rs` 已补 `/usr/share/fonts/dejavu/...` 等 Freedesktop
+   路径；无 `font_family` 的 `flatpak run` GUI smoke 首帧通过。长期仍可改为
+   fontconfig 查询，不再硬编码发行版路径。
 2. **终端宿主 shell/文件语义**：沙箱里 `SHELL=/bin/sh`、`/bin/sh` 来自 runtime，
    不是用户的宿主 shell；Profile 里写 `/bin/bash`、`/usr/bin/fish` 等宿主路径
    不会按宿主环境解析。要支持宿主命令需 `flatpak-spawn --host` 集成或明确的

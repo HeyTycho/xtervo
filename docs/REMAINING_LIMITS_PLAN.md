@@ -126,8 +126,9 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
     固定 Skia 预编译 archive source；`flatpak-builder --repo=...` 完整编译约
     3m12s，本地 repo 安装后 `flatpak run --user --command=xtervo ... --version`
     输出 `xtervo 0.6.1`、`--help` 与 `/app` 安装树检查通过，desktop/AppStream
-    校验通过；Xvfb 首帧 GUI smoke 在用户配置 `font_family = "DejaVu Sans Mono"`
-    后通过（winit-software）；产物/缓存全部留在 `target/flatpak-build/`；
+    校验通过；Xvfb 首帧 GUI smoke 在不配置 `font_family` 的默认字体下通过
+    （winit-software；已补 Freedesktop `/usr/share/fonts/dejavu/...` 路径）；
+    产物/缓存全部留在 `target/flatpak-build/`；
   - 新增可复现冒烟 `scripts/test_release_local.sh`（默认完整运行 85 项检查；跳过打包时 84 项）与干净容器镜像
     `packaging/docker/Dockerfile.packaging-smoke`；`test_packaging.sh` /
     `test_release_signing.sh` 回归通过；
@@ -139,11 +140,9 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   - 发布签名落地：生成真实 key、配置 `XTERVO_GPG_PRIVATE_KEY` secret、发布
     公钥/指纹，并把签名设为 release 常规步骤（见 `docs/RELEASING.md` §4.6）。
   - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
-  - Flatpak：本地 `flatpak-builder` 构建、安装 repo、`--version` 与带字体配置
-    的 Xvfb GUI smoke 已验证；仍未发布 Flathub、无 Flatpak CI/`.flatpakrepo`。
-    待修/待测：未设置 `font_family` 时默认启动因 `FONT_SETS` 硬编码 Debian
-    字体路径报“找不到等宽字体”（需 Rust 侧补 freedesktop runtime 路径或改
-    fontconfig）；宿主 shell/文件语义（沙箱 `SHELL=/bin/sh`，无
+  - Flatpak：本地 `flatpak-builder` 构建、安装 repo、`--version` 与默认字体
+    Xvfb GUI smoke 已验证；仍未发布 Flathub、无 Flatpak CI/`.flatpakrepo`。
+    待测：宿主 shell/文件语义（沙箱 `SHELL=/bin/sh`，无
     `flatpak-spawn --host` 集成）；`xdg_app_id=xtervo` 与 app id 不一致；
     Flatpak 下 Wayland/GPU/IME/SSH/Vault 等真实环境验收未做。Snap/APT 仓库后置。
     不能对外宣称可安装/已发布。

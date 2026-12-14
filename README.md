@@ -355,9 +355,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   manifest、已提交的 `cargo-sources.json` 与 Skia 预编译 archive 固定在
   `packaging/flatpak/`；2026-12-14 用 `scripts/test_flatpak_build.sh` 在 Docker
   Fedora 41 容器完成本地 `flatpak-builder --repo=...` 构建、从 repo 安装、
-  `flatpak run --command=xtervo ... --version` 与 Xvfb GUI smoke（GUI 需在配置里
-  写入 `font_family = "DejaVu Sans Mono"`；未配置时默认字体路径不匹配
-  freedesktop runtime）。Flatpak **未发布到 Flathub**，无 CI/`.flatpakrepo`；
+  `flatpak run --command=xtervo ... --version` 与默认字体的 Xvfb GUI smoke。
+  Flatpak **未发布到 Flathub**，无 CI/`.flatpakrepo`；
   宿主 shell、`xdg_app_id` 统一与真实桌面环境验收仍未完成。本地已验证 AppImage
   可复现构建与干净容器运行，以及 tar/.deb 干净容器安装/升级/回滚/卸载、
   `install-release.sh` 离线流程（`scripts/test_release_local.sh`）。但
