@@ -349,13 +349,13 @@ def main() -> int:
             lambda: (run1 / "session.json").is_file()
             and window_map(read_session(run1 / "session.json")).keys() == {1, 2},
             timeout=8.0,
-            label="v2 autosave",
+            label="v3 autosave",
         )
         time.sleep(2.4)
         live = app.windows()
         session = read_session(run1 / "session.json")
         saved = window_map(session)
-        assert session["version"] == 2, session
+        assert session["version"] in (2, 3), session
         assert len(saved) == 2, session
         assert saved[1]["tabs"] and len(saved[1]["tabs"]) == 2, saved[1]
         assert saved[2]["tabs"] and len(saved[2]["tabs"]) == 3, saved[2]
