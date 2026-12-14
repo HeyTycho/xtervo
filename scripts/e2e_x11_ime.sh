@@ -15,14 +15,26 @@
 #   ./scripts/e2e_x11_ime.sh
 #   XTERVO_BIN=/path/to/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11 ./scripts/e2e_x11_ime.sh
 #   XTERVO_X11_DISPLAY=97 ./scripts/e2e_x11_ime.sh
+#   XTERVO_X11_IME=rime ./scripts/e2e_x11_ime.sh   # fcitx5-rime/luna_pinyin 行
+#
+# 默认输入法 pinyin（fcitx5-chinese-addons）；XTERVO_X11_IME=rime 需要
+# fcitx5-rime 与 luna_pinyin 数据。两条共享同一私有配置目录隔离方式，
+# 不读写真实 ~/.config/fcitx5；RIME 模式下私有 XDG_DATA_HOME 写
+# default.custom.yaml 固定 schema_list=luna_pinyin。
 #
 # 依赖：Xvfb、xdotool、xwininfo、xdpyinfo、scrot、dbus-run-session、busctl、
-#       fcitx5 + fcitx5-chinese-addons。
+#       fcitx5 + fcitx5-chinese-addons（pinyin）或 fcitx5-rime + librime-data（rime）。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${XTERVO_BIN:-$ROOT/target/release/xtervo}"
 OUT="${XTERVO_E2E_OUT:-$ROOT/.logs/e2e-x11-ime}"
+IME="${XTERVO_X11_IME:-pinyin}"
+case "$IME" in pinyin|rime) ;; *)
+    echo "FAIL: XTERVO_X11_IME 只支持 pinyin|rime（当前：$IME）"
+    exit 2
+    ;;
+esac
 case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac
 case "$BIN" in /*) ;; *) BIN="$ROOT/$BIN" ;; esac
 
@@ -42,6 +54,13 @@ fail() { FAILED=$((FAILED + 1)); echo "FAIL: $*"; }
 for c in Xvfb xdotool xwininfo xdpyinfo scrot fcitx5 fcitx5-remote busctl dbus-run-session; do
     command -v "$c" >/dev/null 2>&1 || { echo "SKIP: 缺少 $c"; exit 2; }
 done
+if [ "$IME" = rime ]; then
+    if [ ! -f /usr/share/fcitx5/addon/rime.conf ] \
+        || [ ! -f /usr/share/rime-data/luna_pinyin.schema.yaml ]; then
+        echo "SKIP: 缺少 fcitx5-rime addon 或 /usr/share/rime-data/luna_pinyin.schema.yaml"
+        exit 2
+    fi
+fi
 
 # 选一个空闲 display；显式 XTERVO_X11_DISPLAY 优先。
 pick_display() {
@@ -62,7 +81,7 @@ export XMODIFIERS=@im=fcitx GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx
 export SLINT_BACKEND=winit-software
 
 rm -rf "$OUT"
-mkdir -p "$OUT"/{home,config/fcitx5,cache,data,logs,shots,rt,instance}
+mkdir -p "$OUT"/{home,config/fcitx5,cache,data,logs,shots,rt,instance,data/fcitx5/rime}
 chmod 700 "$OUT/rt"
 export HOME="$OUT/home" XDG_CONFIG_HOME="$OUT/config" XDG_CACHE_HOME="$OUT/cache" \
     XDG_DATA_HOME="$OUT/data" XDG_RUNTIME_DIR="$OUT/rt"
@@ -90,14 +109,21 @@ DISPLAY=":$DISPLAY_NUM" xdpyinfo >"$OUT/xdpyinfo.txt" 2>&1 \
     || { echo "FAIL: Xvfb 未就绪"; exit 1; }
 pass "Xvfb :$DISPLAY_NUM 就绪"
 
-cat >"$OUT/config/fcitx5/profile" <<'EOF'
+if [ "$IME" = rime ]; then
+    cat >"$OUT/data/fcitx5/rime/default.custom.yaml" <<'EOF'
+patch:
+  schema_list:
+    - schema: luna_pinyin
+EOF
+fi
+cat >"$OUT/config/fcitx5/profile" <<EOF
 [Groups/0]
 Name=Default
 Default Layout=us
-DefaultIM=pinyin
+DefaultIM=$IME
 
 [Groups/0/Items/0]
-Name=pinyin
+Name=$IME
 Layout=
 
 [Groups/0/Items/1]
@@ -121,13 +147,40 @@ for _ in $(seq 1 100); do
 done
 grep -q 'Loaded addon xim' "$OUT/fcitx5.log" \
     && pass "fcitx5 XIM addon 已加载" || fail "fcitx5 未加载 XIM addon"
-# fcitx5-remote 没有 -s；用 D-Bus controller 选 pinyin（必须指定私有 bus，
+# fcitx5-remote 没有 -s；用 D-Bus controller 选输入法（必须指定私有 bus，
 # busctl --user 会连到 systemd 用户 bus，改不到这个隔离 session）。
-if command -v busctl >/dev/null 2>&1; then
-    busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
-        org.fcitx.Fcitx.Controller1 SetCurrentIM s pinyin >>"$OUT/fcitx5.log" 2>&1 || true
-    busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
-        org.fcitx.Fcitx.Controller1 CurrentInputMethod >>"$OUT/fcitx5.log" 2>&1 || true
+if [ "$IME" = rime ]; then
+    RIME_READY=0
+    for _ in $(seq 1 150); do
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 SetCurrentIM s rime >>"$OUT/fcitx5.log" 2>&1 || true
+        SCHEMAS=$(busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /rime \
+            org.fcitx.Fcitx.Rime1 ListAllSchemas 2>&1 || true)
+        if printf '%s\n' "$SCHEMAS" | grep -q 'luna_pinyin'; then
+            RIME_READY=1
+            break
+        fi
+        sleep 0.1
+    done
+    printf '%s\n' "${SCHEMAS:-}" >"$OUT/rime-schemas.txt"
+    if [ "$RIME_READY" -ne 1 ]; then
+        echo "SKIP: RIME 未加载或 schema 列表不含 luna_pinyin（见 $OUT/fcitx5.log / rime-schemas.txt）"
+        exit 2
+    fi
+    pass "fcitx5 已加载 Rime addon，schema 列表含 luna_pinyin"
+    if [ ! -s "$OUT/data/fcitx5/rime/build/luna_pinyin.prism.bin" ] \
+        && [ ! -s /usr/share/rime-data/build/luna_pinyin.prism.bin ]; then
+        echo "SKIP: RIME luna_pinyin 数据未就绪"
+        exit 2
+    fi
+    pass "RIME luna_pinyin 数据就绪"
+else
+    if command -v busctl >/dev/null 2>&1; then
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 SetCurrentIM s pinyin >>"$OUT/fcitx5.log" 2>&1 || true
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 CurrentInputMethod >>"$OUT/fcitx5.log" 2>&1 || true
+    fi
 fi
 fcitx5-remote -o >/dev/null 2>&1 || true
 sleep 1
@@ -196,6 +249,39 @@ echo "== 4. XIM 组合/上屏 =="
 # 但不会插入可见拼音；证据文件会标出这行字节。
 xdotool key F13
 sleep 0.5
+if [ "$IME" = rime ]; then
+    # XIM input context 在首次按键（F13）后才建立；此时确认确实在跑 RIME/luna_pinyin。
+    for _ in $(seq 1 50); do
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 SetCurrentIM s rime >>"$OUT/fcitx5.log" 2>&1 || true
+        {
+            printf 'CurrentInputMethod: '
+            busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+                org.fcitx.Fcitx.Controller1 CurrentInputMethod 2>&1 || true
+            printf 'fcitx5-remote -n: '
+            fcitx5-remote -n 2>&1 || true
+            echo
+            printf 'Rime1.GetCurrentSchema: '
+            busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /rime \
+                org.fcitx.Fcitx.Rime1 GetCurrentSchema 2>&1 || true
+            printf 'Rime1.IsAsciiMode: '
+            busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /rime \
+                org.fcitx.Fcitx.Rime1 IsAsciiMode 2>&1 || true
+        } >"$OUT/rime-state.txt" 2>&1 || true
+        if grep -q '"rime"' "$OUT/rime-state.txt" \
+            && grep -q '"luna_pinyin"' "$OUT/rime-state.txt"; then
+            break
+        fi
+        sleep 0.1
+    done
+    if grep -q '"rime"' "$OUT/rime-state.txt" \
+        && grep -q '"luna_pinyin"' "$OUT/rime-state.txt"; then
+        pass "当前输入法=rime，schema=luna_pinyin"
+    else
+        echo "SKIP: RIME 未在 XIM 上下文中激活（见 $OUT/rime-state.txt；不伪 PASS）"
+        exit 2
+    fi
+fi
 xdotool type --delay 120 nihao
 sleep 1.2
 # 先截组合态（未按空格）。XIM 下候选窗由 fcitx5 的 X11 classicui 绘制。
@@ -220,10 +306,34 @@ grep -q '\[ime\] spot .* x11=true' "$OUT/app.log" \
     && pass "候选点 x11=true" || fail "候选点未标记 x11=true"
 [ -s "$OUT/shots/x11-ime.png" ] \
     && pass "上屏截图 x11-ime.png" || fail "上屏截图失败"
+if [ "$IME" = rime ]; then
+    if grep -aE '\[send\].*bytes=\[110, 105, 104, 97, 111\]' "$OUT/app.log"; then
+        fail "裸拼音 nihao 被写进 PTY"
+    else
+        pass "裸拼音未写进 PTY"
+    fi
+    {
+        printf 'CurrentInputMethod: '
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /controller \
+            org.fcitx.Fcitx.Controller1 CurrentInputMethod 2>&1 || true
+        printf 'fcitx5-remote -n: '
+        fcitx5-remote -n 2>&1 || true
+        echo
+        printf 'Rime1.GetCurrentSchema: '
+        busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.fcitx.Fcitx5 /rime \
+            org.fcitx.Fcitx.Rime1 GetCurrentSchema 2>&1 || true
+    } >"$OUT/rime-state-after.txt" 2>&1 || true
+    if grep -q '"rime"' "$OUT/rime-state-after.txt" \
+        && grep -q '"luna_pinyin"' "$OUT/rime-state-after.txt"; then
+        pass "提交后当前输入法仍为 rime，schema=luna_pinyin"
+    else
+        fail "提交后 RIME 状态漂移（见 rime-state-after.txt）"
+    fi
+fi
 
 echo
 if [ "$FAILED" -eq 0 ]; then
-    echo "结果：PASS（X11 XIM；不是 Wayland text-input-v3 验收）"
+    echo "结果：PASS（X11 XIM ${IME}；不是 Wayland text-input-v3 验收）"
     echo "证据：$OUT"
     exit 0
 fi

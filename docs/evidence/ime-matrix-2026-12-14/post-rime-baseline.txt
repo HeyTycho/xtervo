@@ -1,0 +1,54 @@
+Post-RIME baseline regression (same guest, after installing fcitx5-rime/rime data)
+Date: 2026-12-14 (Asia/Shanghai)
+Binary: /tmp/xtervo xtervo 0.6.1 commit deeb7c7b8101,
+        sha256 57fbba6d9eb64559e6cc5db27a5d4dbc20464df2e1c8d762bc7b0303628604a4
+
+Guest changes:
+  sudo apt-get install -y fcitx5-rime librime-data
+  (installed fcitx5-rime 5.1.4-2build2, librime1t64 1.10.0+dfsg1-2build2,
+   librime-data 0.38.20210909-4build1, rime-data-luna-pinyin
+   0.0~git20230204.79aeae2-4, rime-essay 0.0~git20230204.e0519d0-1,
+   rime-prelude 0.0~git20220409.dd84abe-1).
+Guest user config/state after all runs:
+  ~/.config/fcitx5/profile sha256
+    896d8f97d3d4ec46dc580610ba2240d39437bd67bf556a376f04386043b3cf13
+    (same before/after; DefaultIM=keyboard-us)
+  no ~/.local/share/fcitx5 or ~/.config/rime created;
+  no leftover fcitx5/gnome-shell/ibus-daemon/Xvfb/xtervo e2e processes.
+
+1) Wayland fcitx5 pinyin baseline (scripts/e2e_wayland_phase1.sh, unchanged)
+   Guest command:
+     XTERVO_WL_NO_X11=1 XTERVO_BIN=/tmp/xtervo \
+       XTERVO_E2E_OUT=/tmp/e2e-wl-postrime-pinyin timeout 240 \
+       /tmp/e2e_wayland_phase1.sh
+   Result: PASS=15 FAIL=0 SKIP=2 (the 2 SKIPs are the expected XWayland/X11
+   regression sections when XTERVO_WL_NO_X11=1).
+   Raw app-wl-ime.log:
+     40:   [platform] ui_backend=wayland ... xwayland=false
+     7515: [ime] "你好"
+     7517: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+   Full harness stdout: post-rime-fcitx5-run.txt
+
+2) Wayland ibus-libpinyin baseline (scripts/e2e_wayland_ibus.sh, unchanged)
+   Guest command:
+     XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-wl-postrime-ibus \
+       timeout 180 /tmp/e2e_wayland_ibus.sh
+   Result: PASS=11 FAIL=0 SKIP=0
+   Raw app.log:
+     38:   [platform] ui_backend=wayland ... xwayland=false
+     2659: [ime] "你好"
+     2661: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+   Full harness stdout: post-rime-ibus-run.txt
+
+3) X11 fcitx5 pinyin default path (updated scripts/e2e_x11_ime.sh with no
+   XTERVO_X11_IME override; verifies parameterization did not break pinyin)
+   Guest command:
+     XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-x11-postrime-pinyin \
+       timeout 150 /tmp/e2e_x11_ime.sh
+   Result: PASS (exit 0); requested/actual renderer=winit-software;
+   ui_backend=x11; window 0x400005 "e2e-x11-ime" 720x412 Map State IsViewable;
+   Raw app.log:
+     29: [platform] ui_backend=x11 (winit raw handle confirmed) ... x11_display=:99
+     47: [ime] "你好"
+     48: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+   Full harness stdout: post-rime-x11-pinyin-run.txt

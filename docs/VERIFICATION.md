@@ -109,8 +109,19 @@ text-input-v3 路径上完成的，不是 Xvfb/XIM 替代。截图与原始日�
 `e4 bd a0 e5 a5 bd`），以及 X11 + fcitx5 XIM（`scripts/e2e_x11_ime.sh`，
 显式 `SLINT_BACKEND=winit-software`，`Map State: IsViewable` 720×412，
 `[ime] "你好"`、`x11=true`）。X11 XIM 不是 text-input-v3，不能作为本条的
-替代验收。Wayland 候选窗可见性、切 Tab/分屏焦点边界、SKIP 项与原始证据见
-[`IME_MATRIX.md`](IME_MATRIX.md) 和
+替代验收。
+
+同一 guest 安装 `fcitx5-rime 5.1.4-2build2` + `librime-data` 后，用私有
+XDG fcitx5 profile/RIME 数据（不改 guest 真实 `~/.config/fcitx5/profile`）跑
+`scripts/e2e_wayland_rime.sh`：`PASS=14 FAIL=0 SKIP=0`，
+`CurrentInputMethod=rime`、`GetCurrentSchema=luna_pinyin`，text-input-v3 提交
+`[ime] "你好"` 与 UTF-8 `e4 bd a0 e5 a5 bd`。安装后复跑既有基线也通过：
+Wayland fcitx5 pinyin `PASS=15 FAIL=0 SKIP=2`、Wayland ibus
+`PASS=11 FAIL=0 SKIP=0`、X11 fcitx5 pinyin `PASS`。另测 X11 + fcitx5 RIME
+XIM（`XTERVO_X11_IME=rime scripts/e2e_x11_ime.sh`）`PASS`，证据见
+`x11-rime-preedit.png`（RIME 候选，非 pinyin）；它仍是 X11 XIM，**不是**
+Wayland 验收。Wayland 候选窗可见性、切 Tab/分屏焦点边界、RIME 候选窗视觉
+SKIP 项与原始证据见 [`IME_MATRIX.md`](IME_MATRIX.md) 和
 [`evidence/ime-matrix-2026-12-14/`](evidence/ime-matrix-2026-12-14/)。
 
 可先用 headless X11 抓“点击不改变 spot / 侧栏开合会重发”的回归：

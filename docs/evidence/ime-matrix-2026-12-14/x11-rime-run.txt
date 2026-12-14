@@ -1,0 +1,188 @@
+== 1. Xvfb + fcitx5 ==
+PASS: Xvfb :99 就绪
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.portal.Desktop' requested by ':1.1' (uid=1000 pid=40389 comm="fcitx5" label="unconfined")
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.portal.Documents' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.PermissionStore' requested by ':1.7' (uid=1000 pid=40406 comm="/usr/libexec/xdg-document-portal" label="unconfined")
+dbus-daemon[40368]: [session uid=1000 pid=40368] Successfully activated service 'org.freedesktop.impl.portal.PermissionStore'
+dbus-daemon[40368]: [session uid=1000 pid=40368] Successfully activated service 'org.freedesktop.portal.Documents'
+Ignoring invalid max threads value 4294967295 > max (100000).
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.528: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.528: The preferred method to match portal implementations to desktop environments is to use the portals.conf(5) configuration file
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40423): Gtk-WARNING **: 13:06:28.532: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40423): Gtk-WARNING **: 13:06:28.533: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.540: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.540: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.540: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.540: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.540: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40427): Gtk-WARNING **: 13:06:28.545: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40427): Gtk-WARNING **: 13:06:28.545: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.546: Failed to create file chooser proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.546: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.546: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40429): Gtk-WARNING **: 13:06:28.550: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40429): Gtk-WARNING **: 13:06:28.551: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.552: Failed to create app chooser proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.552: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.552: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40431): Gtk-WARNING **: 13:06:28.557: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40431): Gtk-WARNING **: 13:06:28.557: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.558: Failed to create print proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.558: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.558: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40433): Gtk-WARNING **: 13:06:28.562: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40433): Gtk-WARNING **: 13:06:28.562: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.563: Failed to create notification proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.563: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.563: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+PASS: fcitx5 XIM addon 已加载
+
+(process:40436): Gtk-WARNING **: 13:06:28.568: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40436): Gtk-WARNING **: 13:06:28.568: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.569: Failed to create inhibit proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.569: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.569: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40443): Gtk-WARNING **: 13:06:28.577: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40443): Gtk-WARNING **: 13:06:28.577: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.578: Failed to create access proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.578: No skeleton to export
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40450): Gtk-WARNING **: 13:06:28.583: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40450): Gtk-WARNING **: 13:06:28.583: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40452): Gtk-WARNING **: 13:06:28.588: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40452): Gtk-WARNING **: 13:06:28.589: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.589: Failed to create access proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.589: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.590: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40455): Gtk-WARNING **: 13:06:28.595: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40455): Gtk-WARNING **: 13:06:28.595: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.596: Failed to create account proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.596: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.596: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40457): Gtk-WARNING **: 13:06:28.601: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40457): Gtk-WARNING **: 13:06:28.601: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.602: Failed to create email proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.602: No skeleton to export
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.602: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.6' (uid=1000 pid=40400 comm="/usr/libexec/xdg-desktop-portal" label="unconfined")
+
+(process:40459): Gtk-WARNING **: 13:06:28.607: Locale not supported by C library.
+	Using the fallback 'C' locale.
+
+(xdg-desktop-portal-gtk:40459): Gtk-WARNING **: 13:06:28.607: cannot open display: 
+dbus-daemon[40368]: [session uid=1000 pid=40368] Activated service 'org.freedesktop.impl.portal.desktop.gtk' failed: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.608: Failed to create dynamic_launcher proxy: Error calling StartServiceByName for org.freedesktop.impl.portal.desktop.gtk: Process org.freedesktop.impl.portal.desktop.gtk exited with status 1
+
+(/usr/libexec/xdg-desktop-portal:40400): xdg-desktop-portal-WARNING **: 13:06:28.608: No skeleton to export
+dbus-daemon[40368]: [session uid=1000 pid=40368] Successfully activated service 'org.freedesktop.portal.Desktop'
+PASS: fcitx5 已加载 Rime addon，schema 列表含 luna_pinyin
+PASS: RIME luna_pinyin 数据就绪
+== 2. 启动 xtervo（winit-software，XIM）==
+PASS: X11 启动 READY
+PASS: 显式请求 winit-software
+PASS: 实际 renderer=winit-software（不依赖 WGPU/DRM）
+PASS: winit X11 raw handle 确认
+== 3. 窗口必须真实出现 ==
+PASS: 窗口 4194309 Map State=IsViewable
+  Absolute upper-left X:  0   Absolute upper-left Y:  0   Width: 720   Height: 412 
+PASS: 窗口获得焦点（XIM 需要）
+== 4. XIM 组合/上屏 ==
+PASS: 当前输入法=rime，schema=luna_pinyin
+PASS: 组合态截图 x11-preedit.png
+PASS: 空格前未整词上屏
+PASS: X11 XIM 提交 你好
+PASS: PTY 收到 UTF-8 e4 bd a0 e5 a5 bd
+PASS: 候选点 x11=true
+PASS: 上屏截图 x11-ime.png
+PASS: 裸拼音未写进 PTY
+PASS: 提交后当前输入法仍为 rime，schema=luna_pinyin
+
+结果：PASS（X11 XIM rime；不是 Wayland text-input-v3 验收）
+证据：/tmp/e2e-x11-rime3

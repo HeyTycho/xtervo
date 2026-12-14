@@ -292,7 +292,7 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 > 截至 2026-12-14：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
 > atlas、滚动历史/屏幕恢复 v3）；**3 项部分完成**：连字 shaping + COLR/SVG
 > （A/B/C 已落地，COLR v1/SVG 未做）、IME 矩阵（Ubuntu KVM Wayland
-> fcitx5/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
+> fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
 > 验签已验证，账号发布与 Flatpak 构建未做）；原生 Wayland 跨窗口 DnD 仍受
 > winit/Slint 上游限制（有决策文档与默认关闭的同进程近似）。其余条目是平台
 > 边界或已实现行为说明，不是待办。
@@ -322,8 +322,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   与 SVG 尚未实现**，仍回落单色/占位。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
-  ibus-libpinyin 与 X11 fcitx5 XIM 也已单独回归，Wayland 候选窗可见性和 Settings 焦点边界
-  等未覆盖项见 [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)。其他合成器/输入法仍需矩阵验证。
+  fcitx5 RIME（luna_pinyin）、ibus-libpinyin 与 X11 fcitx5 XIM（pinyin/RIME）也已单独回归，
+  Wayland 候选窗可见性和 Settings 焦点边界等未覆盖项见
+  [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)。其他合成器/输入法仍需矩阵验证。
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
   进入；只读路径/只读 socket 行会高亮并滚动而不是抢键盘焦点。
@@ -361,8 +362,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 提问题时请附：`xtervo --version`、发行版与桌面（X11 / Wayland）、复现步骤、相关日志
   （`~/.local/state/xtervo/logs/`）。能稳定复现的问题优先修。
 - 本项目目前只在 Ubuntu 22.04 / 24.04 实测；其他系统的报告同样欢迎，修复会按可复现性排期。
-- 如果你愿意帮忙验证，最有用的反馈是：真实 Wayland + fcitx5/RIME 输入法、非 GNOME 桌面、
-  不同 GPU/驱动下的渲染与内存数据。
+- 如果你愿意帮忙验证，最有用的反馈是：真实物理 Wayland 会话（含候选窗）下的
+  fcitx5/RIME 等输入法、非 GNOME 桌面、不同 GPU/驱动下的渲染与内存数据。
 
 ## 许可证
 
