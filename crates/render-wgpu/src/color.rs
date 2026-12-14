@@ -1641,6 +1641,8 @@ fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSu
         ids: std::collections::HashMap<String, XmlNode<'a, 'input>>,
         memo: std::collections::HashMap<usize, usize>,
         active: Vec<usize>,
+        memo_path_work: std::collections::HashMap<usize, usize>,
+        active_path_work: Vec<usize>,
     }
 
     impl<'a, 'input> Expansion<'a, 'input> {
@@ -1688,6 +1690,57 @@ fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSu
             self.active.pop();
             let total = total.min(limit.saturating_add(1));
             self.memo.insert(key, total);
+            Some(total)
+        }
+
+        /// 保守统计 `<use>` 展开后所有 `<path d>` 的段数上界（数字 token 数）。
+        /// 在 usvg 建树前调用，避免共享路径被多次引用时才在建树中超额解析。
+        fn path_work(&mut self, node: XmlNode<'a, 'input>, limit: usize) -> Option<usize> {
+            let key = node.range().start;
+            if let Some(&memo) = self.memo_path_work.get(&key) {
+                return Some(memo);
+            }
+            if self.active_path_work.contains(&key) {
+                return Some(0);
+            }
+            if self.active_path_work.len() >= MAX_SVG_XML_DEPTH {
+                return None;
+            }
+            self.active_path_work.push(key);
+            let name = node.tag_name().name();
+            let mut total = 0usize;
+            if name == "path" {
+                if let Some(d) = node.attribute("d") {
+                    // 每个坐标数字 token 至少属于一个段；含标志位/科学计数法时
+                    // 仍只会高估，不会低估。
+                    let mut in_number = false;
+                    for byte in d.bytes() {
+                        let numeric = byte.is_ascii_digit() || byte == b'.';
+                        if numeric && !in_number {
+                            total = total.saturating_add(1);
+                            in_number = true;
+                        } else if !numeric && byte != b'e' && byte != b'E' && byte != b'+' && byte != b'-' {
+                            in_number = false;
+                        }
+                    }
+                }
+            } else if name == "use" {
+                if let Some(target) = self.use_target(node) {
+                    if !self.active_path_work.contains(&target.range().start) {
+                        total = total.saturating_add(self.path_work(target, limit)?);
+                    }
+                }
+            }
+            for child in node.children().filter(|n| n.is_element()) {
+                if total > limit {
+                    total = limit.saturating_add(1);
+                    break;
+                }
+                total = total.saturating_add(self.path_work(child, limit)?);
+            }
+            self.active_path_work.pop();
+            let total = total.min(limit.saturating_add(1));
+            self.memo_path_work.insert(key, total);
             Some(total)
         }
     }
@@ -1796,9 +1849,15 @@ fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSu
         ids,
         memo: std::collections::HashMap::new(),
         active: Vec::new(),
+        memo_path_work: std::collections::HashMap::new(),
+        active_path_work: Vec::new(),
     };
     let expanded = expansion.count(root, MAX_SVG_EXPANDED_ELEMENTS)?;
     if expanded > MAX_SVG_EXPANDED_ELEMENTS {
+        return None;
+    }
+    let path_work = expansion.path_work(root, MAX_SVG_PATH_SEGMENTS)?;
+    if path_work > MAX_SVG_PATH_SEGMENTS {
         return None;
     }
 
@@ -1941,6 +2000,7 @@ impl SvgTreeValidator {
         clip: &resvg::usvg::ClipPath,
         depth: usize,
         budget: &mut u64,
+        clip_area: u64,
     ) -> Option<()> {
         let mut chain_len = 0usize;
         let mut current = Some(clip);
@@ -1949,7 +2009,7 @@ impl SvgTreeValidator {
             if chain_len > MAX_SVG_CLIP_DEPTH || !clip.transform().is_finite() {
                 return None;
             }
-            *budget = budget.checked_add(self.canvas_pixels())?;
+            *budget = budget.checked_add(clip_area)?;
             if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
                 return None;
             }
@@ -1981,11 +2041,7 @@ impl SvgTreeValidator {
         if !group.filters().is_empty() || group.mask().is_some() {
             return None;
         }
-        if let Some(clip) = group.clip_path() {
-            let mut clip_budget = *budget;
-            self.validate_clip_chain(clip, depth + 1, &mut clip_budget)?;
-            *budget = clip_budget;
-        }
+        let mut layer_area: Option<u64> = None;
         if group.should_isolate() {
             let bbox = group.layer_bounding_box().transform(full_ts)?;
             let left = (bbox.left().floor() - 2.0).max(-2.0 * self.width as f32);
@@ -2001,14 +2057,27 @@ impl SvgTreeValidator {
                 if lw > MAX_SVG_INTERMEDIATE_DIM as f32 || lh > MAX_SVG_INTERMEDIATE_DIM as f32 {
                     return None;
                 }
-                let area = (lw.ceil() as u64).checked_mul(lh.ceil() as u64)?;
-                if area > MAX_SVG_INTERMEDIATE_PIXELS {
-                    return None;
-                }
-                *budget = budget.checked_add(area)?;
-                if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
-                    return None;
-                }
+                layer_area = Some((lw.ceil() as u64).checked_mul(lh.ceil() as u64)?);
+            }
+        }
+        if let Some(clip) = group.clip_path() {
+            // resvg passes the isolated group's sub-pixmap to clip expansion; use
+            // the larger of the real layer area and the final canvas as a safe
+            // upper bound so a layer bigger than the glyph cannot be undercharged.
+            let clip_area = layer_area
+                .unwrap_or(0)
+                .max(self.canvas_pixels());
+            let mut clip_budget = *budget;
+            self.validate_clip_chain(clip, depth + 1, &mut clip_budget, clip_area)?;
+            *budget = clip_budget;
+        }
+        if let Some(area) = layer_area {
+            if area > MAX_SVG_INTERMEDIATE_PIXELS {
+                return None;
+            }
+            *budget = budget.checked_add(area)?;
+            if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
+                return None;
             }
         }
         for child in group.children() {
@@ -2745,4 +2814,47 @@ mod tests {
         assert!(!prefers_color_emoji('你', &[]));
         assert!(!prefers_color_emoji('\u{E709}', &[]));
     }
+    #[test]
+    fn svg_preflight_bounds_use_expanded_path_segments_before_usvg() {
+        let d = format!("M0 0{}", " L1 1".repeat(1000));
+        let one = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><path id="p" d="{d}"/></defs><use href="#p"/></svg>"##
+        );
+        assert!(preflight_svg_xml(one.as_bytes(), None).is_some());
+        let uses = "<use href=\"#p\"/>".repeat(40);
+        let many = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><path id="p" d="{d}"/></defs>{uses}</svg>"##
+        );
+        assert!(
+            preflight_svg_xml(many.as_bytes(), None).is_none(),
+            "shared path expanded via <use> must be bounded before usvg"
+        );
+    }
+
+    #[test]
+    fn svg_clip_budget_uses_isolated_layer_dimensions() {
+        // 500x500 canvas, isolated layer clamped to 2500x2500 (~6.25M px).
+        // One clip chain must charge the layer dims too: 6.25M + 6.25M > 8M.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500"><defs><clipPath id="c"><rect x="0" y="0" width="500" height="500"/></clipPath></defs><g clip-path="url(#c)" opacity="0.9"><rect x="-1000" y="-1000" width="2500" height="2500" fill="red"/></g></svg>"#;
+        let tree = resvg::usvg::Tree::from_data(
+            svg.as_bytes(),
+            &resvg::usvg::Options::default(),
+        )
+        .expect("test svg tree");
+        let mut validator = SvgTreeValidator {
+            fit_ts: TsTransform::identity(),
+            width: 500,
+            height: 500,
+            nodes: 0,
+            segments: 0,
+        };
+        let mut budget = 0u64;
+        assert!(
+            validator
+                .validate_group(tree.root(), 0, &mut budget)
+                .is_none(),
+            "clip must charge the isolated layer's actual intermediate size"
+        );
+    }
+
 }

@@ -415,8 +415,13 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   文档可为 plain 或 gzip，遵守 256 KiB raw/512 KiB 解压/输出像素上限）
 - 验收：混合文本（ASCII 连字 + CJK + COLR v0/v1 + SVG emoji）在 CPU/GPU
   两条路径的像素差/ink IoU；15m soak RSS 预算。（各来源已分别有合成 fixture
-  的 GPU reference + CPU 共享逐字节/渲染测试；单帧混合 ligature+CJK+COLR v0/v1
-  +SVG 验收与 15m release soak 仍未跑）
+  的 GPU reference + CPU 共享逐字节/渲染测试；**15m GPU-native 门禁已补**
+  2026-12-15：`fd1ff29` + `XTERVO_GPU=1 SLINT_WGPU_CPU=1` + fixture
+  `XTERVO_COLOR_FONT`，两轮 910/911s、91 采样 PASS：COLRv1 帧
+  `color_colr_v1=25 + bitmap=55`，SVG 帧 `color_svg=15 + bitmap=65`，日志
+  有 `[color-font] selected ... format=colr_v1/svg`，线程/FD 不涨、PSS 增长
+  约 100MiB 为 RSS 斜率 WARN。单帧混合 ligature+CJK+COLR v0/v1+SVG 的联合
+  验收仍未跑）
 
 ## 4. 风险与顺序
 

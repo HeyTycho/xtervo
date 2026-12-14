@@ -109,7 +109,9 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    以及 `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径
    顶点展开 marker、按引用形状重复转换 objectBoundingBox clip 子树，必须在
    建树前拒绝）；同时限制元素 ≤4096、深度 ≤128、`<use>` 展开后节点 ≤8192、
-   根 viewBox 分量与边长 ≤65536。usvg/resvg 0.48 禁用
+   根 viewBox 分量与边长 ≤65536，并在 usvg 建树**之前**按 `<use>` 展开重数
+   统计共享 `<path d>` 的路径段工作量（数字 token 上界）≤65536，避免先建树
+   分配再在树后拒绝。usvg/resvg 0.48 禁用
    text/system-fonts/raster-images 及外链/data URL 图片后解析；共享文档的
    `glyph<ID>` 选择在**原文档**完成：无显式 glyph ID 的旧式单字形文档整树渲染，
    含显式 glyph ID 但缺目标 ID 返回 `None`；命中目标时把原根节点全部子元素
@@ -118,9 +120,10 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    字形并保留其引用的 defs/样式（改写后的 XML 会再次预检，use 展开计入上限；
    原地 `<defs>` 内定义的字形 fixture 已验证渐变、CSS class 与共享 `<use>`
    保留且顶层无关元素不渲染）。渲染树校验限制节点/路径段/渐变 stop、嵌套
-   clip ≤8 层、隔离组临时图层面积与累计中间像素 ≤8M（嵌套 clip 逐层按画布
-   像素**原始累加后**再与上限比较，超限拒绝；测试覆盖 3 层嵌套 clip 在
-   1024² 画布通过、2048² 画布超限回落）；最后按文档尺寸等比 shrink-only fit
+   clip ≤8 层、隔离组临时图层面积与累计中间像素 ≤8M（clip 每层按
+   `max(隔离组真实图层面积, 最终画布面积)` 扣账，原始 checked_add 累加后再
+   与上限比较，超限拒绝；测试覆盖 3 层嵌套 clip 在 1024² 画布通过、2048²
+   画布超限回落，以及隔离图层大于画布时拒绝）；最后按文档尺寸等比 shrink-only fit
    到 1/2 格后渲染。缺表/畸形/超限/无像素返回 `None` 走单色；
 4. **位图**：CPU 用 `owned_ttf_parser`（内部 `ttf-parser`）查 cmap 与
    `glyph_raster_image`，支持 CBDT/CBLC、EBDT/EBLC、sbix 的 PNG 位图及
