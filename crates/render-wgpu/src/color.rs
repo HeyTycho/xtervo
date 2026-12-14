@@ -1629,6 +1629,18 @@ pub(crate) struct SvgXmlSummary {
     root_self_closing: bool,
 }
 
+/// Read an SVG attribute with no XML namespace, matching usvg's attribute
+/// filtering. `roxmltree::Node::attribute("d")` matches by local name and can
+/// return a foreign-namespaced `x:d` that usvg ignores.
+fn svg_attr<'a, 'input>(
+    node: resvg::usvg::roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<&'a str> {
+    node.attributes()
+        .find(|attr| attr.name() == name && attr.namespace().is_none())
+        .map(|attr| attr.value())
+}
+
 /// Per-element path-building work usvg performs while converting shapes.
 /// `<path d>` is counted with the same `svgtypes` simplifying parser usvg
 /// uses; polygon/polyline coordinates conservatively charge digit count, and
@@ -1649,7 +1661,7 @@ fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<
     };
     match name {
         "path" => {
-            let Some(d) = node.attribute("d") else {
+            let Some(d) = svg_attr(node, "d") else {
                 return Some(0);
             };
             let mut count = 0u64;
@@ -1665,14 +1677,14 @@ fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<
             Some(count)
         }
         "polyline" | "polygon" => {
-            let Some(points) = node.attribute("points") else {
+            let Some(points) = svg_attr(node, "points") else {
                 return Some(0);
             };
             charge(points.as_bytes())
         }
         "line" => Some(2),
         "rect" => {
-            if node.attribute("rx").is_some() || node.attribute("ry").is_some() {
+            if svg_attr(node, "rx").is_some() || svg_attr(node, "ry").is_some() {
                 Some(32)
             } else {
                 Some(5)
@@ -1815,7 +1827,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     if root.tag_name().name() != "svg" {
         return None;
     }
-    if let Some(view_box) = root.attribute("viewBox") {
+    if let Some(view_box) = svg_attr(root, "viewBox") {
         let nums: Vec<f32> = view_box
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|s| !s.is_empty())
@@ -1860,8 +1872,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         // clip children are re-converted per referencing shape, which could
         // multiply the tree beyond the XML/use-expansion budget.
         if name == "clipPath"
-            && node
-                .attribute("clipPathUnits")
+            && svg_attr(node, "clipPathUnits")
                 .is_some_and(|units| units.trim() == "objectBoundingBox")
         {
             return None;
@@ -1874,7 +1885,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         if depth > MAX_SVG_XML_DEPTH {
             return None;
         }
-        if let Some(id) = node.attribute("id") {
+        if let Some(id) = svg_attr(node, "id") {
             if is_explicit_glyph_id(id) {
                 has_explicit_glyph_ids = true;
             }
@@ -3130,4 +3141,21 @@ mod tests {
         assert!(!prefers_color_emoji('你', &[]));
         assert!(!prefers_color_emoji('\u{E709}', &[]));
     }
+    #[test]
+    fn svg_preflight_ignores_foreign_namespaced_path_attributes() {
+        let d = format!("M0 0{}", " L1 1".repeat(1000));
+        let uses = "<use href=\"#p\"/>".repeat(70);
+        let doc = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="10" height="10"><defs><path id="p" x:d="M0 0" d="{d}"/></defs>{uses}</svg>"##
+        );
+        assert!(
+            preflight_svg_xml(doc.as_bytes(), None).is_none(),
+            "foreign x:d must not mask the real d= segment work"
+        );
+        let bounded = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="10" height="10"><defs><path id="p" x:d="M0 0" d="{d}"/></defs><use href="#p"/></svg>"##
+        );
+        assert!(preflight_svg_xml(bounded.as_bytes(), None).is_some());
+    }
+
 }
