@@ -1,7 +1,11 @@
 # 连字/shaping + COLR/SVG：实现切片
 
 状态：**Slice A（分支 `agent/shaping-ligatures`）与 Slice B（分支
-`agent/shaping-cpu`）已实现，均默认关闭**；Slice C/D 未开工。这是一次渲染核心
+`agent/shaping-cpu`）已实现，均默认关闭**；**Slice C（分支 `agent/color-atlas`）
+已实现（COLR v0 + CBDT/CBLC/sbix PNG 彩色字形，CPU/GPU 共用 COLR v0
+光栅器；默认开启，`XTERVO_COLOR_EMOJI=0/off/false/no` 可关；独立 lazy RGBA
+color atlas，默认非彩色仍为 4 MiB R8）**；**Slice D（COLR v1 / SVG）未开工**。
+这是一次渲染核心
 改动，不是单点 bugfix；按 AGENTS 规则应 18:00 后成块做，且需要 CPU/GPU 两条渲染
 路径同时验收。
 
@@ -68,6 +72,71 @@
 - 仍未做：RGBA color atlas / COLR v0（Slice C）、COLR v1 / SVG（Slice D）；
   `config.toml` 尚无 ligatures 字段，CPU/GPU 仍是两个独立 env 开关。
 
+### Slice C 实现记录（2026-12-14，分支 `agent/color-atlas`）
+
+- Atlas 设计（最小安全路径）：**保留原 `R8Unorm` 单色 mask atlas 不变**（默认
+  4 页 1024² = 4 MiB，LRU/pages/CPU mirror/失败行为全部不动），**新增独立、
+  惰性创建的 `Rgba8Unorm` color atlas**（默认 1 页 1024² = 4 MiB，`AtlasConfig.color_pages`
+  可配，仍用同一 `PageAllocator`/目录/整页 LRU/CPU mirror）。默认非彩色会话
+  仍只有 4 MiB R8；第一次真正需要彩色字形时才分配 color atlas（总 GPU 常驻
+  8 MiB）并重建一次 bind group（binding 3 指向真实 color view，之前绑 1x1
+  placeholder）。`GlyphInstance` 增加 `color_mode: u32`（0=mask 采样 R8 `.r`，
+  1=采样 RGBA color atlas 直通 alpha），instance stride 52→56 字节；
+  `GlyphSlot.color` 区分 color slot；`FrameStats.color_glyphs` /
+  `atlas_color_uploads` / `atlas_color_uploaded_bytes` 与
+  `GlyphAtlas::color_gpu_bytes()/color_pages_*/color_page_evictions()` 可观测。
+  color atlas 满页时整页 LRU 驱逐未 pin 页；所有页都被当前帧 pin 或字形超出
+  color page 时**安全回落单色路径**，不会让整帧失败。
+- 彩色字形来源：新增共享模块 `crates/render-wgpu/src/color.rs`，依赖
+  `swash 0.2.10`（已在 lockfile；Cargo.lock 仅给 `xtervo-render-wgpu` 增加
+  一条依赖边）。
+  - **COLR v0**：仅当 `COLR` 表 version 0（`colr.is_simple()`）且 CPAL 存在时，
+    用 `ScaleContext` + `scale_color_outline` 取带 `color_index` 的层，按 CPAL
+    第一套调色板用 zeno mask 逐层以 straight-alpha source-over 合成 RGBA，
+    再等比缩小（不放大）并居中到字符 cell box。COLR v1 paint graph 明确拒绝
+    （返回 `None`，走单色/占位兜底），不冒充支持。CPU 与 GPU 共用这一个
+    COLR v0 函数，输出尺寸/偏移/像素逐字节一致（已测试）。
+  - **彩色位图**：GPU color atlas 用 swash `scale_color_bitmap(LargestSize)`
+    解码 CBDT/CBLC/sbix PNG（本机 Noto Color Emoji 为 CBDT/CBLC PNG）后同样
+    fit/center；CPU 保留原 `ttf-parser` + `png` 解码/反预乘/box-scale 路径
+    不回归。两者在 Noto Color Emoji 上都能画彩色，但不承诺逐字节一致。
+  - 触发规则：仅 `prefers_color_emoji`（emoji 码位；几何箭头需 VS16）触发
+    彩色探测，ASCII/CJK/私用区图标不碰彩色字体；CPU/GPU 共用同一分类函数。
+    CPU 先探测主字体（支持用户直接把 COLR/彩色字体设为主字体），再走
+    `XTERVO_FALLBACK_FONTS` → 内置 Noto Color Emoji 路径；GPU 同样顺序（测试用
+    内存字体提供主字体 COLR fixture）。
+  - 默认：`AtlasConfig.color_emoji = true`；app 读 `XTERVO_COLOR_EMOJI`
+    （`0/off/false/no` 关闭，与 CPU 原开关统一）；关闭时完全保留 R8-only 路径、
+    不分配 color atlas（测试断言颜色关闭/纯 ASCII 时 `color_gpu_bytes()==0`
+    且像素/geometry 与旧路径一致）。
+- 测试字体事实：本机只有 `/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf`
+  （CBDT/CBLC，**不是 COLR**），系统无 COLR 字体。仓库提交 976 字节合成
+  fixture `crates/render-wgpu/tests/fixtures/colr-v0-test.ttf`（COLR v0
+  三层：红/蓝/白 + CPAL）用于确定性 CPU/GPU COLR v0 像素测试；CBDT 测试用本机
+  Noto Color Emoji，缺失时跳过。
+- 测试：`render-wgpu` 单测（`color.rs` COLR v0 红蓝白层/非彩色拒绝/分类）；
+  `gpu_text.rs` 新增 5 例：COLR v0 GPU RGBA + CPU reference 逐像素对齐 + 邻格
+  不溢出 + 缓存不重复上传、color 关闭 R8-only 且非彩色像素逐字节一致、64×64
+  color page 预算与 8×8 超限安全回落、Noto CBDT 彩色、32×32×2 页 color atlas
+  LRU 驱逐 + reference 一致；`app` 新增 CPU COLR v0 光栅/与共享实现逐像素一致
+  单测和 CPU 渲染像素测试，原有 CBDT/彩色缓存/render 测试均保留通过。
+- 仍未做 / 明确缺口：**COLR v1 paint graph 与 SVG 表完全未实现（Slice D）**；
+  GPU 彩色位图经 swash 支持 PNG 路径，**未验证/不支持非 PNG 的原始 32-bit
+  CBDT/CBLC 及 JPEG/TIFF sbix**；CPU 彩色位图仍用独立解码器（与 GPU 位图非
+  逐字节一致）；CPAL 只用 palette 0，`color_index == 0xFFFF` 前景色层用白色；
+  `config.toml` 无彩色/字体字段，color atlas 页数暂无 env。
+- 2m soak 证据（2026-12-14 20:27–20:30，`DURATION=2m SOAK_DISPLAY=:145
+  XTERVO_SINGLE_INSTANCE=0 BIN=$PWD/target/debug/xtervo ./scripts/soak.sh`；
+  debug 二进制 sha256 `e9091c32…`，Xvfb + `winit-software`；因沙盒内
+  `/run/user/1000` 只读跳过单实例目录，未改 soak 阈值/脚本）：verdict **PASS**，
+  实际 122s / 7 cycles / 13 samples；预热后 RSS 421.4 → 460.1 MiB（+38.7 MiB，
+  debug 短跑触发脚本增长 WARN）、PSS 412.4 → 451.2 MiB（峰值 462.8）、
+  threads 111 → 111、FD 119 → 119、PTY 子进程 25 → 25、fatal=0；每 cycle
+  120 行 emoji/宽字符/组合字符覆盖正常；日志 error 1 条为
+  `[maximize] ... error=None` 误报，Xvfb error 1 条。证据在 worktree
+  `.logs/soak/color-atlas-2m/{report.md,samples.csv,summary.json}`（gitignored）。
+  未跑 15m/30m release soak，2m 结论只作当前门禁参考。
+
 ## 1. 今天的真实边界
 
 现有 GPU 文字路径（`crates/render-wgpu/src/text.rs`）按 **cell.text 逐字符**：
@@ -120,7 +189,7 @@
   画到 CPU frame；CPU/GPU 像素对比纳入 e2e。
 - 保留 fallback：CJK/宽字符/组合字符仍走现有逐字/逐 cluster 路径。
 
-### Slice C — RGBA color atlas
+### Slice C — RGBA color atlas ✅（独立 lazy RGBA array + COLR v0 / PNG 彩色位图；COLR v1/SVG 仍属 Slice D）
 
 - `texture_2d_array` 从 `R8Unorm` 扩为 `Rgba8Unorm`（或新增独立 color array）。
   推荐**同一 RGBA array**：单色 glyph 写 RGB=255/alpha=mask，彩色写 RGBA；
