@@ -8140,6 +8140,7 @@ dependencies = [
  "resvg",
  "skrifa",
  "slint",
+ "svgtypes",
  "swash",
  "tiny-skia 0.12.0",
  "unicode-width",

@@ -171,22 +171,34 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
     `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径顶点展开
     marker 子树、对 objectBoundingBox clip 按引用形状重复转换子树，必须在
     `usvg::Tree::from_data` 建树前拒绝；marker fixture 单测断言 XML 预检直接
-    拒绝且耗时 ≤1s）；限制元素 ≤4096、深度 ≤128、`<use>` 展开 ≤8192、根
-    viewBox 分量与边长 ≤65536 → **在原文档做 `glyph<ID>` 选择**：无显式 glyph
+    拒绝且耗时 ≤1s）；限制元素 ≤4096、深度 ≤128、根 viewBox 分量与边长
+    ≤65536，并在 `usvg::Tree::from_data` **建树前**计费路径段工作：用与 usvg
+    相同的 `svgtypes::SimplifyingPathParser` 解析 `<path d>` 段数
+    （polyline/polygon 按坐标字符保守计费、基本形状按固定上界），沿
+    `<use href="#target">`（`href` 优先于 `xlink:href`，IRI 解析）递归乘上
+    引用/嵌套展开重数，memo + checked 算术；循环 `<use>` fail-closed、组合
+    XML/use 深度 ≤128、展开节点副本 ≤8192、展开段工作总量 ≤65,536，超限在
+    usvg 建树前返回 `None` → **在原文档做 `glyph<ID>` 选择**：无显式 glyph
     ID 的旧文档保持整树渲染；含显式 glyph ID 但缺目标 ID 返回 `None`；命中
-    目标（含位于 `<defs>` 内）时把原根节点子元素全部包进 `<defs>`，根只保留
-    `<use href="#glyph<ID>"/>`，按 OpenType 规范 `<use>` 语义只物化目标并保留
-    其引用的 defs/样式，再对改写后的 XML 预检一次（注入的 use 展开计入上限）
-    → `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
+    目标（含位于 `<defs>` 内）时把原根节点全部子元素包进 `<defs>`，根只保留
+    内部注入的 `<use href="#glyph<ID>"/>`，按 OpenType 规范 `<use>` 语义只
+    物化目标并保留其引用的 defs/样式，再对改写后的 XML 预检一次（注入的 use
+    同样计入展开重数与路径段预算，合法有界共享 defs/use 文档仍可渲染）→
+    `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
     `ImageHrefResolver` 的 data/string resolver 都设为拒绝，避免读本地文件或
     解码内嵌位图）→ 整棵改写候选树校验（节点/路径段/渐变 stop 上限；嵌套
-    clip ≤8，每层按画布像素累加；隔离组临时图层按画布像素与 8M 中间像素预算
-    约束——clip 与层预算先做未截断的 `checked_add` 原始和再与 8M 比较，超限
-    拒绝；修复前 `.min(cap)` 在判断前截断导致永不超限）→ 按 SVG 文档尺寸等比
-    shrink-only fit 到 1/2 格（边 ≤2048，文档边长 ≤65536）→ `resvg::render`
-    到 tiny-skia Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA →
-    共用 `finish_color_image`。缺表/畸形 XML/坏 gzip/危险构造/滥用尺寸/无可见
-    像素/超限返回 `None`。
+    clip ≤8；按 resvg 0.48 实际渲染遍历，以累计变换与 layer shift 计算隔离组
+    `layer_bounding_box` 的 `IntRect(floor(x)-2, floor(y)-2, ceil(w)+4,
+    ceil(h)+4)`，按根画布 `max_bbox` 裁剪并用 checked 算术检查溢出/非有限值，
+    用该实际 sub-pixmap 的宽高像素面积扣账；每个 clip 链层级及 clipPath 内嵌
+    带 clip 的组也按目标 sub-pixmap 尺寸逐次扣账，不再按最终字形画布宽×高
+    低估；单临时面边长 ≤4096、累计表面像素 ≤8M 且用 checked 算术、溢出/
+    非有限值 fail-closed；该预算只覆盖 resvg 图层/clip pixmap 表面，不含
+    tiny-skia `Mask`、渐变/路径对象等额外内存，不承诺硬 RSS 上限）→ 按 SVG
+    文档尺寸等比 shrink-only fit 到 1/2 格（边 ≤2048，文档边长 ≤65536）→
+    `resvg::render` 到 tiny-skia Pixmap → `take_demultiplied()` 得到
+    straight-alpha RGBA → 共用 `finish_color_image`。缺表/畸形 XML/坏 gzip/
+    危险构造/滥用尺寸/无可见像素/超限返回 `None`。
   - 路由：`rasterize_color_glyph` / `rasterize_color_glyph_with_format` 按 COLR
     （v0 或 v1）→ SVG → 彩色位图尝试；`has_color_support` 识别 COLR v0/v1 与
     `SVG ` 表；失败/空结果返回 `None` 保持单色/占位兜底。
@@ -218,7 +230,11 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   `svg-defs-test.ttf`（`glyph3`/`glyph4` 定义在 `<defs>` 内，引用 defs 渐变、
   CSS class 与共享 `<use>` 元素，另有顶层洋红诱饵；U+1F602 为 800 顶点路径 +
   `<marker>` 滥用文档；U+1F603 为 3 层嵌套 clipPath、2048² 文档用于 clip 预算
-  边界测试），生成脚本 `scripts/gen_color_fixtures.py`。
+  边界测试）与 `svg-budget-test.ttf`（U+1F600 为 101 段共享路径 ×800 次
+  `<use>` 展开共 80,800 段，用于建树前路径工作拒绝；U+1F601 为合法有界的
+  4 段路径 ×8 次共享 `<use>`；U+1F602 为 3 层嵌套 clipPath 隔离组，矩形边界
+  是最终画布的 2 倍，512px 画布通过、1024px 画布按实际 sub-pixmap 面积超 8M
+  回落），生成脚本 `scripts/gen_color_fixtures.py`。
 - 测试：`render-wgpu` `color.rs` 新增 5 个单测（COLR v1 全部 paint 类型/像素、
   palette 0/前景白色语义、SVG plain+gzip 与畸形、`decode_svg_document` 大小/
   DTD/gzip bomb 边界、畸形/截断 COLR v1 不 panic）；`gpu_text.rs` 新增 4 例
@@ -242,7 +258,18 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   单色且不分配 color atlas）；app CPU 新增
   `svg_defs_document_glyphs_rasterize_own_colors_and_marker_rejected`、
   `svg_defs_document_draws_distinct_glyphs_cpu` 并扩展 abusive 回落覆盖
-  marker；新增独立进程集成测试
+  marker。修复轮 3 新增：`color.rs` 单测
+  `svg_shared_path_work_is_rejected_in_preflight_before_usvg`（800 次引用
+  101 段共享路径：`preflight_svg_xml` 返回 `None`、线程局部钩子断言
+  `usvg::Tree::from_data` 调用数为 0、合法有界共享路径仍渲染且调用 1 次、
+  循环与 130 层 `<use>` 链拒绝）与
+  `svg_clip_layer_charges_actual_sub_pixmap_surface_not_final_canvas`
+  （2 倍画布 3 层嵌套 clip 隔离层：512px 通过、1024px 按实际 sub-pixmap 面积
+  超 8M 返回 `None`）；app `glyph.rs` 新增
+  `svg_budget_fixture_rejects_preflight_path_abuse_and_oversized_clip_layer`
+  验证共享路径滥用无彩色图/负缓存回落、有界共享路径绿色渲染与 clip 图层边界
+  预算；新增直接依赖 `svgtypes 0.16`（已在 lockfile，仅是
+  `xtervo-render-wgpu` 依赖边变化）；新增独立进程集成测试
   `crates/render-wgpu/tests/gpu_color_font_env.rs` 验证生产 GPU 候选链读取
   `XTERVO_COLOR_FONT`（主字体之后优先于 `XTERVO_FALLBACK_FONTS`/内置 Noto）、
   只保留彩色能力字体、缺失/非彩色安全跳过、COLRv1/SVG 选择日志字段与
@@ -339,6 +366,37 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   在 `[gpu-native]` 帧日志中仍遵循既有 `first || debug()` 打印频率，但
   `[color-font] loaded/selected` 在首次加载/命中时无条件打印；`config.toml`
   仍无彩色/字体字段。
+
+### Slice D 修复轮 3 验收记录（2026-12-15，分支 `agent/slice-d-fix3`，基于 `e76a21b`）
+
+- 修复 1（建树前路径工作预算）：`preflight_svg_xml` 除检查禁用元素、
+  `objectBoundingBox` clipPath、元素/深度/use 展开节点数外，新增按与 usvg
+  相同的 `svgtypes::SimplifyingPathParser` 统计 `<path d>` 段数（polyline/
+  polygon 按坐标字符保守计费、基本图形按固定上界），沿 `<use>` 目标
+  （`href` 优先于 `xlink:href`，IRI 解析）递归乘以展开重数并 memo；循环
+  `<use>` 直接拒绝、XML/use 组合深度 ≤128、展开节点 ≤8192、展开段工作
+  总量 ≤65,536，全部 checked 算术，超限在 `usvg::Tree::from_data` 之前返回
+  `None`。内部 `glyph<ID>` 选择注入的 `<use>` 与共享 defs/样式走同一预检，
+  合法有界共享文档保持可渲染。
+- 修复 2（resvg 实际图层/clip 分配尺寸）：`SvgTreeValidator` 改为按 resvg
+  实际渲染遍历（累计变换 + 隔离组 layer shift）计算隔离组
+  `layer_bounding_box` 的 `IntRect`、按根画布 `max_bbox` 裁剪并 checked 校验，
+  以 sub-pixmap 实际宽高面积扣图层预算；每个 clip 链层级及 clipPath 内嵌带
+  clip 的组均按该实际 sub-pixmap 尺寸逐次扣账，单面临时面 ≤4096、累计表面
+  像素 ≤8M，溢出/非有限值 fail-closed。该预算只覆盖 resvg 像素表面，不含
+  tiny-skia `Mask`/渐变/路径对象等，不夸大为 RSS 硬上限。
+- fixture：新增 `svg-budget-test.ttf`（由 `scripts/gen_color_fixtures.py`
+  生成）：U+1F600 共享 101 段路径 ×800 use；U+1F601 合法有界共享路径；
+  U+1F602 3 层嵌套 clipPath 隔离层边界为最终画布 2 倍。
+- 定向测试（顺序执行，全部通过）：
+  `cargo test -p xtervo-render-wgpu --offline --lib -- --test-threads=1`
+  （43 例，含新增 2 例）；`--test gpu_text -- --test-threads=1`（36 例）；
+  `--test gpu_color_font_env -- --test-threads=1`（1 例）；
+  `--test gpu_images -- --test-threads=1`（10 例 + 1 ignored）；
+  `cargo test -p xtervo-app --bin xtervo --offline -- svg --test-threads=1`
+  （9 例，含新增 1 例），`-- color --test-threads=1`（28 例），
+  `-- colr --test-threads=1`（5 例）。未跑 2m/15m soak，未改 soak 阈值；
+  不声称本分支已完成长测或实测超额峰值。
 
 ## 1. 今天的真实边界
 

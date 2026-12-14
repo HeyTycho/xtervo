@@ -108,23 +108,36 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    `<tspan>`/`<textPath>`/`<image>`/`<script>`/`<foreignObject>`/`<feImage>`
    以及 `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径
    顶点展开 marker、按引用形状重复转换 objectBoundingBox clip 子树，必须在
-   建树前拒绝）；同时限制元素 ≤4096、深度 ≤128、`<use>` 展开后节点 ≤8192、
-   根 viewBox 分量与边长 ≤65536，并在 usvg 建树**之前**按 `<use>` 展开重数
-   统计共享 `<path d>` 的路径段工作量（数字 token 上界）≤65536，避免先建树
-   分配再在树后拒绝。usvg/resvg 0.48 禁用
-   text/system-fonts/raster-images 及外链/data URL 图片后解析；共享文档的
-   `glyph<ID>` 选择在**原文档**完成：无显式 glyph ID 的旧式单字形文档整树渲染，
-   含显式 glyph ID 但缺目标 ID 返回 `None`；命中目标时把原根节点全部子元素
-   （含 `<defs>`、样式、目标元素本身）包进 `<defs>`，根只保留
-   `<use href="#glyph<ID>"/>`，按 OpenType 规范的 `<use>` 语义只物化目标
-   字形并保留其引用的 defs/样式（改写后的 XML 会再次预检，use 展开计入上限；
-   原地 `<defs>` 内定义的字形 fixture 已验证渐变、CSS class 与共享 `<use>`
-   保留且顶层无关元素不渲染）。渲染树校验限制节点/路径段/渐变 stop、嵌套
-   clip ≤8 层、隔离组临时图层面积与累计中间像素 ≤8M（clip 每层按
-   `max(隔离组真实图层面积, 最终画布面积)` 扣账，原始 checked_add 累加后再
-   与上限比较，超限拒绝；测试覆盖 3 层嵌套 clip 在 1024² 画布通过、2048²
-   画布超限回落，以及隔离图层大于画布时拒绝）；最后按文档尺寸等比 shrink-only fit
-   到 1/2 格后渲染。缺表/畸形/超限/无像素返回 `None` 走单色；
+   建树前拒绝）；同时限制元素 ≤4096、深度 ≤128、根 viewBox 分量与边长 ≤65536，并在
+   `usvg::Tree::from_data` **建树前**按与 usvg 相同的 `svgtypes`
+   `SimplifyingPathParser` 统计 `<path d>` 段数（polyline/polygon 按坐标字符
+   保守计费、基本形状按固定上界计费），沿 `<use href="#target">` 目标解析
+   （`href` 优先于 `xlink:href`，支持 IRI）递归乘上引用/嵌套展开重数；工作值
+   带 memo、循环 `<use>` 直接拒绝、组合 XML/use 深度 ≤128、展开节点副本
+   ≤8192、展开后的路径段工作总量 ≤65,536，全部用 checked 算术，超限在调用
+   usvg 前返回 `None`（不会先让 usvg 建 `PathBuilder` 解析共享路径再回落）。
+   共享文档的 `glyph<ID>` 选择在**原文档**完成：无显式 glyph ID 的旧式
+   单字形文档整树渲染，含显式 glyph ID 但缺目标 ID 返回 `None`；命中目标时
+   把原根节点全部子元素（含 `<defs>`、样式、目标元素本身）包进 `<defs>`，
+   根只保留内部注入的 `<use href="#glyph<ID>"/>`，按 OpenType 规范的 `<use>`
+   语义只物化目标字形并保留其引用的 defs/样式；改写后的 XML 会再次预检，
+   注入的 `<use>` 同样计入展开重数与路径段预算（共享 defs 与合法有界
+   `<use>` 文档保持可渲染；原地 `<defs>` 内定义的字形 fixture 已验证渐变、
+   CSS class 与共享 `<use>` 保留且顶层无关元素不渲染）。usvg/resvg 0.48 禁用
+   text/system-fonts/raster-images 及外链/data URL 图片后解析；渲染树校验
+   限制节点/路径段/渐变 stop、嵌套 clip ≤8 层，并按 resvg 0.48 的实际渲染
+   遍历计算隔离组图层/clip 临时 pixmap 尺寸：用累计变换与 layer shift 求隔离
+   组 `layer_bounding_box` 的 `IntRect(floor(x)-2, floor(y)-2, ceil(w)+4,
+   ceil(h)+4)`，再按根画布 `max_bbox` 裁剪并用 checked 算术检查溢出/非有限值，
+   该 sub-pixmap 的宽高**实际像素面积**计入预算；每个 clip 链层级及 clipPath
+   内嵌带 clip 的组也按该目标 sub-pixmap 尺寸逐次扣账（不再按最终字形画布
+   宽×高低估），单临时面边长 ≤4096、累计表面像素 ≤8M（8,388,608），超限在
+   `resvg::render` 前拒绝；该预算只覆盖 resvg 申请的图层/clip pixmap 表面，
+   不含 tiny-skia `Mask`（1 字节/像素）、渐变/路径对象等额外内存，不是进程
+   RSS 硬上限。测试覆盖 3 层嵌套 clip 在 1024² 画布通过、2048² 画布超限回落，
+   以及隔离 clip 图层边界大于最终画布（`svg-budget-test.ttf`：512px 画布通过、
+   1024px 画布按实际 sub-pixmap 面积超 8M 回落）。最后按文档尺寸等比
+   shrink-only fit 到 1/2 格后渲染。缺表/畸形/超限/无像素返回 `None` 走单色；
 4. **位图**：CPU 用 `owned_ttf_parser`（内部 `ttf-parser`）查 cmap 与
    `glyph_raster_image`，支持 CBDT/CBLC、EBDT/EBLC、sbix 的 PNG 位图及
    CBDT/EBDT 预乘 BGRA32；PNG 由 `png` 解码，预乘 BGRA 反预乘为直通 alpha；
@@ -226,6 +239,13 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   SVG plain/gzip 与畸形、共享 SVG 文档 glyph<ID> 选择与滥用文档回落、
   指数展开 COLR v1 预检在 2048 单位处截断（未交给 skrifa 遍历）、
   `decode_svg_document` 大小/DTD/gzip bomb、畸形/截断 COLR v1 不 panic；
+  `svg_shared_path_work_is_rejected_in_preflight_before_usvg` 用
+  `svg-budget-test.ttf` 断言 800 次引用 101 段共享路径在预检返回 `None`、
+  线程局部钩子确认 `usvg::Tree::from_data` 调用次数为 0（合法有界共享路径仍
+  渲染）、循环与 130 层 `<use>` 链 fail-closed；
+  `svg_clip_layer_charges_actual_sub_pixmap_surface_not_final_canvas` 断言
+  边界为 2 倍画布的 3 层嵌套 clip 隔离层在 512px 画布通过（实际 sub-pixmap
+  1,028² × 4 面 ≤8M）、在 1024px 画布按 2,052² × 4 面超 8M 回落；
   `gpu_text.rs` 新增 6 例（COLR v1 GPU+reference+缓存、SVG plain/gzip
   GPU+reference+畸形/禁用、关闭与 budget、合成 LRU 驱逐、共享 SVG 文档两字形
   GPU+reference/邻格/颜色互斥、滥用 SVG 与指数 COLR v1 单色回落）；修复轮新增
@@ -274,10 +294,13 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   system-fonts/raster-images 并拒绝 data/string 图片 resolver；共享文档按
   OpenType `<use>` 语义只物化原文档（含 `<defs>` 内）的 `glyph<ID>` 元素并
   保留需引用的 defs/样式（已测试 defs 渐变、CSS class、共享 `<use>`），顶层
-  无关内容不渲染；XML 预检限制元素/深度/use 展开与 viewBox 边长；渲染树校验
-  限制节点/路径段/渐变 stop、嵌套 clip ≤8、隔离层面积与累计中间像素 ≤8M
-  （嵌套 clip 按画布像素原始累加后比较，超限拒绝）；畸形/超限/无可见像素
-  回落单色。CPAL 只取 palette
+  无关内容不渲染；XML 预检限制元素/深度/viewBox 边长，并在建树前按 `<use>`
+  展开重数累计路径段工作（`svgtypes` 解析 `<path d>`、展开节点 ≤8192、段工作
+  ≤65,536、循环 `<use>` 与深度 >128 拒绝），共享路径滥用不会进入 usvg 建树；渲染树校验
+  限制节点/路径段/渐变 stop、嵌套 clip ≤8，并按实际隔离组 sub-pixmap/边界尺寸
+  逐个扣除图层与 clip 临时表面像素（单面边长 ≤4096、累计 ≤8M，checked 算术、
+  溢出/非有限值 fail-closed；只计 resvg 表面像素，不含 Mask/路径对象等额外
+  内存，不承诺硬 RSS 上限）；畸形/超限/无可见像素回落单色。CPAL 只取 palette
   0，`color_index=0xFFFF` 用白色而非终端前景色。CPU 侧位图支持 CBDT/CBLC、
   EBDT/EBLC、sbix 的 **PNG** 与 CBDT/EBDT 预乘 BGRA32；GPU color atlas 的
   位图路径经 swash 仅验证了 PNG strike（Noto Color Emoji），非 PNG 原始

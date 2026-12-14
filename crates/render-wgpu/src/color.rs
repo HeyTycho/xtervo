@@ -58,7 +58,7 @@ use swash::scale::{ScaleContext, StrikeWith};
 use swash::zeno::{Fill, Format, Mask, Origin, Scratch, Style};
 use swash::FontRef as SwashFontRef;
 use tiny_skia::{
-    BlendMode, Color as TsColor, FillRule, GradientStop as TsGradientStop,
+    BlendMode, Color as TsColor, FillRule, GradientStop as TsGradientStop, IntRect,
     LinearGradient as TsLinearGradient, Mask as TsMask, Paint as TsPaint, Path as TsPath,
     PathBuilder as TsPathBuilder, Pixmap, PixmapPaint, Point as TsPoint,
     RadialGradient as TsRadialGradient, Rect as TsRect, SpreadMode,
@@ -88,7 +88,10 @@ const MAX_SVG_DECOMPRESSED_BYTES: usize = 512 * 1024;
 /// Maximum SVG root viewport edge; rejects oversized absolute dimensions
 /// before usvg/resvg can derive huge intermediate transforms.
 const MAX_SVG_DOC_DIM: f32 = 65_536.0;
-/// XML preflight bounds (before usvg expansion).
+/// XML preflight bounds (before usvg expansion). `MAX_SVG_PATH_SEGMENTS` is
+/// also enforced on `<path>`/polyline segment work multiplied by `<use>`
+/// expansion before `usvg::Tree::from_data`, so shared paths cannot force
+/// path parsing/allocation over budget during tree building.
 const MAX_SVG_XML_ELEMENTS: usize = 4096;
 const MAX_SVG_XML_DEPTH: usize = 128;
 const MAX_SVG_EXPANDED_ELEMENTS: usize = 8192;
@@ -1616,7 +1619,7 @@ pub(crate) fn decode_svg_document(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Summary of a validated SVG XML document used to select/render one glyph.
-struct SvgXmlSummary {
+pub(crate) struct SvgXmlSummary {
     has_explicit_glyph_ids: bool,
     target_found: bool,
     target_is_root: bool,
@@ -1626,121 +1629,158 @@ struct SvgXmlSummary {
     root_self_closing: bool,
 }
 
+/// Per-element path-building work usvg performs while converting shapes.
+/// `<path d>` is counted with the same `svgtypes` simplifying parser usvg
+/// uses; polygon/polyline coordinates conservatively charge digit count, and
+/// basic shapes charge a fixed upper bound on generated path segments.
+fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<u64> {
+    let name = node.tag_name().name();
+    let charge = |bytes: &[u8]| -> Option<u64> {
+        let mut count = 0u64;
+        for byte in bytes {
+            if byte.is_ascii_digit() {
+                count = count.checked_add(1)?;
+                if count > MAX_SVG_PATH_SEGMENTS as u64 {
+                    return None;
+                }
+            }
+        }
+        Some(count)
+    };
+    match name {
+        "path" => {
+            let Some(d) = node.attribute("d") else {
+                return Some(0);
+            };
+            let mut count = 0u64;
+            for segment in svgtypes::SimplifyingPathParser::from(d) {
+                if segment.is_err() {
+                    break;
+                }
+                count = count.checked_add(1)?;
+                if count > MAX_SVG_PATH_SEGMENTS as u64 {
+                    return None;
+                }
+            }
+            Some(count)
+        }
+        "polyline" | "polygon" => {
+            let Some(points) = node.attribute("points") else {
+                return Some(0);
+            };
+            charge(points.as_bytes())
+        }
+        "line" => Some(2),
+        "rect" => {
+            if node.attribute("rx").is_some() || node.attribute("ry").is_some() {
+                Some(32)
+            } else {
+                Some(5)
+            }
+        }
+        "circle" | "ellipse" => Some(32),
+        _ => Some(0),
+    }
+}
+
 /// Preflights raw SVG XML before usvg expansion/parsing: rejects dangerous or
 /// expandable constructs (patterns, filters, masks, markers, text, images,
 /// scripts, `objectBoundingBox` clip paths), bounds XML size/depth, and
-/// upper-bounds the node count produced by `<use>` expansion. When `target_id`
-/// is supplied, also reports whether the document defines explicit
-/// `glyph<ID>` elements and whether/where the requested target appears.
-fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSummary> {
+/// bounds both the node count and path-building segment work produced by
+/// `<use>` expansion (cycle-safe, depth-limited, with checked arithmetic).
+/// When `target_id` is supplied, also reports whether the document defines
+/// explicit `glyph<ID>` elements and whether/where the requested target
+/// appears.
+pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSummary> {
     use resvg::usvg::roxmltree::{
         Document as XmlDocument, Node as XmlNode, ParsingOptions as XmlParsingOptions,
     };
 
+    #[derive(Clone, Copy)]
+    struct Work {
+        elements: usize,
+        segments: u64,
+        height: usize,
+    }
+
     struct Expansion<'a, 'input> {
         ids: std::collections::HashMap<String, XmlNode<'a, 'input>>,
-        memo: std::collections::HashMap<usize, usize>,
+        memo: std::collections::HashMap<usize, Work>,
         active: Vec<usize>,
-        memo_path_work: std::collections::HashMap<usize, usize>,
-        active_path_work: Vec<usize>,
     }
 
     impl<'a, 'input> Expansion<'a, 'input> {
         fn use_target(&self, node: XmlNode<'a, 'input>) -> Option<XmlNode<'a, 'input>> {
-            let href = node.attribute("href").or_else(|| {
-                node.attribute(("http://www.w3.org/1999/xlink", "href"))
-            })?;
-            let id = href.trim().strip_prefix('#')?;
+            // Mirror usvg's href precedence: unprefixed `href` first, then
+            // xlink:href, parsed as an SVG IRI (`#id`).
+            let href = node
+                .attributes()
+                .find(|a| a.name() == "href" && a.namespace().is_none())
+                .or_else(|| {
+                    node.attributes().find(|a| {
+                        a.name() == "href"
+                            && a.namespace() == Some("http://www.w3.org/1999/xlink")
+                    })
+                })?
+                .value();
+            let id = svgtypes::IRI::from_str(href).ok()?.0;
             self.ids.get(id).copied()
         }
 
-        fn count(&mut self, node: XmlNode<'a, 'input>, limit: usize) -> Option<usize> {
+        fn work(&mut self, node: XmlNode<'a, 'input>, depth: usize) -> Option<Work> {
             let key = node.range().start;
+            if self.active.contains(&key) {
+                // Recursive/cyclic `<use>` chains are rejected fail-closed
+                // before usvg can reject or expand them.
+                return None;
+            }
             if let Some(&memo) = self.memo.get(&key) {
+                if depth.checked_add(memo.height)? > MAX_SVG_XML_DEPTH {
+                    return None;
+                }
                 return Some(memo);
             }
-            if self.active.contains(&key) {
-                return Some(0);
-            }
-            if self.active.len() >= MAX_SVG_XML_DEPTH {
+            if depth >= MAX_SVG_XML_DEPTH {
                 return None;
             }
             self.active.push(key);
             let name = node.tag_name().name();
-            let mut total = 1usize;
-            if name == "use" {
-                if let Some(target) = self.use_target(node) {
-                    if self.active.contains(&target.range().start) {
-                        total = 1;
-                    } else {
-                        let linked = self.count(target, limit)?;
-                        total = total.saturating_add(linked);
-                    }
-                }
-            } else {
-                for child in node.children().filter(|n| n.is_element()) {
-                    let count = self.count(child, limit)?;
-                    total = total.saturating_add(count);
-                    if total > limit {
-                        total = limit.saturating_add(1);
-                        break;
-                    }
-                }
-            }
-            self.active.pop();
-            let total = total.min(limit.saturating_add(1));
-            self.memo.insert(key, total);
-            Some(total)
-        }
-
-        /// 保守统计 `<use>` 展开后所有 `<path d>` 的段数上界（数字 token 数）。
-        /// 在 usvg 建树前调用，避免共享路径被多次引用时才在建树中超额解析。
-        fn path_work(&mut self, node: XmlNode<'a, 'input>, limit: usize) -> Option<usize> {
-            let key = node.range().start;
-            if let Some(&memo) = self.memo_path_work.get(&key) {
-                return Some(memo);
-            }
-            if self.active_path_work.contains(&key) {
-                return Some(0);
-            }
-            if self.active_path_work.len() >= MAX_SVG_XML_DEPTH {
+            let mut total = Work {
+                elements: 1,
+                segments: svg_shape_segment_work(node)?,
+                height: 1,
+            };
+            if total.segments > MAX_SVG_PATH_SEGMENTS as u64 {
                 return None;
             }
-            self.active_path_work.push(key);
-            let name = node.tag_name().name();
-            let mut total = 0usize;
-            if name == "path" {
-                if let Some(d) = node.attribute("d") {
-                    // 每个坐标数字 token 至少属于一个段；含标志位/科学计数法时
-                    // 仍只会高估，不会低估。
-                    let mut in_number = false;
-                    for byte in d.bytes() {
-                        let numeric = byte.is_ascii_digit() || byte == b'.';
-                        if numeric && !in_number {
-                            total = total.saturating_add(1);
-                            in_number = true;
-                        } else if !numeric && byte != b'e' && byte != b'E' && byte != b'+' && byte != b'-' {
-                            in_number = false;
-                        }
-                    }
-                }
-            } else if name == "use" {
+            if name == "use" {
                 if let Some(target) = self.use_target(node) {
-                    if !self.active_path_work.contains(&target.range().start) {
-                        total = total.saturating_add(self.path_work(target, limit)?);
+                    let child = self.work(target, depth + 1)?;
+                    total.elements = total.elements.checked_add(child.elements)?;
+                    total.segments = total.segments.checked_add(child.segments)?;
+                    total.height = total.height.max(child.height.checked_add(1)?);
+                }
+            } else {
+                for child_node in node.children().filter(|n| n.is_element()) {
+                    let child = self.work(child_node, depth + 1)?;
+                    total.elements = total.elements.checked_add(child.elements)?;
+                    total.segments = total.segments.checked_add(child.segments)?;
+                    total.height = total.height.max(child.height.checked_add(1)?);
+                    if total.elements > MAX_SVG_EXPANDED_ELEMENTS
+                        || total.segments > MAX_SVG_PATH_SEGMENTS as u64
+                    {
+                        return None;
                     }
                 }
             }
-            for child in node.children().filter(|n| n.is_element()) {
-                if total > limit {
-                    total = limit.saturating_add(1);
-                    break;
-                }
-                total = total.saturating_add(self.path_work(child, limit)?);
+            if total.elements > MAX_SVG_EXPANDED_ELEMENTS
+                || total.segments > MAX_SVG_PATH_SEGMENTS as u64
+                || depth.checked_add(total.height)? > MAX_SVG_XML_DEPTH
+            {
+                return None;
             }
-            self.active_path_work.pop();
-            let total = total.min(limit.saturating_add(1));
-            self.memo_path_work.insert(key, total);
+            self.active.pop();
+            self.memo.insert(key, total);
             Some(total)
         }
     }
@@ -1849,17 +1889,8 @@ fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Option<SvgXmlSu
         ids,
         memo: std::collections::HashMap::new(),
         active: Vec::new(),
-        memo_path_work: std::collections::HashMap::new(),
-        active_path_work: Vec::new(),
     };
-    let expanded = expansion.count(root, MAX_SVG_EXPANDED_ELEMENTS)?;
-    if expanded > MAX_SVG_EXPANDED_ELEMENTS {
-        return None;
-    }
-    let path_work = expansion.path_work(root, MAX_SVG_PATH_SEGMENTS)?;
-    if path_work > MAX_SVG_PATH_SEGMENTS {
-        return None;
-    }
+    expansion.work(root, 0)?;
 
     let root_start_tag_end = start_tag_end(decoded, root_range.start)?;
     if root_start_tag_end > root_range.end {
@@ -1954,6 +1985,27 @@ fn is_explicit_glyph_id(id: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
+#[derive(Clone, Copy)]
+struct SvgSurface {
+    pixels: u64,
+}
+
+impl SvgSurface {
+    fn new(width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        if width > MAX_SVG_INTERMEDIATE_DIM || height > MAX_SVG_INTERMEDIATE_DIM {
+            return None;
+        }
+        let pixels = u64::from(width).checked_mul(u64::from(height))?;
+        if pixels > MAX_SVG_INTERMEDIATE_PIXELS {
+            return None;
+        }
+        Some(Self { pixels })
+    }
+}
+
 struct SvgTreeValidator {
     fit_ts: TsTransform,
     width: u32,
@@ -1971,8 +2023,17 @@ impl SvgTreeValidator {
         Some(())
     }
 
-    fn canvas_pixels(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height)
+    fn max_filter_bbox(&self) -> Option<IntRect> {
+        // Mirrors resvg's `max_filter_bbox(width, height)` for the final
+        // glyph canvas; isolated layers are clamped to this rectangle.
+        let width = i32::try_from(self.width).ok()?;
+        let height = i32::try_from(self.height).ok()?;
+        IntRect::from_xywh(
+            width.saturating_mul(-2),
+            height.saturating_mul(-2),
+            self.width.saturating_mul(5),
+            self.height.saturating_mul(5),
+        )
     }
 
     fn validate_gradient(&self, gradient: &resvg::usvg::BaseGradient) -> Option<()> {
@@ -1995,100 +2056,61 @@ impl SvgTreeValidator {
         }
     }
 
-    fn validate_clip_chain(
-        &mut self,
-        clip: &resvg::usvg::ClipPath,
-        depth: usize,
-        budget: &mut u64,
-        clip_area: u64,
-    ) -> Option<()> {
-        let mut chain_len = 0usize;
-        let mut current = Some(clip);
-        while let Some(clip) = current {
-            chain_len += 1;
-            if chain_len > MAX_SVG_CLIP_DEPTH || !clip.transform().is_finite() {
-                return None;
-            }
-            *budget = budget.checked_add(clip_area)?;
-            if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
-                return None;
-            }
-            self.validate_group(clip.root(), depth + 1, budget)?;
-            current = clip.clip_path();
+    fn charge_surface(&mut self, surface: SvgSurface, budget: &mut u64) -> Option<()> {
+        *budget = budget.checked_add(surface.pixels)?;
+        if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
+            return None;
         }
         Some(())
     }
 
-    fn validate_group(
+    fn validate_path(
         &mut self,
-        group: &resvg::usvg::Group,
+        path: &resvg::usvg::Path,
+        parent_transform: TsTransform,
+    ) -> Option<()> {
+        if !parent_transform.is_finite()
+            || !path.abs_transform().is_finite()
+            || !self.fit_ts.pre_concat(path.abs_transform()).is_finite()
+        {
+            return None;
+        }
+        let segments = path.data().segments().count();
+        self.segments = self.segments.checked_add(segments)?;
+        if self.segments > MAX_SVG_PATH_SEGMENTS {
+            return None;
+        }
+        if let Some(fill) = path.fill() {
+            self.validate_paint(fill.paint())?;
+        }
+        if let Some(stroke) = path.stroke() {
+            self.validate_paint(stroke.paint())?;
+        }
+        Some(())
+    }
+
+    /// Walks rendered children using the same accumulated transform resvg
+    /// uses, so nested isolated groups get their actual layer bounds.
+    fn validate_render_children(
+        &mut self,
+        parent: &resvg::usvg::Group,
+        parent_transform: TsTransform,
         depth: usize,
         budget: &mut u64,
     ) -> Option<()> {
         if depth > MAX_SVG_XML_DEPTH {
             return None;
         }
-        self.charge_node()?;
-        let transform = group.transform();
-        let abs_transform = group.abs_transform();
-        if !transform.is_finite() || !abs_transform.is_finite() {
-            return None;
-        }
-        let full_ts = self.fit_ts.pre_concat(abs_transform);
-        if !full_ts.is_finite() {
-            return None;
-        }
-        if !group.filters().is_empty() || group.mask().is_some() {
-            return None;
-        }
-        let mut layer_area: Option<u64> = None;
-        if group.should_isolate() {
-            let bbox = group.layer_bounding_box().transform(full_ts)?;
-            let left = (bbox.left().floor() - 2.0).max(-2.0 * self.width as f32);
-            let top = (bbox.top().floor() - 2.0).max(-2.0 * self.height as f32);
-            let right = (bbox.right().ceil() + 2.0).min(3.0 * self.width as f32);
-            let bottom = (bbox.bottom().ceil() + 2.0).min(3.0 * self.height as f32);
-            if ![left, top, right, bottom].iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            let lw = right - left;
-            let lh = bottom - top;
-            if lw > 0.0 && lh > 0.0 {
-                if lw > MAX_SVG_INTERMEDIATE_DIM as f32 || lh > MAX_SVG_INTERMEDIATE_DIM as f32 {
-                    return None;
-                }
-                layer_area = Some((lw.ceil() as u64).checked_mul(lh.ceil() as u64)?);
-            }
-        }
-        if let Some(clip) = group.clip_path() {
-            // resvg passes the isolated group's sub-pixmap to clip expansion; use
-            // the larger of the real layer area and the final canvas as a safe
-            // upper bound so a layer bigger than the glyph cannot be undercharged.
-            let clip_area = layer_area
-                .unwrap_or(0)
-                .max(self.canvas_pixels());
-            let mut clip_budget = *budget;
-            self.validate_clip_chain(clip, depth + 1, &mut clip_budget, clip_area)?;
-            *budget = clip_budget;
-        }
-        if let Some(area) = layer_area {
-            if area > MAX_SVG_INTERMEDIATE_PIXELS {
-                return None;
-            }
-            *budget = budget.checked_add(area)?;
-            if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
-                return None;
-            }
-        }
-        for child in group.children() {
-            self.validate_node(child, depth + 1, budget)?;
+        for child in parent.children() {
+            self.validate_render_node(child, parent_transform, depth + 1, budget)?;
         }
         Some(())
     }
 
-    fn validate_node(
+    fn validate_render_node(
         &mut self,
         node: &resvg::usvg::Node,
+        parent_transform: TsTransform,
         depth: usize,
         budget: &mut u64,
     ) -> Option<()> {
@@ -2096,31 +2118,227 @@ impl SvgTreeValidator {
             return None;
         }
         match node {
-            resvg::usvg::Node::Group(group) => self.validate_group(group, depth, budget),
+            resvg::usvg::Node::Group(group) => {
+                self.validate_render_group(group, parent_transform, depth, budget)
+            }
             resvg::usvg::Node::Path(path) => {
                 self.charge_node()?;
-                if !path.abs_transform().is_finite()
-                    || !self.fit_ts.pre_concat(path.abs_transform()).is_finite()
-                {
-                    return None;
-                }
-                let segments = path.data().segments().count();
-                self.segments = self.segments.checked_add(segments)?;
-                if self.segments > MAX_SVG_PATH_SEGMENTS {
-                    return None;
-                }
-                if let Some(fill) = path.fill() {
-                    self.validate_paint(fill.paint())?;
-                }
-                if let Some(stroke) = path.stroke() {
-                    self.validate_paint(stroke.paint())?;
-                }
-                Some(())
+                self.validate_path(path, parent_transform)
             }
             // External/embedded images and text are never rendered.
             resvg::usvg::Node::Image(_) | resvg::usvg::Node::Text(_) => None,
         }
     }
+
+    fn validate_render_group(
+        &mut self,
+        group: &resvg::usvg::Group,
+        parent_transform: TsTransform,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        self.charge_node()?;
+        if !group.transform().is_finite() || !group.abs_transform().is_finite() {
+            return None;
+        }
+        let transform = parent_transform.pre_concat(group.transform());
+        if !transform.is_finite() {
+            return None;
+        }
+        if !group.filters().is_empty() || group.mask().is_some() {
+            return None;
+        }
+        if !group.should_isolate() {
+            return self.validate_render_children(group, transform, depth, budget);
+        }
+
+        // Mirror resvg's isolated-group layer allocation exactly:
+        // IntRect(floor(x)-2, floor(y)-2, ceil(w)+4, ceil(h)+4), clamped to
+        // the root canvas max_bbox. The pixmap is charged at its actual size,
+        // which may be larger than the final glyph canvas.
+        let bbox = group.layer_bounding_box().transform(transform)?;
+        if ![bbox.left(), bbox.top(), bbox.right(), bbox.bottom()]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let x = (bbox.x().floor() as i32).checked_sub(2)?;
+        let y = (bbox.y().floor() as i32).checked_sub(2)?;
+        let width = (bbox.width().ceil() as u32).checked_add(4)?;
+        let height = (bbox.height().ceil() as u32).checked_add(4)?;
+        let right = x.checked_add(i32::try_from(width).ok()?)?;
+        let bottom = y.checked_add(i32::try_from(height).ok()?)?;
+        let max_bbox = self.max_filter_bbox()?;
+        let left = x.max(max_bbox.left());
+        let top = y.max(max_bbox.top());
+        let right = right.min(max_bbox.right());
+        let bottom = bottom.min(max_bbox.bottom());
+        let width = u32::try_from(right.checked_sub(left)?).ok()?;
+        let height = u32::try_from(bottom.checked_sub(top)?).ok()?;
+        let surface = SvgSurface::new(width, height)?;
+        self.charge_surface(surface, budget)?;
+
+        let shift_ts = {
+            let mut dx = bbox.x();
+            let mut dy = bbox.y();
+            dx -= bbox.x() - left as f32;
+            dy -= bbox.y() - top as f32;
+            TsTransform::from_translate(-dx, -dy)
+        };
+        if !shift_ts.is_finite() {
+            return None;
+        }
+        let child_transform = shift_ts.pre_concat(transform);
+        if !child_transform.is_finite() {
+            return None;
+        }
+        if let Some(clip) = group.clip_path() {
+            self.validate_clip_chain(clip, child_transform, surface, depth + 1, budget)?;
+        }
+        self.validate_render_children(group, child_transform, depth, budget)
+    }
+
+    /// Every clip level in resvg's `clip::apply` allocates a temporary pixmap
+    /// sized to the target layer's sub-pixmap (not the final glyph canvas),
+    /// so charge the actual layer surface per level and per nested clip group.
+    fn validate_clip_chain(
+        &mut self,
+        clip: &resvg::usvg::ClipPath,
+        base_transform: TsTransform,
+        surface: SvgSurface,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        let mut chain_len = 0usize;
+        let mut current = Some(clip);
+        while let Some(clip) = current {
+            chain_len += 1;
+            if chain_len > MAX_SVG_CLIP_DEPTH
+                || !clip.transform().is_finite()
+                || !base_transform.is_finite()
+            {
+                return None;
+            }
+            let clip_transform = base_transform.pre_concat(clip.transform());
+            if !clip_transform.is_finite() {
+                return None;
+            }
+            self.charge_surface(surface, budget)?;
+            self.validate_clip_group(
+                clip.root(),
+                clip_transform,
+                surface,
+                depth.checked_add(chain_len)?,
+                budget,
+            )?;
+            current = clip.clip_path();
+        }
+        Some(())
+    }
+
+    fn validate_clip_group(
+        &mut self,
+        group: &resvg::usvg::Group,
+        parent_transform: TsTransform,
+        surface: SvgSurface,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        self.charge_node()?;
+        if !group.transform().is_finite() || !group.abs_transform().is_finite() {
+            return None;
+        }
+        if !group.filters().is_empty() || group.mask().is_some() {
+            return None;
+        }
+        let transform = parent_transform.pre_concat(group.transform());
+        if !transform.is_finite() {
+            return None;
+        }
+        self.validate_clip_children(group, transform, surface, depth + 1, budget)
+    }
+
+    fn validate_clip_children(
+        &mut self,
+        group: &resvg::usvg::Group,
+        parent_transform: TsTransform,
+        surface: SvgSurface,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        for child in group.children() {
+            self.validate_clip_child(child, parent_transform, surface, depth + 1, budget)?;
+        }
+        Some(())
+    }
+
+    fn validate_clip_child(
+        &mut self,
+        node: &resvg::usvg::Node,
+        parent_transform: TsTransform,
+        surface: SvgSurface,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        match node {
+            resvg::usvg::Node::Path(path) => {
+                self.charge_node()?;
+                self.validate_path(path, parent_transform)
+            }
+            resvg::usvg::Node::Group(group) => {
+                self.charge_node()?;
+                if !group.transform().is_finite() || !group.abs_transform().is_finite() {
+                    return None;
+                }
+                if !group.filters().is_empty() || group.mask().is_some() {
+                    return None;
+                }
+                let transform = parent_transform.pre_concat(group.transform());
+                if !transform.is_finite() {
+                    return None;
+                }
+                if let Some(clip) = group.clip_path() {
+                    // resvg's clip_group allocates an extra same-sized pixmap
+                    // before clipping the nested group inside a clipPath.
+                    self.charge_surface(surface, budget)?;
+                    self.validate_clip_children(group, transform, surface, depth + 1, budget)?;
+                    self.validate_clip_chain(clip, transform, surface, depth + 1, budget)?;
+                } else {
+                    self.validate_clip_children(group, transform, surface, depth + 1, budget)?;
+                }
+                Some(())
+            }
+            resvg::usvg::Node::Image(_) | resvg::usvg::Node::Text(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SVG_USVG_TREE_BUILDS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+fn reset_usvg_tree_builds() {
+    SVG_USVG_TREE_BUILDS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn usvg_tree_builds() -> usize {
+    SVG_USVG_TREE_BUILDS.with(|count| count.get())
 }
 
 /// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
@@ -2149,6 +2367,8 @@ pub fn rasterize_svg(
         resolve_data: Box::new(|_, _, _| None),
         resolve_string: Box::new(|_, _| None),
     };
+    #[cfg(test)]
+    SVG_USVG_TREE_BUILDS.with(|count| count.set(count.get() + 1));
     let tree = resvg::usvg::Tree::from_data(&prepared, &options).ok()?;
     let size = tree.size();
     let svg_w = size.width();
@@ -2193,7 +2413,18 @@ pub fn rasterize_svg(
         segments: 0,
     };
     let mut budget = 0u64;
-    validator.validate_group(tree.root(), 0, &mut budget)?;
+    validator.charge_node()?;
+    if !tree.root().transform().is_finite()
+        || !tree.root().abs_transform().is_finite()
+        || !tree.root().filters().is_empty()
+        || tree.root().mask().is_some()
+        || tree.root().clip_path().is_some()
+    {
+        return None;
+    }
+    // resvg::render iterates tree.root()'s children directly (the root group
+    // itself is not rendered as an isolated layer).
+    validator.validate_render_children(tree.root(), fit_ts, 0, &mut budget)?;
 
     let mut pixmap = Pixmap::new(w, h)?;
     resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
@@ -2345,6 +2576,7 @@ mod tests {
     const SVG_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-test.ttf");
     const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-shared-test.ttf");
     const SVG_DEFS_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-defs-test.ttf");
+    const SVG_BUDGET_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-budget-test.ttf");
 
     fn svg_document_for(bytes: &[u8], ch: char) -> Vec<u8> {
         let font = Face::parse(bytes, 0).expect("fixture font");
@@ -2637,6 +2869,90 @@ mod tests {
     }
 
     #[test]
+    fn svg_shared_path_work_is_rejected_in_preflight_before_usvg() {
+        assert!(has_color_support(SVG_BUDGET_FIXTURE, 0));
+        let abuse_doc = decode_svg_document(&svg_document_for(SVG_BUDGET_FIXTURE, '\u{1F600}'))
+            .expect("shared path abuse document");
+        assert!(
+            abuse_doc.windows(9).any(|w| w == b"<use href"),
+            "fixture must expand a shared path through <use>"
+        );
+        assert!(
+            preflight_svg_xml(&abuse_doc, None).is_none(),
+            "800 uses of a 101-segment shared path must exceed the pre-tree path budget"
+        );
+        reset_usvg_tree_builds();
+        let started = std::time::Instant::now();
+        assert!(rasterize_svg(SVG_BUDGET_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
+        assert_eq!(
+            usvg_tree_builds(),
+            0,
+            "path-work rejection must happen before usvg::Tree::from_data"
+        );
+        assert!(rasterize_color_glyph(SVG_BUDGET_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
+        assert_eq!(usvg_tree_builds(), 0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "preflight rejection should be immediate: {:?}",
+            started.elapsed()
+        );
+
+        // The same shared-path pattern with a bounded number of references
+        // must still pass preflight and render.
+        let bounded_doc = decode_svg_document(&svg_document_for(SVG_BUDGET_FIXTURE, '\u{1F601}'))
+            .expect("bounded shared path document");
+        assert!(preflight_svg_xml(&bounded_doc, None).is_some());
+        reset_usvg_tree_builds();
+        let bounded = rasterize_svg(SVG_BUDGET_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
+            .expect("bounded shared <use> path renders");
+        assert_eq!(usvg_tree_builds(), 1);
+        let (_, _, _, _, green, _) = pixel_stats(&bounded);
+        assert!(green > 100, "bounded shared path green missing: {green}");
+
+        // Cyclic and overly deep <use> chains fail closed in preflight.
+        let cycle = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><g id="a"><use href="#a"/></g></defs><use href="#a"/></svg>"##;
+        assert!(preflight_svg_xml(cycle, None).is_none());
+        let mut deep = String::from(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"><defs>",
+        );
+        for i in 0..130 {
+            deep.push_str(&format!("<g id=\"g{i}\"><use href=\"#g{}\"/></g>", i + 1));
+        }
+        deep.push_str("<rect width=\"100\" height=\"100\" fill=\"#00ff00\"/></defs><use href=\"#g0\"/></svg>");
+        assert!(preflight_svg_xml(deep.as_bytes(), None).is_none());
+    }
+
+    #[test]
+    fn svg_clip_layer_charges_actual_sub_pixmap_surface_not_final_canvas() {
+        let decoded = decode_svg_document(&svg_document_for(SVG_BUDGET_FIXTURE, '\u{1F602}'))
+            .expect("large clip layer document");
+        assert!(preflight_svg_xml(&decoded, None).is_some());
+
+        // 2048-document at 512px canvas: the isolated clip layer's scaled
+        // bounds are 2x the final canvas (1028x1028 layer sub-pixmap), so
+        // layer + 3 nested clip pixmaps = 4 * 1,056,784 = 4,227,136 <= 8M.
+        let bounded = rasterize_svg(SVG_BUDGET_FIXTURE, 0, '\u{1F602}', 1, 512, 512)
+            .expect("bounded oversized clip layer renders");
+        let (_, _, _, magenta, _, _) = pixel_stats(&bounded);
+        assert!(magenta > 100, "clipped magenta layer missing: {magenta}");
+
+        // At 1024px canvas the actual layer sub-pixmap is 2052x2052 =
+        // 4,210,704 px; layer + 3 clip pixmaps = 16,842,816 > 8M. The old
+        // canvas-sized clip charge was only 4,210,704 + 3*1,048,576 =
+        // 7,356,432 and wrongly accepted.
+        let started = std::time::Instant::now();
+        assert!(
+            rasterize_svg(SVG_BUDGET_FIXTURE, 0, '\u{1F602}', 1, 1024, 1024).is_none(),
+            "clip allocations must be charged at the actual layer bounds"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "layer budget rejection should be immediate: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn svg_clip_pixel_budget_compares_raw_sum_before_rejecting() {
         let decoded = decode_svg_document(&svg_document_for(SVG_DEFS_FIXTURE, '\u{1F603}'))
             .expect("nested clip fixture document");
@@ -2814,47 +3130,4 @@ mod tests {
         assert!(!prefers_color_emoji('你', &[]));
         assert!(!prefers_color_emoji('\u{E709}', &[]));
     }
-    #[test]
-    fn svg_preflight_bounds_use_expanded_path_segments_before_usvg() {
-        let d = format!("M0 0{}", " L1 1".repeat(1000));
-        let one = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><path id="p" d="{d}"/></defs><use href="#p"/></svg>"##
-        );
-        assert!(preflight_svg_xml(one.as_bytes(), None).is_some());
-        let uses = "<use href=\"#p\"/>".repeat(40);
-        let many = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><path id="p" d="{d}"/></defs>{uses}</svg>"##
-        );
-        assert!(
-            preflight_svg_xml(many.as_bytes(), None).is_none(),
-            "shared path expanded via <use> must be bounded before usvg"
-        );
-    }
-
-    #[test]
-    fn svg_clip_budget_uses_isolated_layer_dimensions() {
-        // 500x500 canvas, isolated layer clamped to 2500x2500 (~6.25M px).
-        // One clip chain must charge the layer dims too: 6.25M + 6.25M > 8M.
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500"><defs><clipPath id="c"><rect x="0" y="0" width="500" height="500"/></clipPath></defs><g clip-path="url(#c)" opacity="0.9"><rect x="-1000" y="-1000" width="2500" height="2500" fill="red"/></g></svg>"#;
-        let tree = resvg::usvg::Tree::from_data(
-            svg.as_bytes(),
-            &resvg::usvg::Options::default(),
-        )
-        .expect("test svg tree");
-        let mut validator = SvgTreeValidator {
-            fit_ts: TsTransform::identity(),
-            width: 500,
-            height: 500,
-            nodes: 0,
-            segments: 0,
-        };
-        let mut budget = 0u64;
-        assert!(
-            validator
-                .validate_group(tree.root(), 0, &mut budget)
-                .is_none(),
-            "clip must charge the isolated layer's actual intermediate size"
-        );
-    }
-
 }

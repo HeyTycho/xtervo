@@ -3120,4 +3120,53 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn svg_budget_fixture_rejects_preflight_path_abuse_and_oversized_clip_layer() {
+        let Some(fonts) = test_fonts_with_color_fixture("svg-budget-test.ttf") else {
+            eprintln!("跳过：缺少 budget SVG 测试字体或系统字体");
+            return;
+        };
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-budget-test.ttf");
+        let mut cache = GlyphCache::default();
+
+        // 800 uses of a 101-segment shared path must be rejected in XML
+        // preflight before usvg, yielding no color image and normal fallback.
+        assert!(
+            shared_color::rasterize_svg(
+                bytes,
+                0,
+                '\u{1F600}',
+                2,
+                fonts.cell_w as u32,
+                fonts.cell_h as u32,
+            )
+            .is_none()
+        );
+        assert!(cache.get_color(&fonts, '\u{1F600}', Style::Regular, 2).is_none());
+
+        // The bounded shared-path variant still renders green normally.
+        let bounded = shared_color::rasterize_svg(
+            bytes,
+            0,
+            '\u{1F601}',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .expect("bounded shared path rasterizes");
+        let green = bounded
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[3] >= 200 && p[1] > 180 && p[0] < 70 && p[2] < 70)
+            .count();
+        assert!(green > 100, "bounded shared path green missing: {green}");
+        assert!(cache.get_color(&fonts, '\u{1F601}', Style::Regular, 2).is_some());
+
+        // A 3-level nested clip layer larger than the final canvas passes at
+        // 512px (4 * 1,056,784 px <= 8M) and fails closed at 1024px
+        // (4 * 4,210,704 px > 8M).
+        assert!(shared_color::rasterize_svg(bytes, 0, '\u{1F602}', 1, 512, 512).is_some());
+        assert!(shared_color::rasterize_svg(bytes, 0, '\u{1F602}', 1, 1024, 1024).is_none());
+    }
 }
