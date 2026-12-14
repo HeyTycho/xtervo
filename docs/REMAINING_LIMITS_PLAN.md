@@ -114,7 +114,7 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   - Flatpak 增加 `io.github.HeyTycho.Xtervo.metainfo.xml`，通过
     `appstreamcli validate --no-net`（AppStream 0.15.2）、desktop 与 YAML
     交叉校验；
-  - 新增可复现冒烟 `scripts/test_release_local.sh`（84 项检查）与干净容器镜像
+  - 新增可复现冒烟 `scripts/test_release_local.sh`（默认完整运行 85 项检查；跳过打包时 84 项）与干净容器镜像
     `packaging/docker/Dockerfile.packaging-smoke`；`test_packaging.sh` /
     `test_release_signing.sh` 回归通过；
   - 确认 dist/target/AppImage/.deb/tar.gz/cargo-sources.json 未被 git 跟踪。

@@ -388,6 +388,11 @@ Flatpak。
 ./scripts/test_release_local.sh             # 产物 + AppImage + 离线 install-release + 容器 + Flatpak 元数据
 ```
 
+2026-12-14 实测：`test_release_local.sh` 默认 85 项通过、0 失败（`SKIP_PACKAGE=1`
+为 84 项）；`test_packaging.sh` 74 项通过、0 失败；`test_release_signing.sh` 34 项
+通过、0 失败。若宿主环境的 `/run/user/$UID` 只读（沙箱），跑 `test_packaging.sh`
+时需给 GUI smoke 指定可写的 `XTERVO_INSTANCE_DIR` 与 `XDG_RUNTIME_DIR`（短路径）。
+
 - `package.sh` 生成 `xtervo-stripped`、tar.gz、`.deb`、`SHA256SUMS`；tar/deb
   可复现；`.deb` 的 `Depends` 与解包内容检查通过；
 - AppImage 固定工具/runtime 后可复现（二次构建逐字节一致），Ubuntu 22.04 干净
