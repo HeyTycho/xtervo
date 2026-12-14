@@ -12,43 +12,33 @@
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform">
 </p>
 
-<p align="center"><b>A terminal built from zero — code, tests and docs, all by an AI agent.</b><br>
-20 days · 780+ commits · 800+ tests (e2e, memory soak, IME/render post-mortems in-tree)</p>
+<p align="center"><b>A native, lightweight, GPU-accelerated modern terminal.</b><br>
+Built with Rust and Slint for native rendering performance and modern workflows.</p>
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo demo: colored output, htop, split panes, command palette, context menu"></p>
 
 [简体中文](README.md) | **English** · Docs: [English](https://heytycho.github.io/xtervo/en/) · [简体中文](https://heytycho.github.io/xtervo/)
 
-A native terminal emulator written in Rust + Slint: GPU rendering (Skia / wgpu with
-automatic software fallback), built to make everyday terminal work smooth, fast and
-light — low input latency, scriptable control.
-Interaction and product decisions are informed by Tabby and other modern terminals;
-xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-compatible.
+A native Linux terminal built with Rust + Slint. Native GPU rendering with automatic
+software fallback; 56–81 ms startup and 56 MB idle RSS. Built to make everyday
+terminal work smooth, fast and light.
 
-**Four things that are different**
+[Install](#installation) · [Core design](#core-design) · [Architecture comparison](#architecture-comparison) · [Performance](#performance-measured-2026-12-04) · [Documentation](#documentation)
 
-- **Images are part of the scene**: Sixel / Kitty / iTerm2 all go into the **GPU Scene**
-  and are composited with text; click to open the lightbox, wheel-zoom and pan without
-  tearing the scrollback.
-- **Connections are built in**: SSH (russh, ProxyJump / port forwarding), SFTP
-  (overwrite confirmation / recursive delete / mode·size·mtime columns), Serial
-  (DTR/RTS/CTS) and Telnet are profiles, not external GUI tools.
-- **CJK/IME first**: CJK fallback fonts, color emoji, fcitx5/ibus; the candidate window
-  is anchored to the **Frame viewport cursor** (X11 XIM spot / Wayland text-input-v3
-  rectangle), not a corner of the window.
-- **Scriptable and verifiable**: stable command IDs + Plugin API v3 + MCP live tools;
-  800 tests, a four-distro CI matrix, e2e and 2m/15m soak logs, and post-mortems in-tree.
+## Core design
 
-> **Built end-to-end by AI**: **DeepSeek + DeepSeek Harness** wrote the code, tests and
-> docs. **Tested on**: only **Ubuntu 22.04 / 24.04** so far; other distributions and
-> desktop environments are unverified. **Try it**: if something feels off, you find a
-> bug, or you want a feature, please
-> [open an issue](https://github.com/HeyTycho/xtervo/issues).
-
-> **Independent project**: xtervo is not affiliated with, sponsored by, or endorsed by
-> the authors of Tabby / Terminus. “Tabby” is a trademark of its owner; it is mentioned
-> here only for feature reference and interoperability notes. No Tabby code or artwork
-> is included.
+- **A native GPU image pipeline** — Sixel, Kitty and iTerm2 images enter the **GPU Scene**
+  and composite with text; click for the lightbox, wheel-zoom and pan without tearing
+  the scrollback.
+- **A remote workflow that works out of the box** — SSH (russh, ProxyJump / port
+  forwarding), SFTP (overwrite confirmation / recursive delete / mode·size·mtime
+  columns), Serial (DTR/RTS/CTS) and Telnet are profiles, not external GUI tools.
+- **CJK and IME as first-class citizens** — CJK fallback fonts, color emoji, fcitx5/ibus;
+  the candidate window is anchored to the **Frame viewport cursor** (X11 XIM spot /
+  Wayland text-input-v3 rectangle), following the viewport while scrolling history.
+- **Built to be scripted and verified** — stable command IDs, Plugin API v3 and MCP live
+  tools; 800 tests, a four-distro CI matrix, e2e and 2m/15m soak reports, and
+  post-mortems in-tree.
 
 ## Themes
 
@@ -58,7 +48,7 @@ xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-com
 
 Switch in Settings → Appearance → Color scheme, or set `theme = "catppuccin-mocha"` in the config; custom TOML themes are supported too.
 
-## Features
+## Capabilities
 
 **Terminal core**
 
@@ -100,7 +90,7 @@ Switch in Settings → Appearance → Color scheme, or set `theme = "catppuccin-
 - Memory gates: 2m/15m soak baselines with RSS/PSS, thread and FD tracking; release
   packages come with checksums
 
-## Demo
+## Interaction preview
 
 ### Drag tabs, split panes, resize, swap
 
@@ -125,7 +115,7 @@ and are composited with text, not overlaid as a separate window. Click an image 
 the lightbox (Ctrl+click, or a plain click when the app does not report mouse), with
 zoom and pan.
 
-## How this differs from common terminal practice
+## Architecture comparison
 
 | Capability | Common practice | xtervo |
 |---|---|---|
@@ -135,6 +125,16 @@ zoom and pan.
 | Automation | Send keys / take screenshots | Stable command IDs + **Plugin API v3** (process host + narrow WASM) + **MCP live tools** (`mcp.sock`) |
 | Verifiability | Mostly unit tests | **800 tests**, a four-distro CI matrix, e2e scripts, 2m/15m soak reports and post-mortems in-tree |
 | Runtime | Electron/WebView, or heavy C/C++ deps | Rust + Slint, single process; automatic software fallback without a GPU; 56–81 ms startup (measured with software rendering) |
+
+## AI-native engineering
+
+The project was built end-to-end by **DeepSeek + DeepSeek Harness**: code, tests, docs
+and post-mortems are agent-generated, while humans own the goals, acceptance and release
+decisions. 20 days, 780+ commits, 800+ tests, a four-distro CI matrix, 2m/15m soak runs
+and IME/render post-mortems are all in the repository. The [verification
+handbook](docs/VERIFICATION.md) records how to reproduce each gate; the [mainline
+status](docs/MAINLINE_STATUS.md) and [feature matrix](docs/FEATURE_MATRIX.md) separate
+implemented, partial and unverified work.
 
 ## Performance (measured 2026-12-04)
 
@@ -400,3 +400,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 GPL-3.0-only, see [`LICENSE`](LICENSE). Third-party components and trademark notices are
 in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and
 [`docs/LICENSING.md`](docs/LICENSING.md).
+
+## Acknowledgements and trademarks
+
+Interaction and product decisions were informed by Tabby and other modern terminals;
+xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-compatible.
+xtervo is not affiliated with, sponsored by, or endorsed by the authors of Tabby /
+Terminus. “Tabby” is a trademark of its owner; it is mentioned only for feature
+reference and interoperability notes. No Tabby code or artwork is included.

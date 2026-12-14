@@ -2,9 +2,11 @@
 
 [English](README.en.md) | **简体中文**
 
-**A fast, light native terminal for Linux — Rust + Slint, GPU with software fallback.**
+**原生、轻量、GPU 加速的现代终端。**<br>
+基于 Rust 与 Slint 构建；GPU 原生渲染，无 GPU 自动回退软件光栅化。
 
-**一个从零写起的终端：20 天、780+ 次提交，代码/测试/文档全部由 AI agent 完成。**
+> 产品定位与核心设计见 [根 README](../README.md)；
+> AI 工程实践见 [AI-native engineering](../README.md#ai-native-engineering)。
 
 [安装](#install) · [快速开始](#quickstart) · [架构](ARCHITECTURE.md) · [GitHub](https://github.com/HeyTycho/xtervo)
 
@@ -21,11 +23,6 @@
 <img src="images/themes.png" width="760" alt="内置主题一览">
 
 性能基线（启动 / RSS / 延迟，含测量条件）见 [performance](PERFORMANCE.md)；最近一次实测：启动 56–81 ms、空闲 RSS 56 MB、PTY 回显 p50 198 µs。
-
-> **开发方式**：本项目完全由 **DeepSeek + DeepSeek Harness** 完成（代码、测试与文档）。
-> **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 实机测试，其他发行版/桌面环境尚未验证。
-> **欢迎试用**：bug、许愿功能和使用建议都欢迎到
-> [Issues](https://github.com/HeyTycho/xtervo/issues) 反馈。
 
 ## 安装 {#install}
 

@@ -1,8 +1,10 @@
 # xtervo
 
-**A fast, light native terminal for Linux — Rust + Slint, GPU with software fallback.**
+**A native, lightweight, GPU-accelerated modern terminal.**<br>
+Built with Rust + Slint; native GPU rendering with automatic software fallback.
 
-**A terminal built from zero: 20 days, 780+ commits — code, tests and docs all by an AI agent.**
+> Product positioning and core design: [root README](https://github.com/HeyTycho/xtervo#core-design).
+> AI engineering practice: [AI-native engineering](https://github.com/HeyTycho/xtervo#ai-native-engineering).
 
 [Install](installation.md) · [Shortcuts](shortcuts.md) · [Plugins](plugins.md) · [简体中文](https://heytycho.github.io/xtervo/) · [GitHub](https://github.com/HeyTycho/xtervo)
 
@@ -19,11 +21,6 @@ Drag tabs to reorder · split right/down · drag dividers · double-click a pane
 <img src="https://heytycho.github.io/xtervo/images/themes.png" width="760" alt="Built-in themes">
 
 Performance baseline (startup / RSS / latency, with conditions): [performance](https://heytycho.github.io/xtervo/PERFORMANCE/). Latest run: 56–81 ms startup, 56 MB idle RSS, 198 µs p50 PTY echo.
-
-> **How it is built**: this project is developed entirely by **DeepSeek + DeepSeek Harness**
-> (code, tests and documentation). **Tested on** Ubuntu 22.04 / 24.04 only; other
-> distributions and desktops are unverified. Bug reports and feature requests are welcome
-> in [Issues](https://github.com/HeyTycho/xtervo/issues).
 
 ## Install
 

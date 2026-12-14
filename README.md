@@ -12,35 +12,29 @@
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform">
 </p>
 
-<p align="center"><b>一个从零写起的终端：代码、测试、文档全部由 AI agent 完成。</b><br>
-20 天 · 780+ 次提交 · 800+ 项测试（e2e / 内存 soak / IME 与渲染事故复盘都在仓库里）</p>
+<p align="center"><b>原生、轻量、GPU 加速的现代终端。</b><br>
+基于 Rust 与 Slint 构建，兼顾原生渲染性能与现代工作流。</p>
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单"></p>
 
 [English](README.en.md) | **简体中文** · 文档站：[中文](https://heytycho.github.io/xtervo/) · [English](https://heytycho.github.io/xtervo/en/)
 
-Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回退软件光栅化），
-目标是把日常终端做得顺滑、快、轻——低输入延迟、可脚本化控制。
-交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
+Rust + Slint 构建的 Linux 原生终端。GPU 原生渲染，无 GPU 自动回退软件光栅化；
+启动 56–81 ms，空闲 RSS 56 MB。目标是把日常终端做得顺滑、快、轻。
 
-**四个不一样的地方**
+[安装](#安装) · [核心设计](#核心设计) · [架构对比](#架构对比) · [性能](#性能2026-12-04-实测) · [文档](#文档)
 
-- **图片不是贴片**：Sixel / Kitty / iTerm2 三种协议都进 **GPU Scene**，和文字一起合成；
-  点击打开灯箱，滚轮缩放、拖动，滚动历史不撕裂。
-- **连接内置**：SSH（russh，ProxyJump / 端口转发）、SFTP（覆盖确认 / 递归删除 /
-  权限·大小·mtime 列）、Serial（DTR/RTS/CTS）、Telnet 都是 Profile，不靠外部 GUI。
-- **CJK/IME 优先**：中文回退字体、彩色 emoji、fcitx5/ibus；候选窗锚定 **Frame 视口光标**
-  （X11 XIM spot / Wayland text-input-v3 矩形），不是贴在窗口角落。
-- **可被自动化、也可验证**：稳定命令 ID + Plugin API v3 + MCP live tools；800 个测试、
-  四发行版 CI、e2e 与 2m/15m soak 日志、事故复盘全部在仓库里。
+## 核心设计
 
-> **AI 端到端**：本项目由 **DeepSeek + DeepSeek Harness** 完成（代码、测试、文档）。
-> **测试范围**：目前只在 **Ubuntu 22.04 / 24.04** 上做过实机测试，其他发行版/桌面环境尚未验证。
-> **欢迎试用**：用着不顺手、发现 bug，或有想要的功能（许愿），都欢迎到
-> [Issues](https://github.com/HeyTycho/xtervo/issues) 反馈。
-
-> **独立项目**：xtervo 与 Tabby / Terminus 的作者及项目无隶属、赞助或背书关系。
-> “Tabby”是其权利人的商标，本项目仅在功能参考与互操作说明中提及；不含 Tabby 的代码或美术资源。
+- **原生 GPU 图像管线** — Sixel、Kitty 与 iTerm2 协议都进入 **GPU Scene**，与文字同层
+  合成；点击打开灯箱，滚轮缩放、拖动，滚动历史不撕裂。
+- **开箱即用的远程工作流** — SSH（russh，ProxyJump / 端口转发）、SFTP（覆盖确认 /
+  递归删除 / 权限·大小·mtime 列）、Serial（DTR/RTS/CTS）与 Telnet 统一为 Profile，
+  不依赖外部 GUI。
+- **CJK 与输入法是一等公民** — 中文回退字体、彩色 emoji、fcitx5/ibus；候选窗锚定
+  **Frame 视口光标**（X11 XIM spot / Wayland text-input-v3 矩形），滚动历史时跟随视口。
+- **为可编程与可观测而生** — 稳定命令 ID、Plugin API v3、MCP live tools；800 项测试、
+  四发行版 CI、e2e 与 2m/15m soak 报告、事故复盘全部在仓库里。
 
 ## 主题
 
@@ -50,7 +44,7 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 
 在 设置 → 外观 → 配色方案 切换，或配置文件写 `theme = "catppuccin-mocha"`；也支持自定义 TOML 主题。
 
-## 主要功能
+## 功能特性
 
 **终端核心**
 
@@ -79,9 +73,9 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 - 会话快照（原子写 + `.bak` 回退）、异常退出检测、连续崩溃计数、safe mode（≥3 次异常退出时本次不加载插件）
 - 内存门禁：2m/15m soak 基线，RSS/PSS、线程/FD 全程记录；release 打包带校验和
 
-## 演示
+## 交互预览
 
-### 拖拽标签、分屏、调比例、换 pane
+### 灵活的工作区布局
 
 ![动态操作：拖拽标签重排、分屏、拖拽分隔条、双击最大化、拖拽换 pane](docs/images/demo-dynamic.gif)
 
@@ -102,7 +96,7 @@ Rust + Slint 写的原生终端：GPU 渲染（Skia / wgpu，无 GPU 自动回�
 Sixel 与 iTerm2；图片进入 GPU Scene，和文字一起合成，不是叠加窗口。点击图片打开
 灯箱（Ctrl+点击，或非鼠标上报程序直接点击），支持缩放与拖动。
 
-## 与常见终端做法的差异
+## 架构对比
 
 | 能力 | 常见做法 | xtervo |
 |---|---|---|
@@ -112,6 +106,14 @@ Sixel 与 iTerm2；图片进入 GPU Scene，和文字一起合成，不是叠加
 | 自动化 | 只能发按键/截屏 | 稳定命令 ID + **Plugin API v3**（进程宿主 + 窄 WASM）+ **MCP live tools**（`mcp.sock`） |
 | 可验证性 | 以单元测试为主 | **800 个测试**、四发行版 CI 矩阵、e2e 脚本、2m/15m soak 报告与事故复盘都在仓库里 |
 | 运行时 | Electron/WebView，或 C/C++ 大块依赖 | Rust + Slint，单进程；无 GPU 自动回退软件光栅化，启动 56–81 ms（软件渲染实测） |
+
+## AI-native engineering
+
+本项目由 **DeepSeek + DeepSeek Harness** 端到端完成：代码、测试、文档与复盘均由
+agent 生成，人类负责目标、验收与发布决策。20 天、780+ 次提交、800+ 项测试、
+四发行版 CI、2m/15m soak 与 IME/渲染事故复盘都留在仓库里。[验收手册](docs/VERIFICATION.md)
+记录了每条门禁的复现方式，[主线状态](docs/MAINLINE_STATUS.md) 与
+[功能矩阵](docs/FEATURE_MATRIX.md) 则明确区分已实现、部分实现与待验证项。
 
 ## 性能（2026-12-04 实测）
 
@@ -315,3 +317,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 GPL-3.0-only，见 [`LICENSE`](LICENSE)；第三方组件与商标声明见
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`docs/LICENSING.md`](docs/LICENSING.md)。
+
+## 致谢与商标
+
+交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
+xtervo 与 Tabby / Terminus 的作者及项目无隶属、赞助或背书关系。“Tabby”是其权利人
+的商标，本项目仅在功能参考与互操作说明中提及；不含 Tabby 的代码或美术资源。
