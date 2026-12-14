@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# xtervo Flatpak manifest — SKELETON ONLY.
-#
-# This file declares the intended app id / runtime / command and can be parsed
-# by flatpak-builder, but it is NOT wired into release CI and has NOT been
-# built end to end. See README.md in this directory for the build blockers.
+# xtervo Flatpak manifest.
 #
 # App id: io.github.HeyTycho.Xtervo (GitHub Pages domain io.github.HeyTycho)
 # Runtime: org.freedesktop.Platform 25.08 (matches the current Flathub branch).
 #
-# Cargo sources are intentionally NOT committed:
-#   1. Generate the crate source list from Cargo.lock with
-#      flatpak-cargo-generator.py (from flathub/flatpak-builder-tools):
-#        python3 flatpak-cargo-generator.py Cargo.lock \
-#            -o packaging/flatpak/cargo-sources.json
-#   2. Uncomment the "- cargo-sources.json" entry below.
-# The repository only vendors the alacritty_terminal patch (see
-# .cargo/config.toml); all other registry crates must arrive through the
-# generated source list so the build works without network access.
+# cargo-sources.json is generated from Cargo.lock with the pinned
+# flatpak-cargo-generator.py (see README.md and scripts/test_flatpak_build.sh).
+# All registry crates are shipped through it so cargo builds with --offline;
+# only the alacritty_terminal patch is vendored in the repository
+# (.cargo/config.toml).
+#
+# Slint's Skia backend would normally download a prebuilt Skia archive from
+# GitHub inside build.rs. Flatpak build sandboxes have no network, so the
+# pinned archive for skia-bindings 0.153.3 (features
+# ganesh-gl-jpegd-jpege-pdf-vulkan) is declared as a file source and consumed
+# through SKIA_BINARIES_URL=file://... instead. Regenerate its URL/SHA-256 when
+# Cargo.lock changes the skia-bindings version or Slint features change (the
+# resolved URL is printed by skia-bindings' build output, see README.md).
 
 app-id: io.github.HeyTycho.Xtervo
 runtime: org.freedesktop.Platform
@@ -48,6 +48,7 @@ modules:
       env:
         CARGO_HOME: /run/build/xtervo/cargo
         CARGO_NET_OFFLINE: "true"
+        SKIA_BINARIES_URL: file:///run/build/xtervo/skia-binaries.tar.gz
     build-commands:
       - cargo build --locked --release --offline -p xtervo-app --bin xtervo
       - install -Dm755 target/release/xtervo /app/bin/xtervo
@@ -66,7 +67,14 @@ modules:
     sources:
       - type: git
         url: https://github.com/HeyTycho/xtervo.git
-        tag: v0.6.1
-      # Generated from Cargo.lock; see the header comment. Uncomment after
-      # generating packaging/flatpak/cargo-sources.json.
-      # - cargo-sources.json
+        # Pinned commit on main (3a10cb1) — the v0.6.1 tag predates the
+        # Flatpak packaging files. Update to the release commit/tag when
+        # preparing a Flathub release.
+        commit: 3a10cb106cda03f86c4821ac6939208bf5ba9af9
+      # Prebuilt Skia archive referenced by skia-bindings 0.153.3 build.rs.
+      - type: file
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
+        sha256: 9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3
+        dest-filename: skia-binaries.tar.gz
+      # Generated from Cargo.lock with the pinned flatpak-cargo-generator.py.
+      - cargo-sources.json

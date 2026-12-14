@@ -3,7 +3,9 @@
 本文覆盖 W-05 的交付：可复现的 tar.gz / `.deb` / `xtervo-stripped`、安装/升级/
 回滚/卸载、版本信息与配置迁移，以及明确列出的未完成项。本地发布/分发冒烟见
 [`scripts/test_release_local.sh`](#本地发布验证状态2026-12-14)：覆盖 AppImage、
-离线 `install-release.sh`、Docker 干净容器 tar/.deb 生命周期与 Flatpak 元数据校验。
+离线 `install-release.sh`、Docker 干净容器 tar/.deb 生命周期与 Flatpak 元数据校验；
+Flatpak 本地 Docker 构建/运行冒烟另见 `scripts/test_flatpak_build.sh`（见
+[`packaging/flatpak/README.md`](flatpak/README.md)）。
 
 ## 产物
 
@@ -201,6 +203,10 @@ SKIP_REPRO=1 ./scripts/test_packaging.sh
 # 本地发布/分发冒烟：AppImage + 离线 install-release + Docker 干净容器 + Flatpak 元数据
 ./scripts/test_release_local.sh
 SKIP_CONTAINER=1 ./scripts/test_release_local.sh   # 无 Docker 时只跑本机/静态项
+
+# Flatpak 本地构建/运行冒烟（Docker，不修改宿主系统；首次需网络下载镜像/SDK）
+./scripts/test_flatpak_build.sh
+SKIP_GUI=1 ./scripts/test_flatpak_build.sh         # 跳过 Xvfb GUI smoke
 ```
 
 `test_packaging.sh` 覆盖（断言数随 Xvfb/shellcheck 等可选环境项变化，以运行输出为准）：
@@ -226,8 +232,7 @@ key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签�
 release 产物、不需要账号或私钥）：
 
 - 校验 `dist/` 二进制/tar.gz/.deb/`SHA256SUMS`、tar 内容、`.deb` 字段与 `Depends`，
-  并检查 `dist/`、`target/`、AppImage、`.deb`、`.tar.gz`、`cargo-sources.json`
-  没有被 git 跟踪；
+  并检查 `dist/`、`target/`、AppImage、`.deb`、`.tar.gz` 没有被 git 跟踪；
 - AppImage：固定 `appimagetool` 1.9.1（SHA-256
   `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`）和
   type2 runtime 20251108（SHA-256
@@ -245,9 +250,10 @@ release 产物、不需要账号或私钥）：
   Xvfb 首帧退出 GUI smoke → 升级 → 回滚 → 卸载 + 自定义 prefix；容器内
   `install-release.sh` 离线生命周期；AppImage `--appimage-extract-and-run`（无
   FUSE）+ Xvfb GUI smoke；
-- Flatpak：YAML 交叉校验、`desktop-file-validate`、`appstreamcli validate --no-net`；
-  缺 `flatpak-builder`/SDK/rust extension/`cargo-sources.json` 时只明确打印 SKIP
-  与缺失项，**不伪造构建**。
+- Flatpak：YAML/`cargo-sources.json`/Skia source 交叉校验、`desktop-file-validate`、
+  `appstreamcli validate --no-net`；本机缺 `flatpak-builder`/SDK/rust extension 时只
+  明确打印 SKIP 与缺失项，**不伪造构建**（真实构建由 `test_flatpak_build.sh` 在
+  Docker 容器里执行，见 `packaging/flatpak/README.md`）。
 
 9.9.9 只是只响应 `--version`/`--help` 的测试 wrapper，不是发布产物。容器镜像在
 首次运行（或 `REBUILD_SMOKE_IMAGE=1`）时 `docker build` 通过 apt 装运行库与 Xvfb；
@@ -262,11 +268,14 @@ release 产物、不需要账号或私钥）：
 - **崩溃报告/上传**：不收集、不上传崩溃转储，也没有“发送报告”按钮。panic
   仍只写本地 stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
   日志轮转见 `docs/LOGGING.md`。
-- **Flatpak / Snap**：Flatpak 有 manifest 骨架和已通过本地校验的 AppStream
-  metainfo（`packaging/flatpak/`），但仍未构建/未发布（缺 `flatpak-builder`、
-  SDK/rust extension、`cargo-sources.json`、CI 与宿主 shell 语义，见该目录 README）；
-  Snap 未产出。AppImage 构建脚本已固定工具/runtime 并在干净容器验证，但尚未上传
-  release（见下）。
+- **Flatpak / Snap**：Flatpak manifest、`cargo-sources.json`（424 KiB，pinned
+  generator 生成并已提交）、AppStream metainfo 已就绪；2026-12-14 在 Docker
+  Fedora 41 容器完成本地 `flatpak-builder --repo=...` 构建、从 repo 安装、
+  `flatpak run --command=xtervo ... --version` 与 Xvfb GUI smoke（需
+  `font_family = "DejaVu Sans Mono"`，见下）。但仍**未发布到 Flathub**、无 Flatpak
+  CI/`.flatpakrepo`，默认字体路径、宿主 shell/文件语义、`xdg_app_id` 统一也尚未
+  完成；Snap 未产出。AppImage 构建脚本已固定工具/runtime 并在干净容器验证，但尚未
+  上传 release（见下）。
 - **AUR / Homebrew**：仓库内已带 `PKGBUILD`/formula，但**尚未发布**到 AUR 或
   Homebrew tap（需要维护者账号；发布前不要对外宣称可安装）。
 - **发布签名 / 仓库元数据**：GPG detached 签名（`SHA256SUMS.asc`）和
@@ -296,8 +305,8 @@ release 产物、不需要账号或私钥）：
 
 ## 其它分发渠道
 
-`scripts/package.sh` 之外，仓库还带四条分发通道（Flatpak 仍是 manifest 骨架，
-见下）。前两条已端到端实测，后两条只交付“可发布文件”，实际发布由维护者完成。
+`scripts/package.sh` 之外，仓库还带四条分发通道（Flatpak 本地可构建/可启动，
+但未发布，见下）。前两条已端到端实测，后两条只交付“可发布文件”，实际发布由维护者完成。
 
 ### 一键安装（curl | sh）
 
@@ -363,19 +372,25 @@ appimagetool 仍会打印缺少 AppImage 内 `usr/share/metainfo/xtervo.appdata.
 `packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF）。需要先建
 `HeyTycho/homebrew-xtervo` tap，再 `brew audit --strict --online xtervo` / `brew test`。
 
-### Flatpak（manifest 骨架 + 已校验 metainfo，未构建/未发布）
+### Flatpak（本地 Docker 构建/运行已验证，未发布 Flathub）
 
 `packaging/flatpak/io.github.HeyTycho.Xtervo.yaml` 声明了 app id
-`io.github.HeyTycho.Xtervo`、`org.freedesktop.Platform 25.08`、命令 `xtervo` 和
-源码构建步骤；已添加 AppStream
-`io.github.HeyTycho.Xtervo.metainfo.xml` 并写入 `/app/share/metainfo/`，通过
-`appstreamcli validate --no-net`（AppStream 0.15.2；仅 pedantic
-`cid-contains-uppercase-letter`）与 `desktop-file-validate`。它仍不是可安装产物：
-本机缺 `flatpak-builder`、`org.freedesktop.Sdk//25.08`、
-`org.freedesktop.Sdk.Extension.rust-stable//25.08` 与 `cargo-sources.json`，也没有
-Flatpak CI/发布，宿主 shell/文件语义与 `xdg_app_id` 也还没解决。详细阻塞项与本地
-校验命令见 [`packaging/flatpak/README.md`](flatpak/README.md)。不要对外宣称支持
-Flatpak。
+`io.github.HeyTycho.Xtervo`、`org.freedesktop.Platform 25.08`、命令 `xtervo`；
+`packaging/flatpak/cargo-sources.json` 已提交（由 pinned
+`flatpak-cargo-generator.py` 从 `Cargo.lock` 生成，424 KiB，`--offline` cargo）；
+Skia 预编译 archive 固定 URL/SHA-256 并通过 `SKIA_BINARIES_URL=file://...` 供离线
+构建。2026-12-14 用 `scripts/test_flatpak_build.sh` 在 Docker Fedora 41 容器里
+验证：安装 `org.freedesktop.Platform/Sdk/rust-stable 25.08`，`flatpak-builder
+--repo=...` 完成完整 release 构建（约 3m12s），从本地 repo 安装后
+`flatpak run --user --command=xtervo ... --version` 输出 `xtervo 0.6.1`、
+`--help` 正常，`desktop-file-validate` / `appstreamcli validate --no-net` 通过；
+Xvfb 首帧 GUI smoke 在写入 `font_family = "DejaVu Sans Mono"` 后通过
+（winit-software）。仍未发布：无 Flathub 提交/CI/`.flatpakrepo`；未配置字体时
+默认启动会因 `FONT_SETS` 硬编码 Debian 字体路径报“找不到等宽字体”；沙箱
+`SHELL=/bin/sh`（无宿主 shell/`flatpak-spawn` 集成）；`xdg_app_id=xtervo` 与
+app id 不一致；Wayland/GPU/IME/SSH/Vault 等真实 Flatpak 验收未做。复现命令与
+精确证据见 [`packaging/flatpak/README.md`](flatpak/README.md)。不要对外宣称
+Flatpak 已发布或受支持。
 
 ## 本地发布验证状态（2026-12-14）
 
@@ -386,6 +401,7 @@ Flatpak。
 ./scripts/test_packaging.sh                 # 宿主 tar/deb 生命周期 + 可复现性
 ./scripts/test_release_signing.sh           # 临时 key 签名/验签/失败路径（离线）
 ./scripts/test_release_local.sh             # 产物 + AppImage + 离线 install-release + 容器 + Flatpak 元数据
+./scripts/test_flatpak_build.sh             # Flatpak 本地 Docker 构建/安装/运行/GUI smoke
 ```
 
 2026-12-14 实测：`test_release_local.sh` 默认 85 项通过、0 失败（`SKIP_PACKAGE=1`
@@ -401,7 +417,14 @@ Flatpak。
   卸载，配置保持；tar 默认 `~/.local` 与自定义 prefix 均验证；
 - `install-release.sh` 离线（fake curl + 本地 release 目录）完成安装 → 升级 →
   回滚 → 二次回滚 → 卸载、第二 prefix、坏校验和拒绝安装；
-- Flatpak manifest/desktop/AppStream metainfo 静态校验通过；
+- Flatpak manifest/desktop/AppStream metainfo/`cargo-sources.json` 静态校验通过；
+- Flatpak 本地 Docker 构建/运行：`test_flatpak_build.sh` 在 Fedora 41 容器
+  （Flatpak 1.16.1 + flatpak-builder 1.4.4）安装 25.08 runtime/SDK/rust-stable，
+  `flatpak-builder --repo=...` 完整编译约 3m12s，本地 repo 安装后
+  `flatpak run --user --command=xtervo ... --version` → `xtervo 0.6.1`，`--help`、
+  `/app` 安装树、desktop/AppStream 校验通过；Xvfb 首帧 GUI smoke 在用户配置
+  `font_family = "DejaVu Sans Mono"` 后通过（winit-software，无 GPU 验证）；
+  `cargo-sources.json` 与 pinned generator 生成结果逐字节一致；
 - 无构建产物被 git 跟踪（`dist/`、`target/`、AppImage、`.deb`、`.tar.gz`）。
 
 **未验证 / 阻塞（需要维护者账号、真实密钥、公开发布或额外工具）**：
@@ -411,7 +434,8 @@ Flatpak。
 - 真实发布签名 key、`XTERVO_GPG_PRIVATE_KEY` secret、公布公钥/指纹，以及
   release workflow 的签名实际运行（临时 key 已验证安装器验签逻辑）；
 - AUR/Homebrew 实际发布（需要账号，未在 Arch/macOS 上构建）；
-- Flatpak 真实构建/运行：缺 `flatpak-builder`、`org.freedesktop.Sdk//25.08`、
-  `org.freedesktop.Sdk.Extension.rust-stable//25.08`、`cargo-sources.json`，且
-  CI、宿主 shell 语义、`xdg_app_id` 统一尚未完成；
+- Flatpak Flathub 发布/CI/`.flatpakrepo` 与真实桌面环境验收：本地构建/运行已通过，
+  但默认字体路径（未配置 `font_family` 启动失败，需修 Rust 侧字体链）、宿主
+  shell/文件语义、`xdg_app_id` 统一、Wayland/GPU/IME/SSH/Vault 在 Flatpak 下的
+  验证尚未完成；
 - 自动更新、崩溃上传、Snap、APT 仓库仍未实现。
