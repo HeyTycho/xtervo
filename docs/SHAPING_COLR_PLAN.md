@@ -306,31 +306,32 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   `gpu_text` 36）；`cargo test -p xtervo-app --bin xtervo --offline -- svg
   --test-threads=1` 8 例通过，`-- color --test-threads=1` 28 例通过，
   `-- colr --test-threads=1` 5 例通过。
-- 2m soak（无阈值/脚本修改；debug 二进制 sha256 `d59e6cee…`，Xvfb +
-  `winit-software`，`SOAK_NO_SHOTS=1`，helper 工具来自主 checkout 已构建
-  target）：
-  - COLRv1 fixture：`DURATION=2m SOAK_DISPLAY=:147
+- 2m soak（无阈值/脚本修改；最终代码 commit `190fa69` 的 debug 二进制
+  sha256 `3f17c7cb…` / 984797192 bytes，Xvfb + `winit-software`，
+  `SOAK_NO_SHOTS=1`，helper 工具来自主 checkout 已构建 target）：
+  - COLRv1 fixture：`DURATION=2m SOAK_DISPLAY=:149
     XTERVO_COLOR_FONT=.../colr-v1-test.ttf SOAK_OUT=.logs/soak/slice-d-fix2-2m
-    ./scripts/soak.sh` → verdict **PASS**，实际 122s / 7 cycles / 13 samples，
-    RSS 831.4→861.1 MiB（+29.6 MiB，脚本增长 WARN）、PSS 806.3→836.0 MiB
-    （峰值 848.4）、threads 169→169、FD 119→119、fatal=0；日志有
+    ./scripts/soak.sh` → verdict **PASS**，实际 123s / 7 cycles / 13 samples，
+    RSS 831.1→854.7 MiB（+23.6 MiB，脚本增长 WARN）、PSS 805.8→829.5 MiB
+    （峰值 842.4）、threads 169→169、FD 119→119、fatal=0；日志有
     `selected color_font=.../colr-v1-test.ttf ... format=colr_v1
     first_glyph=U+1F600` 与 Noto `format=bitmap first_glyph=U+1F468`，帧统计
     `color_glyphs=112 color_colr_v1=35 color_bitmap=77`，来源报告
     `colr-v1-test.ttf#0[COLRv1]:hits=420,NotoColorEmoji.ttf#0[CBDT/CBLC/sbix]:hits=924`
-    （另一次 112 帧为 v1=35/bitmap=77）。
-  - SVG fixture：`DURATION=2m SOAK_DISPLAY=:148
+    （另有 16/80 帧同样 v1+bitmap 求和等于 color_glyphs）。
+  - SVG fixture：`DURATION=2m SOAK_DISPLAY=:150
     XTERVO_COLOR_FONT=.../svg-test.ttf SOAK_OUT=.logs/soak/slice-d-fix2-svg-2m
     ./scripts/soak.sh` → verdict **PASS**，实际 122s / 7 cycles / 13 samples，
-    RSS 830.8→859.4 MiB（+28.6 MiB，WARN）、PSS 805.5→834.2 MiB（峰值
-    847.1）、threads 169→169、FD 119→119、fatal=0；日志有
+    RSS 831.2→854.7 MiB（+23.5 MiB，WARN）、PSS 805.9→829.5 MiB（峰值
+    844.6）、threads 169→169、FD 119→119、fatal=0；日志有
     `selected color_font=.../svg-test.ttf ... format=svg first_glyph=U+1F600`
     与 Noto `format=bitmap first_glyph=U+1F603`，帧统计 `color_glyphs=112
     color_svg=21 color_bitmap=91`，来源报告
-    `svg-test.ttf#0[SVG]:hits=6720,NotoColorEmoji.ttf#0[CBDT/CBLC/sbix]:hits=29120`。
+    `svg-test.ttf#0[SVG]:hits=276,NotoColorEmoji.ttf#0[CBDT/CBLC/sbix]:hits=1196`
+    （另有 16/80 帧同样 svg+bitmap 求和等于 color_glyphs）。
   - 证据目录：`.logs/soak/slice-d-fix2-2m/` 与
-    `.logs/soak/slice-d-fix2-svg-2m/`（gitignored；报告内 `commit=014f945`
-    是提交前基线字段，二进制 sha256 如上）。两份 reports 均保留 RSS 增长
+    `.logs/soak/slice-d-fix2-svg-2m/`（gitignored；报告内
+    `commit=190fa69` 与二进制 sha256 如上）。两份 reports 均保留 RSS 增长
     WARN 与 `log errors=1`（`[maximize] ... error=None` 误报）/
     `xvfb_errors=1`（非 root 无法创建 `/tmp/.X11-unix`）。
 - 仍未做/剩余缺口：仅 2m debug soak，未跑 15m/30m release soak；SVG
