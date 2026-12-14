@@ -18,14 +18,20 @@
 //!   translate/scale/rotate/skew + around-center forms), glyph/clip-box
 //!   clipping, `COLR` layers, and composite layers with the standard blend
 //!   modes. Palette 0 is used; `palette_index == 0xFFFF` (and out-of-range
-//!   indices) fall back to the foreground white used by Slice C. All work is
-//!   bounded (canvas pixels, layer surfaces, clip depth, paint callbacks,
-//!   gradient stops) and failures return `None`.
+//!   indices) fall back to the foreground white used by Slice C. The raw paint
+//!   graph is pre-validated with read-fonts before skrifa traverses it, so the
+//!   expanded traversal (layers/DAGs/glyph nesting), depth, cycles, gradient
+//!   stops, canvas pixels, layer surfaces and callbacks are all bounded before
+//!   any rendering work; failures return `None`.
 //! - **OpenType `SVG ` table**: a bounded document (raw <= 256 KiB, optional
-//!   gzip decompressed <= 512 KiB, no DTD/entities) is parsed with `usvg`
-//!   without text/system-fonts/external or data-URL images and rasterized
-//!   with `resvg`/`tiny-skia` directly at the fit-to-cell size. Malformed
-//!   tables/documents return `None`.
+//!   gzip decompressed <= 512 KiB, no DTD/entities) is XML-preflighted (no
+//!   patterns/filters/masks/text/images/scripts, bounded element/use-expansion
+//!   count and viewBox), parsed with `usvg` without external resources or
+//!   data-URL images, validated for render-node/segment/gradient/intermediate
+//!   layer/clip budgets, and rasterized with `resvg`/`tiny-skia` directly at
+//!   the fit-to-cell size. In shared documents only the requested `glyph<ID>`
+//!   element is rendered (legacy documents without glyph IDs render the whole
+//!   tree). Malformed/oversized documents return `None`.
 //! - **CBDT/CBLC/sbix color bitmaps**: decoded through `swash`'s color-bitmap
 //!   scaler. PNG-backed strikes (Noto Color Emoji on this host) are supported;
 //!   JPEG/TIFF sbix entries are not.
@@ -43,7 +49,9 @@ use skrifa::color::{
 };
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::{LocationRef, Size};
+use skrifa::raw::tables::colr::{Colr as RawColr, Paint as RawPaint};
 use skrifa::raw::types::BoundingBox;
+use skrifa::raw::TableProvider;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId as SkrifaGlyphId, MetadataProvider};
 use swash::scale::image::Content;
 use swash::scale::{ScaleContext, StrikeWith};
@@ -77,6 +85,25 @@ const MAX_COLR_PIXEL_WORK: u64 = 64 * 1024 * 1024;
 /// OpenType SVG document bounds (before/after optional gzip decompression).
 const MAX_SVG_RAW_BYTES: usize = 256 * 1024;
 const MAX_SVG_DECOMPRESSED_BYTES: usize = 512 * 1024;
+/// Maximum SVG root viewport edge; rejects oversized absolute dimensions
+/// before usvg/resvg can derive huge intermediate transforms.
+const MAX_SVG_DOC_DIM: f32 = 65_536.0;
+/// XML preflight bounds (before usvg expansion).
+const MAX_SVG_XML_ELEMENTS: usize = 4096;
+const MAX_SVG_XML_DEPTH: usize = 128;
+const MAX_SVG_EXPANDED_ELEMENTS: usize = 8192;
+/// Post-parse render-tree bounds (selected glyph subtree and its subroots).
+const MAX_SVG_NODES: usize = 8192;
+const MAX_SVG_GRADIENT_STOPS: usize = 256;
+const MAX_SVG_PATH_SEGMENTS: usize = 65_536;
+/// Nested clipPath application allocates one full-canvas pixmap per level.
+const MAX_SVG_CLIP_DEPTH: usize = 8;
+/// Intermediate group-layer/resvg allocation budget along a render path, and
+/// the maximum edge of any single temporary group layer.
+const MAX_SVG_INTERMEDIATE_DIM: u32 = 4096;
+const MAX_SVG_INTERMEDIATE_PIXELS: u64 = 8 * 1024 * 1024;
+/// Maximum skrifa COLR v1 traversal depth (matches skrifa's own limit).
+const MAX_COLR_TRAVERSAL_DEPTH: usize = 64;
 
 /// Straight-alpha RGBA8 color glyph image, already fit and centered inside its
 /// grid cell box. Row-major, top-down, 4 bytes per pixel.
@@ -339,6 +366,9 @@ pub fn rasterize_colr_v1(
     if palette_colors.is_empty() {
         return None;
     }
+    // Pre-validate the raw graph before skrifa traverses it; callback-only
+    // counters cannot stop traversal of a huge or cyclic paint graph.
+    preflight_colr_v1_graph(&font, gid).ok()?;
     let color_glyph = font
         .color_glyphs()
         .get_with_format(gid, ColorGlyphFormat::ColrV1)?;
@@ -1257,6 +1287,222 @@ impl ColorPainter for ColrV1Painter<'_> {
     }
 }
 
+/// Pre-validates the raw COLR v1 paint graph before handing it to skrifa.
+///
+/// `skrifa::ColorPainter` callbacks cannot abort traversal, and nested
+/// `PaintGlyph`/layer DAGs can expand exponentially even when the packed
+/// table is tiny. This walk uses the same read-fonts parsing and cycle/depth
+/// rules as skrifa, charges an upper bound for the expanded traversal
+/// (including skrifa's double traversal of a `PaintGlyph` child when its
+/// fill-glyph fast path fails), and aborts as soon as the budget is exceeded.
+/// On success skrifa's own traversal is guaranteed to stay within the same
+/// callback/node budget.
+fn preflight_colr_v1_graph<'a>(
+    font: &SkrifaFontRef<'a>,
+    gid: SkrifaGlyphId,
+) -> Result<(), usize> {
+    struct Preflight<'a> {
+        colr: RawColr<'a>,
+        visited: usize,
+        callbacks: usize,
+        active: Vec<usize>,
+    }
+
+    impl<'a> Preflight<'a> {
+        fn charge(&mut self, nodes: usize, callbacks: usize) -> Result<(), ()> {
+            let next_nodes = self.visited.checked_add(nodes).ok_or(())?;
+            let next_callbacks = self.callbacks.checked_add(callbacks).ok_or(())?;
+            if next_nodes > MAX_COLR_PAINTS || next_callbacks > MAX_COLR_PAINTS {
+                return Err(());
+            }
+            self.visited = next_nodes;
+            self.callbacks = next_callbacks;
+            Ok(())
+        }
+
+        fn enter(&mut self, id: usize) -> Result<(), ()> {
+            if self.active.contains(&id) {
+                return Err(());
+            }
+            self.active.push(id);
+            Ok(())
+        }
+
+        fn check_gradient(&mut self, stops: usize, line_ok: bool) -> Result<(), ()> {
+            if !line_ok || stops > MAX_COLR_GRADIENT_STOPS {
+                return Err(());
+            }
+            self.charge(0, 1)
+        }
+
+        fn check_child(&mut self, paint: RawPaint<'a>, depth: usize) -> Result<(), ()> {
+            self.charge(0, 2)?;
+            self.check_paint(paint, depth + 1)
+        }
+
+        fn check_paint(&mut self, paint: RawPaint<'a>, depth: usize) -> Result<(), ()> {
+            if depth >= MAX_COLR_TRAVERSAL_DEPTH {
+                return Err(());
+            }
+            self.charge(1, 0)?;
+            match paint {
+                RawPaint::ColrLayers(layers) => {
+                    let start = layers.first_layer_index() as usize;
+                    let count = layers.num_layers() as usize;
+                    for i in 0..count {
+                        let index = start.checked_add(i).ok_or(())?;
+                        let (child, id) = self.colr.v1_layer(index).map_err(|_| ())?;
+                        self.enter(id)?;
+                        let result = self.check_paint(child, depth + 1);
+                        self.active.pop();
+                        result?;
+                    }
+                }
+                RawPaint::Solid(_) | RawPaint::VarSolid(_) => self.charge(0, 1)?,
+                RawPaint::LinearGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::VarLinearGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::RadialGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::VarRadialGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::SweepGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::VarSweepGradient(g) => {
+                    let line = g.color_line();
+                    self.check_gradient(
+                        line.as_ref().map(|l| l.color_stops().len()).unwrap_or(0),
+                        line.is_ok(),
+                    )?;
+                }
+                RawPaint::Glyph(glyph) => {
+                    let child = glyph.paint().map_err(|_| ())?;
+                    let nodes_before = self.visited;
+                    let callbacks_before = self.callbacks;
+                    self.check_paint(child, depth + 1)?;
+                    let nodes = self.visited - nodes_before;
+                    let callbacks = self.callbacks - callbacks_before;
+                    // Worst case: skrifa's fill-glyph optimization fails and it
+                    // re-traverses the child under push_clip_glyph/pop_clip.
+                    self.charge(nodes, callbacks)?;
+                    self.charge(0, 2)?;
+                }
+                RawPaint::ColrGlyph(glyph) => {
+                    let target: SkrifaGlyphId = glyph.glyph_id().into();
+                    let (child, id) = self
+                        .colr
+                        .v1_base_glyph(target)
+                        .map_err(|_| ())?
+                        .ok_or(())?;
+                    if self.colr.v1_clip_box(target).ok().flatten().is_some() {
+                        self.charge(0, 2)?;
+                    }
+                    self.enter(id)?;
+                    let result = self.check_paint(child, depth + 1);
+                    self.active.pop();
+                    result?;
+                }
+                RawPaint::Transform(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::VarTransform(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::Translate(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::VarTranslate(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::Scale(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::VarScale(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::ScaleAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::VarScaleAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::ScaleUniform(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::VarScaleUniform(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::ScaleUniformAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::VarScaleUniformAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::Rotate(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::VarRotate(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::RotateAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::VarRotateAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::Skew(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::VarSkew(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
+                RawPaint::SkewAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::VarSkewAroundCenter(g) => {
+                    self.check_child(g.paint().map_err(|_| ())?, depth)?
+                }
+                RawPaint::Composite(g) => {
+                    self.charge(0, 4)?;
+                    let source = g.source_paint().map_err(|_| ())?;
+                    let backdrop = g.backdrop_paint().map_err(|_| ())?;
+                    self.check_paint(backdrop, depth + 1)?;
+                    self.check_paint(source, depth + 1)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let colr = font.colr().map_err(|_| 0usize)?;
+    let (root_paint, root_id) = colr.v1_base_glyph(gid).map_err(|_| 0usize)?.ok_or(0usize)?;
+    let clipped = colr.v1_clip_box(gid).ok().flatten().is_some();
+    let mut preflight = Preflight {
+        colr,
+        visited: 0,
+        callbacks: 0,
+        active: Vec::new(),
+    };
+    let result = (|| -> Result<(), ()> {
+        if clipped {
+            preflight.charge(0, 2)?;
+        }
+        preflight.enter(root_id)?;
+        preflight.check_paint(root_paint, 0)
+    })();
+    result.map_err(|_| preflight.visited)
+}
+
 // ---------------------------------------------------------------------------
 // OpenType SVG table (Slice D)
 // ---------------------------------------------------------------------------
@@ -1288,8 +1534,347 @@ pub(crate) fn decode_svg_document(data: &[u8]) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
+/// Preflights raw SVG XML before usvg expansion/parsing: rejects dangerous
+/// constructs (patterns, filters, masks, text, images, scripts) that resvg
+/// would allocate unbounded temporary pixmaps for, bounds XML size/depth, and
+/// upper-bounds the node count produced by `<use>` expansion.
+fn preflight_svg_xml(decoded: &[u8]) -> Option<()> {
+    use resvg::usvg::roxmltree::{
+        Document as XmlDocument, Node as XmlNode, ParsingOptions as XmlParsingOptions,
+    };
+
+    struct Expansion<'a, 'input> {
+        ids: std::collections::HashMap<String, XmlNode<'a, 'input>>,
+        memo: std::collections::HashMap<usize, usize>,
+        active: Vec<usize>,
+    }
+
+    impl<'a, 'input> Expansion<'a, 'input> {
+        fn use_target(&self, node: XmlNode<'a, 'input>) -> Option<XmlNode<'a, 'input>> {
+            let href = node.attribute("href").or_else(|| {
+                node.attribute(("http://www.w3.org/1999/xlink", "href"))
+            })?;
+            let id = href.trim().strip_prefix('#')?;
+            self.ids.get(id).copied()
+        }
+
+        fn count(&mut self, node: XmlNode<'a, 'input>, limit: usize) -> Option<usize> {
+            let key = node.range().start;
+            if let Some(&memo) = self.memo.get(&key) {
+                return Some(memo);
+            }
+            if self.active.contains(&key) {
+                return Some(0);
+            }
+            if self.active.len() >= MAX_SVG_XML_DEPTH {
+                return None;
+            }
+            self.active.push(key);
+            let name = node.tag_name().name();
+            let mut total = 1usize;
+            if name == "use" {
+                if let Some(target) = self.use_target(node) {
+                    if self.active.contains(&target.range().start) {
+                        total = 1;
+                    } else {
+                        let linked = self.count(target, limit)?;
+                        total = total.saturating_add(linked);
+                    }
+                }
+            } else {
+                for child in node.children().filter(|n| n.is_element()) {
+                    let count = self.count(child, limit)?;
+                    total = total.saturating_add(count);
+                    if total > limit {
+                        total = limit.saturating_add(1);
+                        break;
+                    }
+                }
+            }
+            self.active.pop();
+            let total = total.min(limit.saturating_add(1));
+            self.memo.insert(key, total);
+            Some(total)
+        }
+    }
+
+    let text = std::str::from_utf8(decoded).ok()?;
+    let options = XmlParsingOptions {
+        allow_dtd: false,
+        nodes_limit: (MAX_SVG_XML_ELEMENTS * 4) as u32,
+        ..Default::default()
+    };
+    let doc = XmlDocument::parse_with_options(text, options).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" {
+        return None;
+    }
+    if let Some(view_box) = root.attribute("viewBox") {
+        let nums: Vec<f32> = view_box
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<f32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if nums.len() != 4
+            || nums
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > MAX_SVG_DOC_DIM)
+            || nums[2] <= 0.0
+            || nums[3] <= 0.0
+        {
+            return None;
+        }
+    }
+
+    let mut ids = std::collections::HashMap::new();
+    let mut elements = 0usize;
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let name = node.tag_name().name();
+        if matches!(
+            name,
+            "pattern"
+                | "filter"
+                | "mask"
+                | "image"
+                | "text"
+                | "tspan"
+                | "textPath"
+                | "foreignObject"
+                | "script"
+                | "feImage"
+        ) {
+            return None;
+        }
+        elements = elements.checked_add(1)?;
+        if elements > MAX_SVG_XML_ELEMENTS {
+            return None;
+        }
+        let depth = node.ancestors().filter(|n| n.is_element()).count();
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        if let Some(id) = node.attribute("id") {
+            ids.entry(id.to_string()).or_insert(node);
+        }
+    }
+    let mut expansion = Expansion {
+        ids,
+        memo: std::collections::HashMap::new(),
+        active: Vec::new(),
+    };
+    let expanded = expansion.count(root, MAX_SVG_EXPANDED_ELEMENTS)?;
+    if expanded > MAX_SVG_EXPANDED_ELEMENTS {
+        return None;
+    }
+    Some(())
+}
+
+/// Selects the glyph description element per the OpenType SVG spec. Documents
+/// with no explicit `glyph<ID>` elements keep the historical whole-document
+/// rendering; a document that defines glyph IDs must contain the requested one.
+fn select_svg_glyph<'a>(
+    tree: &'a resvg::usvg::Tree,
+    gid: u16,
+) -> Option<SvgSelection<'a>> {
+    let target_id = format!("glyph{gid}");
+    if let Some(node) = tree.node_by_id(&target_id) {
+        return Some(SvgSelection::Node(node));
+    }
+    if group_has_explicit_glyph_ids(tree.root()) {
+        return None;
+    }
+    Some(SvgSelection::Root)
+}
+
+enum SvgSelection<'a> {
+    Root,
+    Node(&'a resvg::usvg::Node),
+}
+
+fn is_explicit_glyph_id(id: &str) -> bool {
+    id.strip_prefix("glyph")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn group_has_explicit_glyph_ids(group: &resvg::usvg::Group) -> bool {
+    for node in group.children() {
+        if is_explicit_glyph_id(node.id()) {
+            return true;
+        }
+        if let resvg::usvg::Node::Group(child) = node {
+            if group_has_explicit_glyph_ids(child) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct SvgTreeValidator {
+    fit_ts: TsTransform,
+    width: u32,
+    height: u32,
+    nodes: usize,
+    segments: usize,
+}
+
+impl SvgTreeValidator {
+    fn charge_node(&mut self) -> Option<()> {
+        self.nodes = self.nodes.checked_add(1)?;
+        if self.nodes > MAX_SVG_NODES {
+            return None;
+        }
+        Some(())
+    }
+
+    fn canvas_pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    fn validate_gradient(&self, gradient: &resvg::usvg::BaseGradient) -> Option<()> {
+        if !gradient.transform().is_finite()
+            || gradient.stops().len() > MAX_SVG_GRADIENT_STOPS
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    fn validate_paint(&self, paint: &resvg::usvg::Paint) -> Option<()> {
+        match paint {
+            resvg::usvg::Paint::Color(_) => Some(()),
+            resvg::usvg::Paint::LinearGradient(g) => self.validate_gradient(g),
+            resvg::usvg::Paint::RadialGradient(g) => self.validate_gradient(g),
+            // Patterns allocate a temporary pixmap from pattern bounds in
+            // resvg, independent of the terminal cell budget.
+            resvg::usvg::Paint::Pattern(_) => None,
+        }
+    }
+
+    fn validate_clip_chain(
+        &mut self,
+        clip: &resvg::usvg::ClipPath,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        let mut chain_len = 0usize;
+        let mut current = Some(clip);
+        while let Some(clip) = current {
+            chain_len += 1;
+            if chain_len > MAX_SVG_CLIP_DEPTH || !clip.transform().is_finite() {
+                return None;
+            }
+            *budget = budget
+                .checked_add(self.canvas_pixels())?
+                .min(MAX_SVG_INTERMEDIATE_PIXELS);
+            if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
+                return None;
+            }
+            self.validate_group(clip.root(), depth + 1, budget)?;
+            current = clip.clip_path();
+        }
+        Some(())
+    }
+
+    fn validate_group(
+        &mut self,
+        group: &resvg::usvg::Group,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        self.charge_node()?;
+        let transform = group.transform();
+        let abs_transform = group.abs_transform();
+        if !transform.is_finite() || !abs_transform.is_finite() {
+            return None;
+        }
+        let full_ts = self.fit_ts.pre_concat(abs_transform);
+        if !full_ts.is_finite() {
+            return None;
+        }
+        if !group.filters().is_empty() || group.mask().is_some() {
+            return None;
+        }
+        if let Some(clip) = group.clip_path() {
+            let mut clip_budget = *budget;
+            self.validate_clip_chain(clip, depth + 1, &mut clip_budget)?;
+            *budget = clip_budget;
+        }
+        if group.should_isolate() {
+            let bbox = group.layer_bounding_box().transform(full_ts)?;
+            let left = (bbox.left().floor() - 2.0).max(-2.0 * self.width as f32);
+            let top = (bbox.top().floor() - 2.0).max(-2.0 * self.height as f32);
+            let right = (bbox.right().ceil() + 2.0).min(3.0 * self.width as f32);
+            let bottom = (bbox.bottom().ceil() + 2.0).min(3.0 * self.height as f32);
+            if ![left, top, right, bottom].iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let lw = right - left;
+            let lh = bottom - top;
+            if lw > 0.0 && lh > 0.0 {
+                if lw > MAX_SVG_INTERMEDIATE_DIM as f32 || lh > MAX_SVG_INTERMEDIATE_DIM as f32 {
+                    return None;
+                }
+                let area = (lw.ceil() as u64).checked_mul(lh.ceil() as u64)?;
+                if area > MAX_SVG_INTERMEDIATE_PIXELS {
+                    return None;
+                }
+                *budget = budget.checked_add(area)?;
+                if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
+                    return None;
+                }
+            }
+        }
+        for child in group.children() {
+            self.validate_node(child, depth + 1, budget)?;
+        }
+        Some(())
+    }
+
+    fn validate_node(
+        &mut self,
+        node: &resvg::usvg::Node,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        match node {
+            resvg::usvg::Node::Group(group) => self.validate_group(group, depth, budget),
+            resvg::usvg::Node::Path(path) => {
+                self.charge_node()?;
+                if !path.abs_transform().is_finite()
+                    || !self.fit_ts.pre_concat(path.abs_transform()).is_finite()
+                {
+                    return None;
+                }
+                let segments = path.data().segments().count();
+                self.segments = self.segments.checked_add(segments)?;
+                if self.segments > MAX_SVG_PATH_SEGMENTS {
+                    return None;
+                }
+                if let Some(fill) = path.fill() {
+                    self.validate_paint(fill.paint())?;
+                }
+                if let Some(stroke) = path.stroke() {
+                    self.validate_paint(stroke.paint())?;
+                }
+                Some(())
+            }
+            // External/embedded images and text are never rendered.
+            resvg::usvg::Node::Image(_) | resvg::usvg::Node::Text(_) => None,
+        }
+    }
+}
+
 /// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
 /// by usvg/resvg without external resources or fonts, at the fit-to-cell size.
+/// Shared documents select only the requested `glyph<ID>` element; dangerous
+/// constructs and oversized/intermediate allocations are rejected before render.
 pub fn rasterize_svg(
     bytes: &[u8],
     index: u32,
@@ -1303,6 +1888,7 @@ pub fn rasterize_svg(
     let gid = face.glyph_index(ch)?;
     let doc = face.tables().svg?.documents.find(gid)?;
     let decoded = decode_svg_document(doc.data)?;
+    preflight_svg_xml(&decoded)?;
 
     let mut options = resvg::usvg::Options::default();
     options.resources_dir = None;
@@ -1314,7 +1900,13 @@ pub fn rasterize_svg(
     let size = tree.size();
     let svg_w = size.width();
     let svg_h = size.height();
-    if !svg_w.is_finite() || !svg_h.is_finite() || svg_w <= 0.0 || svg_h <= 0.0 {
+    if !svg_w.is_finite()
+        || !svg_h.is_finite()
+        || svg_w <= 0.0
+        || svg_h <= 0.0
+        || svg_w > MAX_SVG_DOC_DIM
+        || svg_h > MAX_SVG_DOC_DIM
+    {
         return None;
     }
 
@@ -1335,12 +1927,46 @@ pub fn rasterize_svg(
     if u64::from(w) * u64::from(h) > MAX_COLR_TOTAL_PIXELS {
         return None;
     }
-    let mut pixmap = Pixmap::new(w, h)?;
     let fit_ts = TsTransform::from_scale(w as f32 / svg_w, h as f32 / svg_h);
     if !fit_ts.is_finite() {
         return None;
     }
-    resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
+
+    let selection = select_svg_glyph(&tree, gid.0)?;
+    let mut validator = SvgTreeValidator {
+        fit_ts,
+        width: w,
+        height: h,
+        nodes: 0,
+        segments: 0,
+    };
+    let mut budget = 0u64;
+    match selection {
+        SvgSelection::Root => validator.validate_group(tree.root(), 0, &mut budget)?,
+        SvgSelection::Node(node) => validator.validate_node(node, 0, &mut budget)?,
+    }
+
+    let mut pixmap = Pixmap::new(w, h)?;
+    match selection {
+        SvgSelection::Root => {
+            resvg::render(&tree, fit_ts, &mut pixmap.as_mut());
+        }
+        SvgSelection::Node(node) => {
+            let bbox = node.abs_layer_bounding_box()?;
+            let relative = match node {
+                resvg::usvg::Node::Group(group) => group.transform(),
+                _ => TsTransform::identity(),
+            };
+            let ancestors = node.abs_transform().pre_concat(relative.invert()?);
+            let render_ts = fit_ts
+                .pre_concat(ancestors)
+                .pre_translate(bbox.x(), bbox.y());
+            if !render_ts.is_finite() {
+                return None;
+            }
+            resvg::render_node(node, render_ts, &mut pixmap.as_mut())?;
+        }
+    }
     let rgba = pixmap.take_demultiplied();
     if !has_visible_pixel(&rgba) {
         return None;
@@ -1484,7 +2110,10 @@ mod tests {
 
     const COLR_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v0-test.ttf");
     const COLR_V1_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v1-test.ttf");
+    const COLR_V1_OVERSIZED_FIXTURE: &[u8] =
+        include_bytes!("../tests/fixtures/colr-v1-oversized-test.ttf");
     const SVG_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-test.ttf");
+    const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-shared-test.ttf");
 
     fn pixel_stats(image: &ColorGlyphImage) -> (usize, usize, usize, usize, usize, usize) {
         let (mut red, mut blue, mut white, mut magenta, mut green, mut yellow) = (0, 0, 0, 0, 0, 0);
@@ -1653,6 +2282,84 @@ mod tests {
         // Out-of-range glyph / missing tables / garbage never panic.
         assert!(rasterize_svg(SVG_FIXTURE, 0, 'M', 2, 12, 20).is_none());
         assert!(rasterize_svg(b"not a font", 0, '\u{1F600}', 2, 12, 20).is_none());
+    }
+
+    #[test]
+    fn svg_shared_document_selects_only_requested_glyph_element() {
+        assert!(has_color_support(SVG_SHARED_FIXTURE, 0));
+        let first = rasterize_svg(SVG_SHARED_FIXTURE, 0, '\u{1F600}', 2, 12, 20)
+            .expect("glyph3 from shared SVG document");
+        let second = rasterize_svg(SVG_SHARED_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
+            .expect("glyph4 from shared SVG document");
+        assert_eq!((first.width, first.height), (20, 20));
+        assert_eq!((second.width, second.height), (20, 20));
+
+        let (red, blue, white, _, green, _) = pixel_stats(&first);
+        assert!(red > 100, "glyph3 red field missing: {red}");
+        assert!(white > 5, "glyph3 white circle missing: {white}");
+        assert_eq!(green, 0, "glyph3 must not include glyph4 green");
+        assert_eq!(blue, 0, "glyph3 must not include glyph4 blue");
+        let center = (10 * 20 + 10) * 4;
+        assert!(
+            first.rgba[center..center + 3]
+                .iter()
+                .all(|c| *c > 200),
+            "glyph3 center should be the white circle, got {:?}",
+            &first.rgba[center..center + 4]
+        );
+
+        let (red, blue, white, _, green, _) = pixel_stats(&second);
+        assert!(green > 100, "glyph4 green field missing: {green}");
+        assert!(blue > 20, "glyph4 blue triangle missing: {blue}");
+        assert_eq!(red, 0, "glyph4 must not include glyph3 red");
+        assert_eq!(white, 0, "glyph4 must not include glyph3 white");
+        assert!(
+            second.rgba[center + 2] > 180 && second.rgba[center] < 70,
+            "glyph4 center should be blue triangle, got {:?}",
+            &second.rgba[center..center + 4]
+        );
+        // Whole-document fallback is only for legacy single-glyph docs.
+        assert_ne!(first.rgba, second.rgba);
+    }
+
+    #[test]
+    fn svg_abusive_pattern_and_oversized_dimensions_fall_back_bounded() {
+        let started = std::time::Instant::now();
+        // U+1F602 document contains a 100000x100000 pattern tile.
+        assert!(rasterize_svg(SVG_SHARED_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none());
+        assert!(rasterize_color_glyph(SVG_SHARED_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none());
+        // U+1F603 document has 10,000,000-unit viewport/viewBox.
+        assert!(rasterize_svg(SVG_SHARED_FIXTURE, 0, '\u{1F603}', 2, 12, 20).is_none());
+        assert!(rasterize_color_glyph(SVG_SHARED_FIXTURE, 0, '\u{1F603}', 2, 12, 20).is_none());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "abusive SVG rejection should be immediate: {:?}",
+            started.elapsed()
+        );
+        // Shared document with an unknown glyph ID must not render all glyphs.
+        let font = Face::parse(SVG_SHARED_FIXTURE, 0).expect("fixture font");
+        let svg = font.as_face_ref().tables().svg.as_ref().expect("SVG table");
+        assert!(svg.documents.find(owned_ttf_parser::GlyphId(2)).is_none());
+    }
+
+    #[test]
+    fn colr_v1_oversized_graph_is_rejected_before_traversal() {
+        let font = SkrifaFontRef::from_index(COLR_V1_OVERSIZED_FIXTURE, 0).expect("fixture font");
+        let gid = font.charmap().map('\u{1F600}').expect("emoji mapping");
+        let visited = preflight_colr_v1_graph(&font, gid)
+            .expect_err("expanded 87381-node paint graph must exceed traversal budget");
+        assert!(
+            visited <= MAX_COLR_PAINTS && visited > MAX_COLR_PAINTS / 2,
+            "preflight should stop at the budget, visited={visited}"
+        );
+        let started = std::time::Instant::now();
+        assert!(rasterize_colr_v1(COLR_V1_OVERSIZED_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
+        assert!(rasterize_color_glyph(COLR_V1_OVERSIZED_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "oversized COLR v1 graph must fall back without unbounded traversal: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

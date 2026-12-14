@@ -156,17 +156,29 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
     PaintTransform/Translate/Scale(+AroundCenter/Uniform)/Rotate/Skew、ClipGlyph/
     ClipBox、PaintColrLayers/ColrGlyph、PaintComposite + 全部标准 blend modes。
     `palette_index == 0xFFFF` 与越界索引回落白色前景（沿用 Slice C 语义）。
-    资源有界：画布边 2048、2048 paint 回调、层深 16、clip 32、渐变 stop 256、
-    总层像素 8M、像素工作量 64M；畸形/循环/深度超限/非有限值/负半径径向渐变
-    返回 `None` 走单色回退（不冒充完整 COLR v1 边缘情况）。
+    资源有界：渲染前用 read-fonts 原始 paint 结构预检展开后的遍历（LayerList/
+    ColrGlyph 复用、嵌套 PaintGlyph 双遍历、深度 64、循环、渐变 stop 256），
+    总遍历/回调执行单位上限 2048，超限在 skrifa 遍历前直接返回 `None`，避免
+    回调计数无法中止 skrifa 继续遍历的问题；渲染阶段另限画布边 2048、2048
+    paint 回调、层深 16、clip 32、渐变 stop 256、总层像素 8M、像素工作量 64M；
+    畸形/循环/深度超限/非有限值/负半径径向渐变返回 `None` 走单色回退（不冒充
+    完整 COLR v1 边缘情况）。
   - **SVG**：`rasterize_svg` 用 `ttf-parser` 读 `SVG ` 表文档记录 →
     `decode_svg_document` 校验 raw ≤256 KiB、可选 gzip 有界解压 ≤512 KiB、
-    UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → `usvg::Tree::from_data`（禁用
-    text/system-fonts/raster-images，并将 `ImageHrefResolver` 的 data/string
-    resolver 都设为拒绝，避免读本地文件或解码内嵌位图）→ 按 SVG 文档尺寸
-    等比 shrink-only fit 到 1/2 格（边 ≤2048）→ `resvg::render` 到 tiny-skia
-    Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA → 共用
-    `finish_color_image`。缺表/畸形 XML/坏 gzip/无可见像素/超限返回 `None`。
+    UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → XML 预检（拒绝 `<pattern>`、`<filter>`、
+    `<mask>`、`<image>`、`<text>`、`<script>`、`<foreignObject>`；限制元素
+    ≤4096、深度 ≤128、`<use>` 展开 ≤8192、根 viewBox 分量与边长 ≤65536）→
+    `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
+    `ImageHrefResolver` 的 data/string resolver 都设为拒绝，避免读本地文件或
+    解码内嵌位图）→ 按 `glyph<ID>` 选择：共享文档只渲染目标元素（用节点
+    abs/relative transform 还原文档坐标系并调用 `resvg::render_node`），无显式
+    glyph ID 的旧文档保持整树渲染，含 glyph ID 但缺目标 ID 返回 `None` →
+    选中子树校验（节点/路径段/渐变 stop 上限；隔离组临时图层按画布像素与 8M
+    中间像素预算约束；嵌套 clip ≤8）→ 按 SVG 文档尺寸等比 shrink-only fit 到
+    1/2 格（边 ≤2048，文档边长 ≤65536）→ `resvg::render`/`render_node` 到
+    tiny-skia Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA → 共用
+    `finish_color_image`。缺表/畸形 XML/坏 gzip/危险构造/滥用尺寸/无可见像素/
+    超限返回 `None`。
   - 路由：`rasterize_color_glyph` 按 COLR（v0 或 v1）→ SVG → 彩色位图尝试；
     `has_color_support` 识别 COLR v0/v1 与 `SVG ` 表；失败/空结果返回 `None`
     保持单色/占位兜底。
@@ -177,9 +189,13 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
 - 测试 fixture：提交合成 `crates/render-wgpu/tests/fixtures/colr-v1-test.ttf`
   （基于 colr-v0 fixture 的 glyf/CPAL，U+1F600 solid layers、U+1F601 linear
   gradient+clip box、U+1F602 translate+Screen composite、U+1F603 radial
-  gradient、U+1F604 sweep gradient）与 `svg-test.ttf`（U+1F600 plain SVG 红/蓝/
-  白、U+1F601 plain green（畸形目标，有真实轮廓供单色回落）、U+1F602 gzip SVG
-  黄/洋红），生成脚本 `scripts/gen_color_fixtures.py`。
+  gradient、U+1F604 sweep gradient）、`colr-v1-oversized-test.ttf`（原始字节
+  很小、4 层 LayerList DAG 深 8 展开 87381 节点的超限 paint graph）、
+  `svg-test.ttf`（U+1F600 plain SVG 红/蓝/白、U+1F601 plain green（畸形目标，
+  有真实轮廓供单色回落）、U+1F602 gzip SVG 黄/洋红）与 `svg-shared-test.ttf`
+  （一份 SVG 文档共享 `glyph3` 红底白圆 / `glyph4` 绿底蓝三角；U+1F602
+  100000×100000 pattern、U+1F603 1000 万单位 viewBox/尺寸滥用回落），生成脚本
+  `scripts/gen_color_fixtures.py`。
 - 测试：`render-wgpu` `color.rs` 新增 5 个单测（COLR v1 全部 paint 类型/像素、
   palette 0/前景白色语义、SVG plain+gzip 与畸形、`decode_svg_document` 大小/
   DTD/gzip bomb 边界、畸形/截断 COLR v1 不 panic）；`gpu_text.rs` 新增 4 例
@@ -187,8 +203,12 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   + 邻格不溢出；SVG plain/gzip GPU+reference+畸形回落单色+禁用 color R8-only；
   COLR v1/SVG 关闭 color 与 8×8 atlas 超限回落；32×32×1 页合成 fixture LRU
   驱逐 + reference 一致）；`app` 新增 COLR v1/SVG CPU 共享逐像素一致与缓存、
-  CPU 渲染彩色像素/邻格裁剪、畸形 SVG 单色回落测试；全量 `gpu_text`
-  32 例与 app color/emoji/colr/svg/ligature/shape/damage/selection 定向测试顺序
+  CPU 渲染彩色像素/邻格裁剪、畸形 SVG 单色回落测试；修复轮新增共享 SVG 文档
+  glyph<ID> 选择（CPU 光栅、CPU 渲染、GPU+reference 三处断言两字形各自颜色
+  形状且不互串）、滥用 pattern/超大 viewBox 文档回落（共享光栅、CPU/GPU 单色
+  回落与耗时上界）、指数展开 COLR v1 预检在 2048 单位内截断并回退单色（单测
+  断言实际访问单位有界且返回 `None`、GPU 无 RGBA 分配）；全量 `gpu_text`
+  34 例与 app color/emoji/colr/svg/ligature/shape/damage/selection 定向测试顺序
   通过；`gpu_images` 10 例通过。
 - 2m soak 证据（2026-12-14 21:31–21:33，最终代码二进制；`DURATION=2m
   SOAK_DISPLAY=:146 XTERVO_SINGLE_INSTANCE=0 BIN=$PWD/target/debug/xtervo

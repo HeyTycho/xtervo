@@ -2901,4 +2901,104 @@ mod tests {
             "malformed SVG glyph must return None for monochrome fallback"
         );
     }
+
+    #[test]
+    fn svg_shared_document_glyphs_rasterize_own_colors_and_reject_abusive_docs() {
+        let Some(fonts) = test_fonts_with_color_fixture("svg-shared-test.ttf") else {
+            eprintln!("跳过：缺少共享 SVG 测试字体或系统字体");
+            return;
+        };
+        let bytes = include_bytes!("../../render-wgpu/tests/fixtures/svg-shared-test.ttf");
+        let to_u32 = |rgba: &[u8]| -> Vec<u32> {
+            rgba.chunks_exact(4)
+                .map(|p| {
+                    u32::from(p[0])
+                        | u32::from(p[1]) << 8
+                        | u32::from(p[2]) << 16
+                        | u32::from(p[3]) << 24
+                })
+                .collect()
+        };
+        let counts = |pixels: &[u32]| -> (usize, usize, usize, usize) {
+            let (mut red, mut green, mut blue, mut white) = (0, 0, 0, 0);
+            for px in pixels {
+                let r = *px & 0xff;
+                let g = (*px >> 8) & 0xff;
+                let b = (*px >> 16) & 0xff;
+                let a = (*px >> 24) & 0xff;
+                if a < 180 {
+                    continue;
+                }
+                if r > 180 && g < 70 && b < 70 {
+                    red += 1;
+                }
+                if g > 180 && r < 70 && b < 70 {
+                    green += 1;
+                }
+                if b > 180 && r < 70 && g < 70 {
+                    blue += 1;
+                }
+                if r > 200 && g > 200 && b > 200 {
+                    white += 1;
+                }
+            }
+            (red, green, blue, white)
+        };
+
+        let mut cache = GlyphCache::default();
+        let first = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("shared SVG glyph3");
+        let first_pixels = first.pixels().to_vec();
+        let second = cache
+            .get_color(&fonts, '\u{1F601}', Style::Regular, 2)
+            .expect("shared SVG glyph4");
+        let second_pixels = second.pixels().to_vec();
+        assert_ne!(first_pixels, second_pixels, "shared doc glyphs must differ");
+
+        let (red, green, blue, white) = counts(&first_pixels);
+        assert!(red > 100, "glyph3 red field missing: {red}");
+        assert!(white > 0, "glyph3 white circle missing: {white}");
+        assert_eq!((green, blue), (0, 0), "glyph3 must not show glyph4 colors");
+        let (red, green, blue, white) = counts(&second_pixels);
+        assert!(green > 100, "glyph4 green field missing: {green}");
+        assert!(blue > 20, "glyph4 blue triangle missing: {blue}");
+        assert_eq!((red, white), (0, 0), "glyph4 must not show glyph3 colors");
+
+        let shared_first =
+            shared_color::rasterize_svg(bytes, 0, '😀', 2, fonts.cell_w as u32, fonts.cell_h as u32)
+                .expect("shared SVG glyph3 rasterizer");
+        assert_eq!(first_pixels, to_u32(&shared_first.rgba));
+
+        // Pattern and oversized-dimension docs fail closed (no color image),
+        // entering the normal monochrome fallback path.
+        for ch in ['\u{1F602}', '\u{1F603}'] {
+            assert!(
+                shared_color::rasterize_svg(
+                    bytes,
+                    0,
+                    ch,
+                    2,
+                    fonts.cell_w as u32,
+                    fonts.cell_h as u32,
+                )
+                .is_none(),
+                "abusive SVG doc {ch:?} must be rejected"
+            );
+            assert!(cache.get_color(&fonts, ch, Style::Regular, 2).is_none());
+        }
+
+        // Exponentially expanded COLR v1 graph also fails closed.
+        assert!(
+            shared_color::rasterize_colr_v1(
+                include_bytes!("../../render-wgpu/tests/fixtures/colr-v1-oversized-test.ttf"),
+                0,
+                '😀',
+                2,
+                fonts.cell_w as u32,
+                fonts.cell_h as u32,
+            )
+            .is_none()
+        );
+    }
 }
