@@ -1,8 +1,9 @@
 # 连字/shaping + COLR/SVG：实现切片
 
-状态：**Slice A 已实现（分支 `agent/shaping-ligatures`，默认关闭）**；Slice B/C/D
-未开工。这是一次渲染核心改动，不是单点 bugfix；按 AGENTS 规则应 18:00 后成块做，
-且需要 CPU/GPU 两条渲染路径同时验收。
+状态：**Slice A（分支 `agent/shaping-ligatures`）与 Slice B（分支
+`agent/shaping-cpu`）已实现，均默认关闭**；Slice C/D 未开工。这是一次渲染核心
+改动，不是单点 bugfix；按 AGENTS 规则应 18:00 后成块做，且需要 CPU/GPU 两条渲染
+路径同时验收。
 
 ### Slice A 实现记录（2026-12-14）
 
@@ -39,6 +40,33 @@
   像素一致；`gpu_native.rs` 新增整行 damage 过滤/横带扩展单测。
 - 仍未做：CPU path shaping（Slice B）、RGBA color atlas / COLR v0（Slice C）、
   COLR v1 / SVG（Slice D）；`config.toml` 尚无 ligatures 字段，仅 env。
+
+### Slice B 实现记录（2026-12-14，分支 `agent/shaping-cpu`）
+
+- 依赖/算法：`xtervo-app` 增加同一 `harfrust 0.12` 依赖与 features；
+  `crates/app/src/glyph.rs` 的 `GlyphCache` 增加主字体 glyph-id 缓存（fontdue
+  `rasterize_indexed`，与字符缓存共用 atlas/上限/清理）和 `(px, style, text)`
+  shaped run 缓存（上限 512，字体 bytes 仅在真正 shaping 时按 style 惰性读取）。
+  `crates/app/src/render.rs` 新增 `build_row_shape_plans`，与 Slice A
+  `build_shape_plans` 同构：仅主字体覆盖的单列可打印 ASCII 按 row + style +
+  解析后 foreground 聚合 run，支持 conventional 多格连字和 contextual
+  substitution（JetBrains Mono `=>`/`!=`），组首格画 shaped glyph、覆盖格抑制
+  glyph；CJK/宽字符/组合音标/带 marks cell/回退/emoji 继续逐字符路径。
+- 默认关闭：`Renderer::new` 的 `ligatures = false`；app 在 CPU Renderer 创建处
+  读取 `XTERVO_CPU_LIGATURES`，truthy 解析与 `XTERVO_GPU_LIGATURES` 一致
+  （仅 `1/true/on/yes`，忽略大小写与首尾空白），其余值保持关闭。关闭时走原
+  逐字符路径，不分配 shape plan、不调用 shaper、不读取/保留字体 bytes。
+- 图层/damage：开启 shaping 时该行选区/搜索覆盖先整行绘制，再画 glyph，
+  保证跨格连字不被覆盖格的选区背景盖掉；背景、下划线、strikeout、光标
+  overlay 位置/行为不变。CPU 原本按行重绘，局部行 damage 与 full redraw
+  像素一致。
+- 测试：`render.rs` 新增默认关闭/关闭不调 shaper、DejaVu 无连字字体开启/关闭
+  逐像素一致、JBM `=>`/`!=` 两格计划与像素、背景/选区/下划线/光标保留、连字
+  行 damage 与 full redraw 一致、CJK/宽字符/组合/回退/emoji 路径不变，以及
+  CPU 与 GPU reference geometry/ink 对比（同字体/几何，本机 ink mask IoU=1.0）；
+  `glyph.rs` 新增 JBM shape run 单测。
+- 仍未做：RGBA color atlas / COLR v0（Slice C）、COLR v1 / SVG（Slice D）；
+  `config.toml` 尚无 ligatures 字段，CPU/GPU 仍是两个独立 env 开关。
 
 ## 1. 今天的真实边界
 
@@ -86,7 +114,7 @@
 - 测试：用 JetBrains Mono `=>` 的 shaping 结果，断言一个 glyph 实例、覆盖
   两格、像素与 CPU reference 一致；无连字字体仍每格一个 glyph。
 
-### Slice B — CPU shaping
+### Slice B — CPU shaping ✅（默认关闭，`XTERVO_CPU_LIGATURES=1`）
 
 - 在 `crates/app/src/glyph.rs` 复用同一套 row run 聚合/映射，按 shaped glyph
   画到 CPU frame；CPU/GPU 像素对比纳入 e2e。
