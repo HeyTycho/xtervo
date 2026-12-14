@@ -3,7 +3,7 @@
 状态：**session v3 codec + 退出/手动捕获/恢复已接线**（autosave 仍是布局-only）。
 core 的 snapshot/restore API 在 `6188614` 落地；v3 实现见
 `crates/app/src/session.rs`（codec/预算/v2 兼容/文件权限）与
-`crates/app/src/scrollback_capture.rs` + `main.rs`（后台并发有界捕获、按 leaf
+`crates/app/src/scrollback_capture.rs` + `main.rs`（后台分片有界捕获、按 leaf
 矩形恢复、HiDPI scale 换算）。已覆盖 Xvfb 常规 + 2× HiDPI e2e；剩余验收：
 opt-in 的 15m 内存 soak（由 lead 跑门禁）。
 
@@ -33,14 +33,19 @@ opt-in 的 15m 内存 soak（由 lead 跑门禁）。
 
 ```rust
 capture_scrollback(&Term, history_limit) -> ScrollbackSnapshot
+capture_scrollback_with_cells(&Term, history_limit, max_cells) -> Result<ScrollbackSnapshot, SnapshotError>
 restore_scrollback(&mut Term, &ScrollbackSnapshot) -> Result<RestoreReport, RestoreError>
 PaneHandle::export_scrollback(history_limit) -> Result<ScrollbackSnapshot, SnapshotError>
+PaneHandle::export_scrollback_with_cells(history_limit, max_cells) -> Result<ScrollbackSnapshot, SnapshotError>
+ScrollbackExportHandle::export_scrollback_with_cells_timeout(history_limit, max_cells, timeout) -> Result<ScrollbackSnapshot, SnapshotError>
 PaneHandle::restore_scrollback(ScrollbackSnapshot) -> Result<RestoreReport, RestoreError>
 ```
 
 约束：`restore_scrollback` 只接受**空 Term**（版本/尺寸/无历史/光标原点/无选区），
 否则 `TermNotEmpty` 且不修改；导出含 visible + 最新 history，cell 上限
-`MAX_SNAPSHOT_CELLS=2_000_000`，历史行上限 10k。
+`MAX_SNAPSHOT_CELLS=2_000_000`，历史行上限 10k。`*_with_cells` 按 Term 当前
+实际 cols/rows 与请求的 `max_cells` 严格裁剪历史；连可见屏都放不下时返回
+`CellBudgetExceeded` 而不分配快照。
 
 ## 3. session v3 schema
 
@@ -83,8 +88,10 @@ PaneHandle::restore_scrollback(ScrollbackSnapshot) -> Result<RestoreReport, Rest
   visible 屏始终保留；预算连 visible 都放不下时 encode 明确失败，不在余额置零后
   继续写后续 pane。
 - 捕获路径：手动 Restart Session 在 UI 线程只收布局 + 可跨线程 leaf 导出句柄，
-  actor 导出按 leaf 并发且整批最多等 2s，JSON/gzip/base64 编码与写盘在后台线程；
-  clean-exit 走同一套并发有界捕获，仍会写出 scrollback。
+  actor 导出按 leaf 逐个进行，整批最多等 2s，每个非末尾 leaf 只占一段有界切片
+  （按剩余 leaf 均分且不超 500ms），请求携带剩余会话 cell 预算 `max_cells` 由
+  actor 按当前实际网格尺寸再次裁剪；JSON/gzip/base64 编码与写盘在后台线程；
+  clean-exit 走同一套有界捕获，仍会写出 scrollback。
 - 几何：快照保存窗口物理像素 + additive `scale_factor`（旧快照缺省 1.0），恢复
   内容区/网格按 `physical / scale_factor` 换算成逻辑像素，2× HiDPI 同显示器恢复
   不会因网格翻倍丢历史。
@@ -121,9 +128,11 @@ actor 在 `Start` 之前只接受 Preload/Resize/Export/Shutdown；任何 PTY �
 
 - capture：`capture_tabs_snapshot`/autosave 只读布局；退出/手动保存才导出
   scrollback。手动 Restart Session 在 UI 线程只收布局 + 每个 leaf 的可跨线程
-  `ScrollbackExportHandle`，后台 worker 并发执行 actor 导出（整批最多等 2s，
-  超时 leaf 只丢自己历史）、JSON/gzip/base64 编码与写盘；clean-exit 走同一套
-  并发有界捕获。autosave 仍只存布局；异常崩溃可能没有最新 scrollback。
+  `ScrollbackExportHandle`，后台 worker 逐个执行 actor 导出（每个慢 pane 只占
+  有界等待切片、整批最多等 2s，超时/失败 leaf 只丢自己历史，后续健康 pane 仍会
+  收到请求）、JSON/gzip/base64 编码与写盘；请求携带 `max_cells`，pane 在计划后
+  变宽也按 actor 当前实际尺寸裁剪在会话 cell 预算内；clean-exit 走同一套有界
+  捕获。autosave 仍只存布局；异常崩溃可能没有最新 scrollback。
 - restore：`restore_window_snapshot` 建 tab 时把 leaf 的 scrollback 传给
   `create_pane_with_scrollback`；先 restore 再 start；失败回退普通 shell。
 - UI：恢复后 `refresh_views`/`redraw_visible`，光标/滚动条回底部；`force_full` 已在 core 设置。

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use xtervo_core::transport::SocketPairTransport;
 use xtervo_core::{
     spawn_with_transport, Backend, CellSnapshot, CursorSnapshot, LineSnapshot, PaneConfig,
-    RestoreError, ScrollbackSnapshot, SNAPSHOT_VERSION,
+    RestoreError, ScrollbackSnapshot, SnapshotError, SNAPSHOT_VERSION,
 };
 
 const COLS: usize = 20;
@@ -233,4 +233,77 @@ fn preload_failure_falls_back_to_empty_pane_and_keeps_working() {
         assert_ne!(frame_text(&frame, 0), "restored");
         assert_ne!(frame_text(&frame, 1), "second");
     }
+}
+
+/// 后台捕获按旧几何计划预算，但 actor 在导出前 pane 变宽/变高：
+/// `export_scrollback_with_cells` 必须按 actor 当前实际尺寸裁剪历史，
+/// 任何情况下快照 cell 数都不能超过请求的 `max_cells`。
+#[test]
+fn export_with_cells_caps_history_to_widened_actor_dimensions() {
+    let (transport, mut plugin) = SocketPairTransport::pair().expect("socketpair");
+    let config = PaneConfig {
+        cols: COLS as u16,
+        rows: ROWS as u16,
+        scrollback: 256,
+        ..PaneConfig::default()
+    };
+    let mut handle =
+        spawn_with_transport(config, Backend::Plugin(Box::new(transport))).expect("spawn pane");
+
+    for index in 0..40 {
+        plugin
+            .write_all(format!("line-{index}\r\n").as_bytes())
+            .expect("write plugin output");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exported = handle.export_scrollback(500).expect("export while feeding");
+        let all: Vec<String> = exported
+            .history
+            .iter()
+            .chain(exported.visible.iter())
+            .map(|line| {
+                line.cells
+                    .iter()
+                    .map(|cell| cell.ch)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        if all.iter().any(|line| line.contains("line-39")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "line-39 未到达: {all:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // 20x4 -> 30x6：实际可见屏 180 cells，远超计划时可见屏 80 cells。
+    handle.resize(30, 6);
+    // 控制通道 FIFO：后续导出在 resize 之后处理，看到的是 30x6。
+    let error = handle
+        .export_scrollback_with_cells(100, 179)
+        .expect_err("visible screen alone exceeds budget");
+    assert_eq!(
+        error,
+        SnapshotError::CellBudgetExceeded {
+            limit: 179,
+            required: 180
+        }
+    );
+
+    // 预算 240：可见屏 180 + 最多 2 行历史（2*30=60）。
+    let exported = handle
+        .export_scrollback_with_cells(100, 240)
+        .expect("widen capture within budget");
+    assert_eq!((exported.cols, exported.rows), (30, 6));
+    assert_eq!(exported.history_limit, 2);
+    assert_eq!(exported.history.len(), 2);
+    assert_eq!(exported.visible.len(), 6);
+    let cells = (exported.history.len() + exported.visible.len()) * exported.cols as usize;
+    assert!(cells <= 240, "captured cells {cells} exceeded budget 240");
+
+    // 旧 API 仍可用，且 actor 尺寸已经更新。
+    let legacy = handle.export_scrollback(100).expect("legacy export");
+    assert_eq!((legacy.cols, legacy.rows), (30, 6));
 }

@@ -44,9 +44,9 @@ pub use pane::{
 };
 pub use recording::{Recorder, RecordingExport, RecordingStatus, DEFAULT_RECORDING_CAPACITY_BYTES};
 pub use scrollback::{
-    capture_scrollback, restore_scrollback, CellSnapshot, CursorSnapshot, LineSnapshot,
-    RestoreError, RestoreReport, ScrollbackSnapshot, SnapshotColor, SnapshotError,
-    ZeroWidthSnapshot, DEFAULT_SNAPSHOT_HISTORY_LIMIT, MAX_SNAPSHOT_CELLS,
+    capture_scrollback, capture_scrollback_with_cells, restore_scrollback, CellSnapshot,
+    CursorSnapshot, LineSnapshot, RestoreError, RestoreReport, ScrollbackSnapshot, SnapshotColor,
+    SnapshotError, ZeroWidthSnapshot, DEFAULT_SNAPSHOT_HISTORY_LIMIT, MAX_SNAPSHOT_CELLS,
     MAX_SNAPSHOT_HISTORY_LIMIT, SNAPSHOT_VERSION,
 };
 pub use sixel::{SixelEvent, SixelFilter, SixelImage};

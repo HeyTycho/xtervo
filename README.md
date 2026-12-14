@@ -344,7 +344,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   资源上限：单 leaf 压缩 512 KiB / 解压 8 MiB，整次会话写入 1,000,000 cells /
   恢复解压 32 MiB（跨所有窗口共享），session.json 与 `.bak` 文件 32 MiB；
   手动重启的 actor 导出/编码在后台逐个进行且有界等待，不阻塞 UI；任一时刻最多
-  一份未编码快照，并按剩余会话 cell 预算请求历史。
+  一份未编码快照；每个 pane 只占一段有界等待切片，慢 pane 不会饿死后续健康
+  pane；请求携带剩余会话 cell 预算，pane 变宽时 actor 按当前实际尺寸裁剪历史。
   Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
   `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
