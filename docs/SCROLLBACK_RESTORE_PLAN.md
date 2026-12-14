@@ -89,9 +89,12 @@ PaneHandle::restore_scrollback(ScrollbackSnapshot) -> Result<RestoreReport, Rest
   继续写后续 pane。
 - 捕获路径：手动 Restart Session 在 UI 线程只收布局 + 可跨线程 leaf 导出句柄，
   actor 导出按 leaf 逐个进行，整批最多等 2s，每个非末尾 leaf 只占一段有界切片
-  （按剩余 leaf 均分且不超 500ms），请求携带剩余会话 cell 预算 `max_cells` 由
-  actor 按当前实际网格尺寸再次裁剪；JSON/gzip/base64 编码与写盘在后台线程；
-  clean-exit 走同一套有界捕获，仍会写出 scrollback。
+  （按剩余 leaf 均分且不超 500ms）；每次发请求前按剩余 leaf 从会话 cell 预算
+  预留有界额度作为 `max_cells`，成功编码只按实际消耗扣账并退回未用部分，超时/
+  失败保守保留预留（旧 actor 可能仍在按该额度构造快照），actor 再按当前实际
+  网格尺寸裁剪，因此所有在途/迟到未编码快照与已编码 cell 合计不超会话预算；
+  JSON/gzip/base64 编码与写盘在后台线程；clean-exit 走同一套有界捕获，仍会
+  写出 scrollback。
 - 几何：快照保存窗口物理像素 + additive `scale_factor`（旧快照缺省 1.0），恢复
   内容区/网格按 `physical / scale_factor` 换算成逻辑像素，2× HiDPI 同显示器恢复
   不会因网格翻倍丢历史。
@@ -130,9 +133,11 @@ actor 在 `Start` 之前只接受 Preload/Resize/Export/Shutdown；任何 PTY �
   scrollback。手动 Restart Session 在 UI 线程只收布局 + 每个 leaf 的可跨线程
   `ScrollbackExportHandle`，后台 worker 逐个执行 actor 导出（每个慢 pane 只占
   有界等待切片、整批最多等 2s，超时/失败 leaf 只丢自己历史，后续健康 pane 仍会
-  收到请求）、JSON/gzip/base64 编码与写盘；请求携带 `max_cells`，pane 在计划后
-  变宽也按 actor 当前实际尺寸裁剪在会话 cell 预算内；clean-exit 走同一套有界
-  捕获。autosave 仍只存布局；异常崩溃可能没有最新 scrollback。
+  收到请求）、JSON/gzip/base64 编码与写盘；每次请求前按剩余 leaf 从会话 cell
+  预算预留有界 `max_cells`，成功编码按实际消耗结清并退回未用部分，超时/失败
+  保守保留预留（旧 actor 可能仍在捕获），pane 在计划后变宽也按 actor 当前实际
+  尺寸裁剪，所有在途/迟到快照与已编码 cell 合计在会话 cell 预算内；clean-exit
+  走同一套有界捕获。autosave 仍只存布局；异常崩溃可能没有最新 scrollback。
 - restore：`restore_window_snapshot` 建 tab 时把 leaf 的 scrollback 传给
   `create_pane_with_scrollback`；先 restore 再 start；失败回退普通 shell。
 - UI：恢复后 `refresh_views`/`redraw_visible`，光标/滚动条回底部；`force_full` 已在 core 设置。

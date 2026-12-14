@@ -752,9 +752,9 @@ fn capture_restart_plan_inner(
 
 /// [`capture_snapshot_v2`] 的可选滚动历史版本。
 ///
-/// `scrollback_lines=Some(n)` 只在退出/手动保存时使用；一个 budget 跨所有
-/// 窗口共享，导出并发且在 `EXPORT_WAIT_BUDGET` 内完成（不按 pane 串行 2s）。
-/// autosave 传 None，仍是纯布局、零 actor 等待。
+/// `scrollback_lines=Some(n)` 只在退出/手动保存时使用；整批在
+/// `EXPORT_WAIT_BUDGET` 内有界完成（不按 pane 串行 2s），窗口共享会话 cell
+/// 预算且每个请求按剩余 leaf 预留额度。autosave 传 None，仍是纯布局、零 actor 等待。
 pub fn capture_snapshot_v2_with_scrollback(scrollback_lines: Option<usize>) -> SnapshotV2 {
     let mut plan = capture_restart_plan_inner(None, None, false, scrollback_lines.is_some());
     if let Some(lines) = scrollback_lines {

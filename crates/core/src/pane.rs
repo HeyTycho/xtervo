@@ -676,8 +676,8 @@ enum Ctrl {
     Contents(Sender<Option<String>>),
     /// 导出有界回滚/屏幕快照（session v3 恢复用；不经过 UI 帧）。
     ///
-    /// `max_cells` 是整次会话剩余的 cell 预算；actor/core 按 Term 当前实际
-    /// cols/rows 计算并裁剪历史行，避免计划后 pane 变宽导致超预算分配。
+    /// `max_cells` 是调用方从会话剩余预算中为本请求预留的 cell 上限；actor/core
+    /// 按 Term 当前实际 cols/rows 计算并裁剪历史行，避免计划后 pane 变宽导致超预算分配。
     ExportScrollback {
         history_limit: usize,
         max_cells: usize,
@@ -892,6 +892,9 @@ impl ScrollbackExportHandle {
 
     /// 同 [`Self::export_scrollback_with_cells`]，但允许调用方指定等待 actor
     /// 回复的切片上限（批量捕获时单个慢 pane 不能吃掉整批等待预算）。
+    ///
+    /// 超时只放弃等待，actor 可能仍在后台按请求的 `max_cells` 构造快照；
+    /// 调用方不得复用该请求的预算预留。
     pub fn export_scrollback_with_cells_timeout(
         &self,
         history_limit: usize,

@@ -147,12 +147,15 @@ impl std::error::Error for ScrollbackCodecError {}
 #[derive(Clone, Debug)]
 pub struct ScrollbackEncodeBudget {
     remaining_cells: usize,
+    /// 本次预算的初始上限；`consumed()` 以它为基准，便于按会话预算初始化。
+    limit_cells: usize,
 }
 
 impl Default for ScrollbackEncodeBudget {
     fn default() -> Self {
         Self {
             remaining_cells: MAX_SCROLLBACK_CELLS_PER_SESSION,
+            limit_cells: MAX_SCROLLBACK_CELLS_PER_SESSION,
         }
     }
 }
@@ -162,13 +165,23 @@ impl ScrollbackEncodeBudget {
         Self::default()
     }
 
+    /// 用指定的完整会话 cell 上限构造预算（初始 `consumed() == 0`）。
+    ///
+    /// 捕获调度按实际会话预算初始化，保证编码扣账与导出预留账本使用同一上限。
+    pub fn with_limit_cells(limit_cells: usize) -> Self {
+        Self {
+            remaining_cells: limit_cells,
+            limit_cells,
+        }
+    }
+
     pub fn remaining_cells(&self) -> usize {
         self.remaining_cells
     }
 
     /// 已计入的单元格数（可见屏 + 保留的历史；诊断用）。
     pub fn consumed(&self) -> usize {
-        MAX_SCROLLBACK_CELLS_PER_SESSION.saturating_sub(self.remaining_cells)
+        self.limit_cells.saturating_sub(self.remaining_cells)
     }
 }
 
