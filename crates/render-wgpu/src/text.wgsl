@@ -2,8 +2,9 @@
 //
 // Both pipelines share group 0:
 //   binding 0: screen size uniform (vertex stage)
-//   binding 1: R8 coverage atlas array (glyph fragment stage)
+//   binding 1: R8 coverage atlas array (monochrome fragment stage)
 //   binding 2: linear sampler (glyph fragment stage)
+//   binding 3: RGBA8 color atlas array (color glyph fragment stage)
 
 struct Screen {
     size: vec2<f32>,
@@ -13,6 +14,7 @@ struct Screen {
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var atlas_texture: texture_2d_array<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
+@group(0) @binding(3) var color_atlas_texture: texture_2d_array<f32>;
 
 const CORNERS = array<vec2<f32>, 6>(
     vec2<f32>(0.0, 0.0),
@@ -63,6 +65,7 @@ struct GlyphVertex {
     @location(1) uv: vec4<f32>,
     @location(2) color: vec4<f32>,
     @location(3) page: u32,
+    @location(4) color_mode: u32,
 };
 
 struct GlyphOut {
@@ -70,6 +73,7 @@ struct GlyphOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) page: u32,
+    @location(3) @interpolate(flat) color_mode: u32,
 };
 
 @vertex
@@ -84,11 +88,21 @@ fn vs_glyph(
     out.uv = mix(input.uv.xy, input.uv.zw, corner);
     out.color = input.color;
     out.page = input.page;
+    out.color_mode = input.color_mode;
     return out;
 }
 
 @fragment
 fn fs_glyph(input: GlyphOut) -> @location(0) vec4<f32> {
+    if (input.color_mode == 1u) {
+        let sample = textureSample(
+            color_atlas_texture,
+            atlas_sampler,
+            input.uv,
+            i32(input.page),
+        );
+        return sample;
+    }
     let coverage = textureSample(
         atlas_texture,
         atlas_sampler,

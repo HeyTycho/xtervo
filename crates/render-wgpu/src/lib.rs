@@ -45,6 +45,7 @@ use xtervo_render::{RenderedFrame, Renderer};
 use xtervo_scene::{DamageRegion, PhysicalSize, Scene};
 
 pub mod atlas;
+pub mod color;
 pub mod headless;
 pub mod image;
 pub mod reference;
@@ -58,8 +59,10 @@ pub use presenter::{PresenterError, SlintTexturePresenter};
 
 pub use atlas::{
     discover_font_path, AtlasConfig, AtlasError, AtlasStats, FontMetrics, FontStyle, GlyphAtlas,
-    GlyphLookup, GlyphSlot, ATLAS_FORMAT, DEFAULT_ATLAS_PAGES, DEFAULT_ATLAS_SIZE, MAX_ATLAS_PAGES,
+    GlyphLookup, GlyphSlot, ATLAS_FORMAT, COLOR_ATLAS_FORMAT, DEFAULT_ATLAS_PAGES,
+    DEFAULT_ATLAS_SIZE, DEFAULT_COLOR_ATLAS_PAGES, MAX_ATLAS_PAGES,
 };
+pub use color::ColorGlyphImage;
 pub use headless::{request_headless_gpu, HeadlessGpu};
 pub use image::{
     build_image_quad, collect_image_layers, image_layer_z, is_above_text, CompositeError,

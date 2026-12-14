@@ -19,7 +19,7 @@
 //! The pure packing/directory logic lives in [`pages`]; it has no wgpu or
 //! fontdue dependency and is unit-tested without a GPU adapter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -29,12 +29,20 @@ use owned_ttf_parser::{AsFaceRef, OwnedFace};
 
 use xtervo_scene::TextAttributes;
 
+use crate::color;
+
 mod pages;
 
 use pages::{effective_pages, AllocError, GlyphDirectory, PageAllocator};
 
-/// Format of the glyph coverage atlas.
+/// Format of the monochrome glyph coverage atlas.
 pub const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Format of the lazily created color glyph atlas (COLR v0 / color bitmaps).
+pub const COLOR_ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Default number of lazily created RGBA color atlas pages. 1024x1024 RGBA = 4 MiB.
+pub const DEFAULT_COLOR_ATLAS_PAGES: u32 = 1;
 
 /// Default atlas edge length. 1024x1024 R8 = 1 MiB per page.
 pub const DEFAULT_ATLAS_SIZE: u32 = 1024;
@@ -131,6 +139,13 @@ pub struct AtlasConfig {
     pub pages: u32,
     /// Enable primary-face run shaping/ligatures (default `false`).
     pub ligatures: bool,
+    /// Enable color glyphs (COLR v0 + CBDT/CBLC/sbix color bitmaps, default
+    /// `true`). The separate RGBA atlas is created lazily on the first color
+    /// glyph, so sessions without color emoji keep the R8-only memory budget.
+    pub color_emoji: bool,
+    /// Number of lazily created RGBA color atlas pages (default 1, clamped
+    /// like `pages` when allocated).
+    pub color_pages: u32,
 }
 
 impl Default for AtlasConfig {
@@ -141,6 +156,8 @@ impl Default for AtlasConfig {
             padding: DEFAULT_PADDING,
             pages: DEFAULT_ATLAS_PAGES,
             ligatures: false,
+            color_emoji: true,
+            color_pages: DEFAULT_COLOR_ATLAS_PAGES,
         }
     }
 }
@@ -156,6 +173,8 @@ impl AtlasConfig {
             padding: DEFAULT_PADDING,
             pages: 1,
             ligatures: false,
+            color_emoji: true,
+            color_pages: DEFAULT_COLOR_ATLAS_PAGES,
         }
     }
 
@@ -168,6 +187,18 @@ impl AtlasConfig {
     /// Opts into primary-face shaping/ligatures. Default is off.
     pub fn with_ligatures(mut self, ligatures: bool) -> Self {
         self.ligatures = ligatures;
+        self
+    }
+
+    /// Enables or disables color glyphs (COLR v0 / color bitmaps). Default on.
+    pub fn with_color_emoji(mut self, enabled: bool) -> Self {
+        self.color_emoji = enabled;
+        self
+    }
+
+    /// Sets the requested color atlas page count (clamped again at creation).
+    pub fn with_color_pages(mut self, pages: u32) -> Self {
+        self.color_pages = pages;
         self
     }
 }
@@ -193,7 +224,12 @@ pub struct GlyphSlot {
     ///
     /// Wide/fallback glyphs are centered inside their cell span exactly like
     /// the CPU renderer, which needs the advance even when the bitmap is empty.
+    /// Unused for color slots.
     pub advance: i32,
+    /// True when this slot lives in the separate RGBA color atlas. For color
+    /// slots `xmin`/`ymin` are cell-relative offsets (from the cell's left/top
+    /// edge), matching the CPU renderer's centered color-glyph geometry.
+    pub color: bool,
 }
 
 impl GlyphSlot {
@@ -250,6 +286,12 @@ pub struct AtlasStats {
     pub uploads: u64,
     /// Bytes uploaded by those calls. This is glyph-sized, never full-screen.
     pub uploaded_bytes: u64,
+    /// Color glyph lookups that resolved to a color atlas slot.
+    pub color_glyphs: u64,
+    /// `queue.write_texture` calls into the separate RGBA color atlas.
+    pub color_uploads: u64,
+    /// Bytes uploaded into the RGBA color atlas.
+    pub color_uploaded_bytes: u64,
     /// Glyphs whose fontdue bitmap was empty (whitespace etc.).
     pub empty_glyphs: u64,
     /// Lookups that requested a style face which was not loaded.
@@ -1039,6 +1081,213 @@ fn write_zero_layer(
     );
 }
 
+/// Lazily loaded color font source (primary face or fallback color candidate).
+///
+/// Bytes are retained only when the face actually contains a supported color
+/// table (COLR v0 + CPAL or CBDT/CBLC/sbix); a non-color primary/env font is
+/// read once, rejected, and its bytes are dropped.
+struct ColorFontSource {
+    path: Option<PathBuf>,
+    index: u32,
+    bytes: Option<Vec<u8>>,
+    checked: bool,
+}
+
+impl ColorFontSource {
+    fn from_path(path: PathBuf, index: u32) -> Self {
+        Self {
+            path: Some(path),
+            index,
+            bytes: None,
+            checked: false,
+        }
+    }
+
+    fn from_retained_bytes(bytes: Vec<u8>, index: u32) -> Self {
+        Self {
+            path: None,
+            index,
+            bytes: Some(bytes),
+            checked: true,
+        }
+    }
+
+    fn bytes(&mut self) -> Option<&[u8]> {
+        if !self.checked {
+            self.checked = true;
+            let bytes = self.path.as_deref().and_then(|path| std::fs::read(path).ok());
+            if let Some(bytes) = bytes {
+                if color::has_color_support(&bytes, self.index) {
+                    self.bytes = Some(bytes);
+                }
+            }
+        }
+        self.bytes.as_deref()
+    }
+}
+
+/// Color glyph directory key. Color glyphs ignore terminal style/foreground
+/// (matching the CPU color-emoji cache) but depend on the grid cell box used
+/// to fit/center the bitmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ColorGlyphKey {
+    ch: char,
+    px: u16,
+    span: u8,
+    cell_w: u16,
+    cell_h: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedColorGlyph {
+    slot: Option<GlyphSlot>,
+}
+
+/// Separate lazily created RGBA8 color atlas with the same page allocator,
+/// whole-page LRU eviction, directory and per-page CPU mirror design as the
+/// monochrome atlas.
+struct ColorAtlas {
+    width: u32,
+    height: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    allocator: PageAllocator,
+    cpu_pages: Vec<Option<Vec<u8>>>,
+    directory: GlyphDirectory<ColorGlyphKey, CachedColorGlyph>,
+}
+
+impl ColorAtlas {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        padding: u32,
+        pages: u32,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("xtervo-wgpu-color-glyph-atlas"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: pages,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_ATLAS_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("xtervo-wgpu-color-glyph-atlas-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        for page in 0..pages {
+            write_zero_color_layer(queue, &texture, width, height, page);
+        }
+        Self {
+            width,
+            height,
+            texture,
+            view,
+            allocator: PageAllocator::new(width, height, padding, pages),
+            cpu_pages: (0..pages).map(|_| None).collect(),
+            directory: GlyphDirectory::new(pages),
+        }
+    }
+
+    fn gpu_bytes(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height) * 4 * u64::from(self.allocator.capacity())
+    }
+
+    fn reset(&mut self, queue: &wgpu::Queue) {
+        let active = self.allocator.active_pages();
+        for page in 0..active {
+            write_zero_color_layer(queue, &self.texture, self.width, self.height, page);
+        }
+        self.allocator.reset();
+        self.directory.clear();
+        self.cpu_pages.fill(None);
+    }
+}
+
+/// Uploads one zeroed RGBA8 layer. Allocates a page-sized scratch buffer only
+/// for this call so reset/eviction never retain a whole-atlas CPU buffer.
+fn write_zero_color_layer(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    page: u32,
+) {
+    let zeros = vec![0u8; (width as usize) * (height as usize) * 4];
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: page,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &zeros,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// Color fallback candidates matching the CPU renderer's COLOR group plus
+/// `XTERVO_FALLBACK_FONTS` entries. Paths absent on the host are skipped lazily
+/// on the first emoji query.
+fn color_fallback_candidates() -> Vec<(PathBuf, u32)> {
+    let mut candidates: Vec<(PathBuf, u32)> = Vec::new();
+    if let Some(value) = std::env::var_os("XTERVO_FALLBACK_FONTS") {
+        for entry in value.to_string_lossy().split(':') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (path, index) = match entry.rsplit_once('#') {
+                Some((path, index)) => (path, index.parse().unwrap_or(0)),
+                None => (entry, 0),
+            };
+            candidates.push((PathBuf::from(path), index));
+        }
+    }
+    for path in [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/opentype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+        "/usr/share/fonts/truetype/google-noto-emoji/NotoColorEmoji.ttf",
+    ] {
+        candidates.push((PathBuf::from(path), 0));
+    }
+    candidates
+}
+
+fn color_sources_for_path(regular: &Path) -> Vec<ColorFontSource> {
+    let mut sources = vec![ColorFontSource::from_path(regular.to_path_buf(), 0)];
+    for (path, index) in color_fallback_candidates() {
+        if path != regular || index != 0 {
+            sources.push(ColorFontSource::from_path(path, index));
+        }
+    }
+    sources
+}
+
 /// GPU coverage texture array plus lazy CPU mirrors and the glyph directory.
 ///
 /// The CPU mirrors exist so the validation-only reference compositor can read
@@ -1046,6 +1295,7 @@ fn write_zero_layer(
 /// allocated only when a page receives its first glyph and freed on eviction or
 /// reset. The production render path never downloads a framebuffer.
 pub struct GlyphAtlas {
+    device: wgpu::Device,
     width: u32,
     height: u32,
     padding: u32,
@@ -1053,6 +1303,24 @@ pub struct GlyphAtlas {
     view: wgpu::TextureView,
     queue: wgpu::Queue,
     faces: FontFaces,
+    /// Lazily created RGBA8 color atlas (COLR v0 / color bitmaps).
+    color_atlas: Option<ColorAtlas>,
+    /// 1x1 placeholder RGBA view bound until the first color glyph allocates
+    /// the real color atlas. Keeps the text pipeline bind group valid.
+    _color_placeholder_texture: wgpu::Texture,
+    color_placeholder_view: wgpu::TextureView,
+    /// Incremented when the real color atlas view replaces the placeholder so
+    /// the text renderer knows to recreate its bind group.
+    color_serial: u64,
+    color_enabled: bool,
+    color_pages_config: u32,
+    /// Color font sources tried in order (primary face + env/builtin color
+    /// fallback candidates). Loaded lazily and only retained if color-capable.
+    color_fonts: Vec<ColorFontSource>,
+    /// Negative color lookup cache: a character no color source covers must
+    /// not reload/probe the color chain every frame. Does not allocate a color
+    /// atlas.
+    color_negative: HashSet<ColorGlyphKey>,
     allocator: PageAllocator,
     /// One optional mirror per texture-array page; `None` until first use.
     cpu_pages: Vec<Option<Vec<u8>>>,
@@ -1084,6 +1352,7 @@ impl fmt::Debug for GlyphAtlas {
             .field("pages", &self.pages())
             .field("pages_active", &self.pages_active())
             .field("cached_glyphs", &self.cached_glyph_count())
+            .field("color_glyphs", &self.color_cached_glyph_count())
             .field("gpu_bytes", &self.gpu_bytes())
             .field("font_path", &self.faces.regular_path)
             .finish_non_exhaustive()
@@ -1117,7 +1386,12 @@ impl GlyphAtlas {
     ) -> Result<Self, AtlasError> {
         let faces = FontFaces::load_explicit(regular.as_ref(), bold, italic, bold_italic)?;
         let shape_fonts = shape_fonts_for(&faces, config);
-        Self::from_faces(device, queue, faces, shape_fonts, config)
+        let color_fonts = if config.color_emoji {
+            color_sources_for_path(regular.as_ref())
+        } else {
+            Vec::new()
+        };
+        Self::from_faces(device, queue, faces, shape_fonts, color_fonts, config)
     }
 
     /// Creates an atlas from an explicit regular font file.
@@ -1133,7 +1407,12 @@ impl GlyphAtlas {
         let path = path.as_ref();
         let faces = FontFaces::load_regular(path)?;
         let shape_fonts = shape_fonts_for(&faces, config);
-        Self::from_faces(device, queue, faces, shape_fonts, config)
+        let color_fonts = if config.color_emoji {
+            color_sources_for_path(path)
+        } else {
+            Vec::new()
+        };
+        Self::from_faces(device, queue, faces, shape_fonts, color_fonts, config)
     }
 
     /// Creates an atlas from in-memory font bytes (used by deterministic tests).
@@ -1147,8 +1426,10 @@ impl GlyphAtlas {
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
         let source = source.as_ref();
-        // Retain the bytes only for shaping; the disabled path is unchanged.
+        // Retain the bytes only for shaping/color; disabled paths stay lean.
         let shape_bytes = config.ligatures.then(|| bytes.clone());
+        let color_bytes = (config.color_emoji && color::has_color_support(&bytes, 0))
+            .then(|| bytes.clone());
         let regular = Font::from_bytes(bytes, FontSettings::default()).map_err(|message| {
             AtlasError::FontParse {
                 path: source.to_path_buf(),
@@ -1166,7 +1447,10 @@ impl GlyphAtlas {
         );
         let mut shape_fonts = std::array::from_fn(|_| None);
         shape_fonts[FontStyle::Regular.index()] = shape_bytes;
-        Self::from_faces(device, queue, faces, shape_fonts, config)
+        let color_fonts = color_bytes
+            .map(|bytes| vec![ColorFontSource::from_retained_bytes(bytes, 0)])
+            .unwrap_or_default();
+        Self::from_faces(device, queue, faces, shape_fonts, color_fonts, config)
     }
 
     fn from_faces(
@@ -1174,6 +1458,7 @@ impl GlyphAtlas {
         queue: &wgpu::Queue,
         faces: FontFaces,
         shape_fonts: [Option<Vec<u8>>; 4],
+        color_fonts: Vec<ColorFontSource>,
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
         let limits = device.limits();
@@ -1192,6 +1477,8 @@ impl GlyphAtlas {
             });
         }
         let capacity = effective_pages(config.pages, limits.max_texture_array_layers);
+        let color_pages_config =
+            effective_pages(config.color_pages, limits.max_texture_array_layers);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("xtervo-wgpu-glyph-atlas"),
@@ -1229,7 +1516,31 @@ impl GlyphAtlas {
             );
         }
 
+        // Placeholder RGBA view for the color atlas binding until the first
+        // color glyph lazily creates the real (larger) color texture array.
+        let color_placeholder_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("xtervo-wgpu-color-atlas-placeholder"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_ATLAS_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let color_placeholder_view =
+            color_placeholder_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("xtervo-wgpu-color-atlas-placeholder-view"),
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+
         Ok(Self {
+            device: device.clone(),
             width: config.width,
             height: config.height,
             padding: config.padding,
@@ -1237,6 +1548,14 @@ impl GlyphAtlas {
             view,
             queue: queue.clone(),
             faces,
+            color_atlas: None,
+            _color_placeholder_texture: color_placeholder_texture,
+            color_placeholder_view,
+            color_serial: 0,
+            color_enabled: config.color_emoji,
+            color_pages_config,
+            color_fonts,
+            color_negative: HashSet::new(),
             allocator: PageAllocator::new(config.width, config.height, config.padding, capacity),
             cpu_pages: (0..capacity).map(|_| None).collect(),
             directory: GlyphDirectory::new(capacity),
@@ -1277,17 +1596,72 @@ impl GlyphAtlas {
         &self.view
     }
 
-    /// The underlying `R8Unorm` texture array.
+    /// The underlying `R8Unorm` monochrome texture array.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }
 
-    /// GPU memory occupied by the coverage texture array, in bytes.
+    /// View of the color glyph atlas (the lazy RGBA8 array, or a 1x1
+    /// placeholder before the first color glyph).
+    pub fn color_view(&self) -> &wgpu::TextureView {
+        self.color_atlas
+            .as_ref()
+            .map_or(&self.color_placeholder_view, |atlas| &atlas.view)
+    }
+
+    /// Serial bumped whenever the color view changes (placeholder → real
+    /// atlas); the text renderer recreates its bind group when it differs.
+    pub fn color_serial(&self) -> u64 {
+        self.color_serial
+    }
+
+    /// The lazily created `Rgba8Unorm` color texture array, if a color glyph
+    /// has been rasterized.
+    pub fn color_texture(&self) -> Option<&wgpu::Texture> {
+        self.color_atlas.as_ref().map(|atlas| &atlas.texture)
+    }
+
+    /// Whether color glyph rendering is enabled by configuration.
+    pub fn color_enabled(&self) -> bool {
+        self.color_enabled
+    }
+
+    /// GPU memory occupied by the monochrome and allocated color atlases.
     ///
-    /// This is `pages * width * height` (the capacity), not only the pages that
-    /// already contain glyphs.
+    /// The color atlas is lazy, so non-color sessions stay at the R8 budget.
     pub fn gpu_bytes(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height) * u64::from(self.pages())
+            + self.color_gpu_bytes()
+    }
+
+    /// GPU memory of the lazily created color atlas (0 until first color glyph).
+    pub fn color_gpu_bytes(&self) -> u64 {
+        self.color_atlas.as_ref().map_or(0, ColorAtlas::gpu_bytes)
+    }
+
+    pub fn color_pages_active(&self) -> u32 {
+        self.color_atlas
+            .as_ref()
+            .map_or(0, |atlas| atlas.allocator.active_pages())
+    }
+
+    pub fn color_pages_capacity(&self) -> u32 {
+        self.color_atlas
+            .as_ref()
+            .map_or(0, |atlas| atlas.allocator.capacity())
+    }
+
+    pub fn color_cached_glyph_count(&self) -> usize {
+        self.color_atlas
+            .as_ref()
+            .map_or(0, |atlas| atlas.directory.len())
+    }
+
+    /// Whole-page LRU evictions performed in the color atlas.
+    pub fn color_page_evictions(&self) -> u64 {
+        self.color_atlas
+            .as_ref()
+            .map_or(0, |atlas| atlas.allocator.evictions())
     }
 
     /// Number of distinct `(glyph, size, style)` entries, including
@@ -1327,6 +1701,15 @@ impl GlyphAtlas {
         self.cpu_page(0).unwrap_or(&[])
     }
 
+    /// CPU mirror of one RGBA color atlas page (straight-alpha RGBA8).
+    pub fn cpu_color_page(&self, page: u16) -> Option<&[u8]> {
+        self.color_atlas
+            .as_ref()?
+            .cpu_pages
+            .get(page as usize)?
+            .as_deref()
+    }
+
     /// Cumulative counters. Take a snapshot before and after a frame to get
     /// per-frame deltas.
     pub fn stats(&self) -> AtlasStats {
@@ -1347,6 +1730,9 @@ impl GlyphAtlas {
     /// pins accumulate and the atlas can only fall back to [`Self::reset`].
     pub fn begin_frame(&mut self) {
         self.allocator.begin_frame();
+        if let Some(atlas) = self.color_atlas.as_mut() {
+            atlas.allocator.begin_frame();
+        }
     }
 
     /// Monospace cell metrics for a pixel size, derived from the regular face.
@@ -1392,6 +1778,9 @@ impl GlyphAtlas {
         self.allocator.reset();
         self.directory.clear();
         self.cpu_pages.fill(None);
+        if let Some(atlas) = self.color_atlas.as_mut() {
+            atlas.reset(&self.queue);
+        }
         self.stats.resets += 1;
     }
 
@@ -1575,6 +1964,180 @@ impl GlyphAtlas {
             index = next;
         }
         Some(ShapedRun { clusters })
+    }
+
+    /// Returns a color glyph slot for `ch` when color glyphs are enabled and
+    /// a color-capable font covers it, rasterizing into the lazy RGBA atlas on
+    /// a miss. Returns `None` when the caller should fall back to the normal
+    /// monochrome/placeholder path.
+    ///
+    /// `span`, `cell_w` and `cell_h` are the grid cell box used to fit and
+    /// center the color image; they match the CPU renderer's color-emoji
+    /// layout. A `Full`/`TooLarge` color atlas never fails the frame: it falls
+    /// back to monochrome for this glyph.
+    pub fn ensure_color(
+        &mut self,
+        ch: char,
+        px: u16,
+        span: u8,
+        cell_w: u32,
+        cell_h: u32,
+    ) -> Option<GlyphSlot> {
+        if !self.color_enabled || ch == '\0' || cell_w == 0 || cell_h == 0 {
+            return None;
+        }
+        let px = px.max(1);
+        let span = span.max(1);
+        let key = ColorGlyphKey {
+            ch,
+            px,
+            span,
+            cell_w: cell_w.min(u16::MAX as u32) as u16,
+            cell_h: cell_h.min(u16::MAX as u32) as u16,
+        };
+        if let Some(atlas) = self.color_atlas.as_mut() {
+            if let Some(cached) = atlas.directory.get(&key) {
+                let slot = cached.slot;
+                if let Some(slot) = slot {
+                    atlas.allocator.pin(slot.page);
+                    self.stats.color_glyphs += 1;
+                }
+                return slot;
+            }
+        }
+        if self.color_negative.contains(&key) {
+            return None;
+        }
+
+        let mut image: Option<color::ColorGlyphImage> = None;
+        for source in &mut self.color_fonts {
+            let index = source.index;
+            let Some(bytes) = source.bytes() else {
+                continue;
+            };
+            if let Some(found) =
+                color::rasterize_color_glyph(bytes, index, ch, span, cell_w, cell_h)
+            {
+                image = Some(found);
+                break;
+            }
+        }
+        let Some(image) = image else {
+            if self.color_negative.len() >= 4096 {
+                self.color_negative.clear();
+            }
+            self.color_negative.insert(key);
+            return None;
+        };
+        let w = u32::from(image.width);
+        let h = u32::from(image.height);
+        if w == 0
+            || h == 0
+            || image.rgba.len() != (w as usize) * (h as usize) * 4
+            || w > self.width
+            || h > self.height
+        {
+            self.stats.full_errors += 1;
+            if self.color_negative.len() >= 4096 {
+                self.color_negative.clear();
+            }
+            self.color_negative.insert(key);
+            return None;
+        }
+        if self.color_atlas.is_none() {
+            let atlas = ColorAtlas::new(
+                &self.device,
+                &self.queue,
+                self.width,
+                self.height,
+                self.padding,
+                self.color_pages_config,
+            );
+            self.color_atlas = Some(atlas);
+            self.color_serial = self.color_serial.wrapping_add(1);
+        }
+        let queue = self.queue.clone();
+        let atlas = self.color_atlas.as_mut().expect("color atlas created above");
+        let allocation = match atlas.allocator.allocate(w, h) {
+            Ok(allocation) => allocation,
+            Err(AllocError::Full) => {
+                // Every color page is pinned by this frame: fall back to the
+                // monochrome path instead of invalidating earlier color quads.
+                self.stats.full_errors += 1;
+                return None;
+            }
+            Err(AllocError::TooLarge) => {
+                self.stats.full_errors += 1;
+                if self.color_negative.len() >= 4096 {
+                    self.color_negative.clear();
+                }
+                self.color_negative.insert(key);
+                return None;
+            }
+        };
+        let page = allocation.page;
+        if allocation.evicted {
+            atlas.directory.remove_page(page);
+            atlas.cpu_pages[page as usize] = None;
+            write_zero_color_layer(
+                &queue,
+                &atlas.texture,
+                self.width,
+                self.height,
+                u32::from(page),
+            );
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &atlas.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: allocation.x,
+                    y: allocation.y,
+                    z: u32::from(page),
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let page_width = self.width as usize;
+        let mirror = atlas.cpu_pages[page as usize]
+            .get_or_insert_with(|| vec![0u8; page_width * self.height as usize * 4]);
+        for row in 0..h as usize {
+            let src = &image.rgba[row * w as usize * 4..(row + 1) * w as usize * 4];
+            let dst = ((allocation.y as usize + row) * page_width + allocation.x as usize) * 4;
+            mirror[dst..dst + w as usize * 4].copy_from_slice(src);
+        }
+        let slot = GlyphSlot {
+            page,
+            x: allocation.x,
+            y: allocation.y,
+            w,
+            h,
+            xmin: i32::from(image.x_off),
+            ymin: i32::from(image.y_off),
+            advance: 0,
+            color: true,
+        };
+        atlas.directory.insert(
+            key,
+            Some(page),
+            CachedColorGlyph { slot: Some(slot) },
+        );
+        self.stats.color_glyphs += 1;
+        self.stats.color_uploads += 1;
+        self.stats.color_uploaded_bytes += u64::from(w) * u64::from(h) * 4;
+        Some(slot)
     }
 
     /// Shared lookup/rasterize/upload path for character and glyph-id keys.
@@ -1772,6 +2335,7 @@ impl GlyphAtlas {
             xmin: metrics.xmin,
             ymin: metrics.ymin,
             advance: metrics.advance_width.round() as i32,
+            color: false,
         };
         self.directory.insert(
             key,
@@ -1804,7 +2368,11 @@ mod tests {
         assert_eq!(config.pages, DEFAULT_ATLAS_PAGES);
         assert!(!config.ligatures, "shaping/ligatures must stay opt-in");
         assert!(config.with_ligatures(true).ligatures);
+        assert!(config.color_emoji, "color glyphs default on");
+        assert_eq!(config.color_pages, DEFAULT_COLOR_ATLAS_PAGES);
+        assert!(!config.with_color_emoji(false).color_emoji);
         assert_eq!(ATLAS_FORMAT, wgpu::TextureFormat::R8Unorm);
+        assert_eq!(COLOR_ATLAS_FORMAT, wgpu::TextureFormat::Rgba8Unorm);
         assert_eq!(config.width as u64 * config.height as u64, 1024 * 1024);
         // Default GPU memory grew from 1 MiB to 4 MiB on purpose; document the
         // contract in a test so an accidental default change is caught.

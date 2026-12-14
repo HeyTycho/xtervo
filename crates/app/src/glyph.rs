@@ -23,6 +23,7 @@ use std::sync::OnceLock;
 use fontdue::{Font, FontSettings};
 use harfrust::{script, Direction, Feature, FontRef, ShapeOptions, ShaperData, Tag, UnicodeBuffer};
 use owned_ttf_parser::{AsFaceRef, OwnedFace, RasterImageFormat};
+use xtervo_render_wgpu::color::{self as shared_color, ColorGlyphImage};
 
 pub const ATLAS_W: usize = 1024;
 pub const ATLAS_H: usize = 1024;
@@ -337,7 +338,7 @@ fn fontlog() -> bool {
 /// 彩色 emoji 总开关：默认开启；`XTERVO_COLOR_EMOJI=0/off/false` 可退回单色。
 ///
 /// 做成环境变量而不是配置项：默认行为要彩色，排障时可一键关掉（配置 schema 不动）。
-fn color_emoji_enabled() -> bool {
+pub(crate) fn color_emoji_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         !matches!(
@@ -354,6 +355,8 @@ enum ColorRaster<'a> {
         height: usize,
         data: &'a [u8],
     },
+    /// COLR v0 layered outline composited by the shared CPU/GPU rasterizer.
+    ColrV0(ColorGlyphImage),
     /// CBDT/EBDT 的 32 位 BGRA，通道已按 alpha 预乘（ttf-parser 文档约定）。
     BgraPremul {
         width: usize,
@@ -366,6 +369,10 @@ enum ColorRaster<'a> {
 /// 文件只读一次、表只解析一次，不需要自引用 unsafe。
 struct ColorFace {
     face: OwnedFace,
+    index: u32,
+    /// True only for COLR **version 0** + CPAL (Slice C). COLR v1 paint
+    /// graphs are explicitly not rendered (Slice D).
+    has_colr_v0: bool,
 }
 
 impl ColorFace {
@@ -395,26 +402,64 @@ impl ColorFace {
             || tables.sbix.is_some()
             || tables.bdat.is_some()
             || tables.ebdt.is_some();
-        let has_colr = tables.colr.is_some();
-        if !has_bitmap && !has_colr {
+        let has_colr_v0 = tables.colr.as_ref().is_some_and(|colr| colr.is_simple())
+            && parsed
+                .table_data(owned_ttf_parser::Tag::from_bytes(b"CPAL"))
+                .is_some();
+        let has_unsupported_colr = tables.colr.is_some() && !has_colr_v0;
+        if !has_bitmap && !has_colr_v0 {
             if fontlog() {
-                eprintln!("[font] 跳过非彩色字体 {path}#{index}");
+                let why = if has_unsupported_colr {
+                    "仅 COLR v1（Slice D 未实现）"
+                } else {
+                    "非彩色"
+                };
+                eprintln!("[font] 跳过彩色字体 {path}#{index}: {why}");
             }
             return None;
         }
         if fontlog() {
-            let kind = if has_bitmap { "CBDT/CBLC/sbix" } else { "COLR" };
+            let kind = match (has_bitmap, has_colr_v0) {
+                (true, true) => "CBDT/CBLC/sbix + COLR v0",
+                (true, false) => "CBDT/CBLC/sbix",
+                (false, true) => "COLR v0",
+                (false, false) => unreachable!(),
+            };
             eprintln!(
                 "[font] 彩色字体 {path}#{index}（{kind}, {} 字形, {:?}）",
                 parsed.number_of_glyphs(),
                 started.elapsed()
             );
         }
-        Some(Self { face })
+        Some(Self {
+            face,
+            index,
+            has_colr_v0,
+        })
     }
 
-    /// 只解码 PNG 与预乘 BGRA；COLR/SVG 本轮不支持，返回 `None` 走单色回退。
-    fn image(&self, ch: char, px: u16) -> Option<ColorRaster<'_>> {
+    /// COLR v0 layered outline first; otherwise PNG / premultiplied-BGRA color
+    /// bitmap strikes. COLR v1/SVG glyphs return `None` and fall back mono.
+    fn image(
+        &self,
+        ch: char,
+        px: u16,
+        span: usize,
+        cell_w: usize,
+        cell_h: usize,
+    ) -> Option<ColorRaster<'_>> {
+        if self.has_colr_v0 {
+            if let Some(image) = shared_color::rasterize_colr_v0(
+                self.face.as_slice(),
+                self.index,
+                ch,
+                span.clamp(1, u8::MAX as usize) as u8,
+                cell_w as u32,
+                cell_h as u32,
+            ) {
+                return Some(ColorRaster::ColrV0(image));
+            }
+        }
         let face = self.face.as_face_ref();
         let gid = face.glyph_index(ch)?;
         let img = face.glyph_raster_image(gid, px)?;
@@ -441,6 +486,7 @@ impl ColorFace {
 fn decode_color_raster(raster: &ColorRaster<'_>) -> Option<(usize, usize, Vec<u32>)> {
     const MAX_DIM: usize = 1024;
     match *raster {
+        ColorRaster::ColrV0(_) => None,
         ColorRaster::Png {
             width,
             height,
@@ -919,6 +965,8 @@ pub struct FontSet {
     face_paths: [String; 4],
     /// 回退链：首次遇到主字体缺字时才建立（只建立空壳，字体本身仍逐个按需解析）。
     fallback: OnceLock<Fallback>,
+    /// 主字体face的彩色能力缓存（首次 emoji 查询时惰性探测；无 COLR/位图表则缓存 None）。
+    primary_color: OnceLock<Option<ColorFace>>,
     /// 实际光栅化字号（逻辑字号 × `render_scale`）。
     pub size: f32,
     pub cell_w: usize,
@@ -1015,6 +1063,7 @@ impl FontSet {
                 faces,
                 face_paths,
                 fallback: OnceLock::new(),
+                primary_color: OnceLock::new(),
                 size: px,
                 cell_w,
                 cell_h,
@@ -1073,16 +1122,33 @@ impl FontSet {
     ///
     /// 只在 emoji 码位调用；候选只包含 COLOR 组与 `XTERVO_FALLBACK_FONTS`，
     /// 不会碰 CJK 字体。字体探测结果（含失败）缓存在回退链里。
-    fn color_image(&self, ch: char, px: u16) -> Option<ColorRaster<'_>> {
+    fn color_image(
+        &self,
+        ch: char,
+        px: u16,
+        span: usize,
+        cell_w: usize,
+        cell_h: usize,
+    ) -> Option<ColorRaster<'_>> {
         if !color_emoji_enabled() || !is_emoji(ch as u32) {
             return None;
+        }
+        // Primary face first (supports a user-selected COLR v0 / bitmap emoji
+        // main font); the probe is lazy and cached, including negative results.
+        let primary = self
+            .primary_color
+            .get_or_init(|| ColorFace::load(&self.face_paths[0], 0));
+        if let Some(face) = primary {
+            if let Some(image) = face.image(ch, px, span, cell_w, cell_h) {
+                return Some(image);
+            }
         }
         let fallback = self.fallback();
         for &i in &fallback.color_candidates {
             let Some(face) = fallback.faces[i].color_face() else {
                 continue;
             };
-            if let Some(image) = face.image(ch, px) {
+            if let Some(image) = face.image(ch, px, span, cell_w, cell_h) {
                 return Some(image);
             }
         }
@@ -1105,7 +1171,7 @@ impl FontSet {
     /// 彩色位图链里是否有该字符（诊断/测试用；会触发彩色候选探测）。
     #[allow(dead_code)]
     pub fn has_color_glyph(&self, ch: char) -> bool {
-        self.color_image(ch, 16).is_some()
+        self.color_image(ch, 16, 2, 8, 16).is_some()
     }
 
     /// 字体链建立后的候选数量（诊断/测试用）。
@@ -1348,19 +1414,7 @@ fn is_private_use(cp: u32) -> bool {
 }
 
 fn is_emoji(cp: u32) -> bool {
-    matches!(
-        cp,
-        // Emoji / 补充符号 / 旗帜 / 肤色修饰符
-        0x1F000..=0x1FAFF |
-        // Dingbats（✔ ✨ ❤ 等）
-        0x2600..=0x27BF |
-        // 杂项符号与箭头（⌚ ⏰ ⏳ 等）
-        0x2300..=0x23FF |
-        // 几何图形（▪ ▶ ◼ 等）
-        0x25A0..=0x25FF |
-        // 杂项符号与箭头（⭐ ⬛ 等）
-        0x2B00..=0x2BFF
-    )
+    shared_color::is_emoji_codepoint(cp)
 }
 
 /// 字体链完全画不出来时，是否为 emoji / Nerd Font 私用区图标（值得画占位框）。
@@ -1390,23 +1444,13 @@ pub fn placeholder_kind(ch: char) -> Option<PlaceholderKind> {
 /// 这里只列 0x25A0..=0x25FF 中 `Emoji_Presentation=No` 的六个码位；
 /// U+25FD/U+25FE 默认就是 emoji 呈现，仍走彩色路径。其它区段（❤ 等）
 /// 的既有彩色行为不动，避免扩大改动面。
-fn is_text_presentation_geometric(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x25AA | 0x25AB | 0x25B6 | 0x25C0 | 0x25FB | 0x25FC
-    )
-}
-
 /// 该格是否应按彩色 emoji 位图绘制。
 ///
 /// `marks` 是挂在该格上的零宽码位（变体选择符等）。普通 emoji 保持
 /// “彩色优先、单色兜底”的既有行为；文本默认的几何图形只有在 VS16 明确
 /// 请求 emoji 呈现时才查彩色字体。ASCII/CJK 永远不会触发彩色探测。
 pub fn prefers_color_emoji(ch: char, marks: &[char]) -> bool {
-    if placeholder_kind(ch) != Some(PlaceholderKind::Emoji) {
-        return false;
-    }
-    !is_text_presentation_geometric(ch) || marks.contains(&'\u{FE0F}')
+    shared_color::prefers_color_emoji(ch, marks)
 }
 
 /// 已解码并缩放好的彩色 emoji 位图。
@@ -1709,7 +1753,28 @@ impl GlyphCache {
     fn rasterize_color(&mut self, fonts: &FontSet, ch: char, span: usize) -> Option<ColorGlyph> {
         // 彩色 emoji 没有字重/斜体；用字体自身的 px 选最大 strike（Noto 只有一档）。
         let px = fonts.size.round().clamp(1.0, u16::MAX as f32) as u16;
-        let raster = fonts.color_image(ch, px)?;
+        let raster = fonts.color_image(ch, px, span, fonts.cell_w, fonts.cell_h)?;
+        if let ColorRaster::ColrV0(image) = raster {
+            // The shared CPU/GPU COLR v0 rasterizer already fit and centered
+            // the image inside the same cell box the GPU color atlas uses.
+            let pixels = image
+                .rgba
+                .chunks_exact(4)
+                .map(|p| {
+                    u32::from(p[0])
+                        | u32::from(p[1]) << 8
+                        | u32::from(p[2]) << 16
+                        | u32::from(p[3]) << 24
+                })
+                .collect();
+            return Some(ColorGlyph {
+                w: image.width,
+                h: image.height,
+                x_off: image.x_off,
+                y_off: image.y_off,
+                pixels: Rc::new(pixels),
+            });
+        }
         let (src_w, src_h, src) = decode_color_raster(&raster)?;
         if src.is_empty() {
             return None;
@@ -1983,6 +2048,29 @@ fn powerline_inside(shape: PowerlineShape, x: f32, y: f32, w: f32, h: f32) -> bo
             (mid - 2.0 * half_line..=mid).contains(&d)
         }
     }
+}
+
+/// Test-only FontSet whose color fallback chain points at the committed
+/// synthetic COLR v0 fixture font, so CPU COLR v0 rendering is verified
+/// independently of whether the host ships a COLR emoji font.
+#[cfg(test)]
+pub(crate) fn test_fonts_with_colr_fixture() -> Option<FontSet> {
+    let fonts = FontSet::load(15.0)?;
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../render-wgpu/tests/fixtures/colr-v0-test.ttf"
+    );
+    if !Path::new(path).is_file() {
+        return None;
+    }
+    let face = FallbackFace::new(path, 0, None, GROUP_COLOR, true, false);
+    let fallback = Fallback {
+        faces: vec![face],
+        groups: Default::default(),
+        color_candidates: vec![0],
+    };
+    let _ = fonts.fallback.set(fallback);
+    Some(fonts)
 }
 
 #[cfg(test)]
@@ -2484,4 +2572,80 @@ mod tests {
             cache.shape_cache.clear();
         }
     }
+    #[test]
+    fn colr_v0_color_emoji_rasterizes_and_matches_shared_image() {
+        let Some(fonts) = test_fonts_with_colr_fixture() else {
+            eprintln!("跳过：缺少 COLR v0 测试字体或系统字体");
+            return;
+        };
+        let mut cache = GlyphCache::default();
+        let g = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("COLR v0 fixture glyph should rasterize");
+        assert!(g.w > 0 && g.h > 0, "empty COLR image: {g:?}");
+        assert!(
+            g.w as usize <= 2 * fonts.cell_w && g.h as usize <= fonts.cell_h,
+            "COLR image exceeds cell box: {g:?} cell={}x{}",
+            fonts.cell_w,
+            fonts.cell_h
+        );
+        assert_eq!(g.x_off as usize, (2 * fonts.cell_w - g.w as usize) / 2);
+        assert_eq!(g.y_off as usize, (fonts.cell_h - g.h as usize) / 2);
+        let (mut red, mut blue, mut white) = (0usize, 0usize, 0usize);
+        for px in g.pixels() {
+            let (r, gg, b) = (px & 0xff, (px >> 8) & 0xff, (px >> 16) & 0xff);
+            let a = (px >> 24) & 0xff;
+            if a < 200 {
+                continue;
+            }
+            if r > 200 && gg < 50 && b < 50 {
+                red += 1;
+            } else if b > 200 && r < 50 && gg < 50 {
+                blue += 1;
+            } else if r > 200 && gg > 200 && b > 200 {
+                white += 1;
+            }
+        }
+        assert!(red > 10, "COLR red layer missing: {red}");
+        assert!(blue > 10, "COLR blue layer missing: {blue}");
+        assert!(white > 0, "COLR white overlay missing: {white}");
+        assert_eq!(cache.color_decodes, 1);
+        let again = cache
+            .get_color(&fonts, '😀', Style::Regular, 2)
+            .expect("cache hit");
+        assert_eq!(cache.color_decodes, 1);
+        assert!(Rc::ptr_eq(&g.pixels, &again.pixels));
+
+        // CPU uses the exact shared COLR v0 rasterizer the GPU color atlas
+        // uploads, so dimensions/offsets/pixels must be byte-identical.
+        let shared = shared_color::rasterize_colr_v0(
+            include_bytes!("../../render-wgpu/tests/fixtures/colr-v0-test.ttf"),
+            0,
+            '😀',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .expect("shared COLR v0 rasterizer");
+        assert_eq!((g.w, g.h, g.x_off, g.y_off), (shared.width, shared.height, shared.x_off, shared.y_off));
+        let shared_pixels: Vec<u32> = shared
+            .rgba
+            .chunks_exact(4)
+            .map(|p| u32::from(p[0]) | u32::from(p[1]) << 8 | u32::from(p[2]) << 16 | u32::from(p[3]) << 24)
+            .collect();
+        assert_eq!(g.pixels(), shared_pixels.as_slice());
+    }
+
+    #[test]
+    fn colr_v0_fixture_is_classified_as_colr_v0_only() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../render-wgpu/tests/fixtures/colr-v0-test.ttf"
+        );
+        let face = ColorFace::load(path, 0).expect("fixture is a color font");
+        assert!(face.has_colr_v0, "fixture must be recognized as COLR v0");
+        // ASCII has no color mapping in the fixture: must fall back to None.
+        assert!(face.image('M', 16, 1, 10, 20).is_none());
+    }
+
 }

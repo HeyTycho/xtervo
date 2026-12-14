@@ -4,6 +4,22 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- 彩色字形（Slice C，分支 `agent/color-atlas`）：新增**独立惰性 RGBA8
+  color atlas**（默认 1 页 1024² = 4 MiB，仅第一个彩色字形出现时分配；
+  默认 R8 mask atlas 4 页 4 MiB 不变，非彩色/关闭时仍 4 MiB；首次分配后总
+  GPU 常驻 8 MiB），`GlyphInstance` 增加 `color_mode`（0=mask/1=RGBA），
+  shader 增加 binding 3，color atlas 复用同一分页/LRU/CPU mirror 并在满/超限
+  时安全回落单色。支持 **COLR v0 + CPAL**（CPU/GPU 共用 `render-wgpu::color`
+  的 swash 0.2.10 分层光栅器，palette 0，straight-alpha，逐像素一致）与
+  GPU/CPU **CBDT/CBLC/sbix PNG** 彩色位图（CPU 原 ttf-parser/png 位图管线保留；
+  GPU 经 swash）。默认开启，与 CPU 原开关统一：`XTERVO_COLOR_EMOJI=0/off/false/no`
+  关闭；颜色关闭/纯 ASCII 时 `color_gpu_bytes()==0` 且非彩色像素逐字节一致。
+  本机 Noto Color Emoji 是 CBDT/CBLC 不是 COLR，新增 976 字节合成 COLR v0
+  fixture 做 CPU/GPU 红蓝白层像素测试；`gpu_text.rs` +5 例、`color.rs` 单测、
+  `app` CPU COLR 像素/共享一致性测试。**COLR v1 paint graph 与 SVG 仍未实现
+  （Slice D）**；GPU 非 PNG 原始 32-bit CBDT/CBLC、sbix JPEG/TIFF 未验证；
+  CPU/GPU 位图解码独立不保证逐字节一致；CPAL 仅 palette 0。
+
 - Wayland Tab 拖出近似 tear-off（实验，默认关）：新增
   `wayland_tab_drag_out = "off" | "single" | "always"`。默认/多窗口保持
   `Move Tab to New Window` 命令路径；`single` 仅在单窗口时把窗口外释放
@@ -31,7 +47,8 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   覆盖格抑制逐字符 glyph，但背景/选区/下划线/光标位置和行级 damage 语义不变。
   CJK/宽字符/组合音标/回退/emoji 保持原逐字符路径；关闭时逐字符路径逐字节
   一致，不调用 shaper、不读/保留字体 bytes。新增 CPU 与 GPU 参考几何/ink
-  对比测试。COLR/COLRv1/SVG 仍未实现（Slice C/D）。
+  对比测试。当时 COLR 未实现；COLR v0/位图见上方 Slice C，**COLR v1/SVG 仍未
+  实现（Slice D）**。
 
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab

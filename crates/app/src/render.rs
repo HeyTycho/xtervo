@@ -3211,6 +3211,65 @@ mod tests {
     }
 
     #[test]
+    fn colr_v0_color_emoji_draws_rgb_inside_wide_cell() {
+        let Some(fonts) = crate::glyph::test_fonts_with_colr_fixture() else {
+            eprintln!("跳过：缺少 COLR v0 测试字体或系统字体");
+            return;
+        };
+        let cell_w = fonts.cell_w;
+        let cell_h = fonts.cell_h;
+        let mut renderer = Renderer::new(
+            Rc::new(fonts),
+            4,
+            1,
+            Theme::default().bg(),
+            Theme::default().cursor(),
+            1.0,
+        );
+        let mut wide = CellData::default();
+        wide.ch = '😀' as u32;
+        wide.fg = 0x00ffffff;
+        wide.bg = Theme::default().bg();
+        wide.flags = flags::WIDE_CHAR;
+        let mut spacer = CellData::default();
+        spacer.flags = flags::WIDE_CHAR_SPACER;
+        let mut frame = blank_frame(4, 1);
+        frame.full = true;
+        frame.put(0, wide, None);
+        frame.put(1, spacer, None);
+        renderer.draw(&frame);
+
+        assert!(
+            color_ink(&renderer, 0, 2 * cell_w, 0, cell_h) > 10,
+            "COLR v0 😀 没有画出彩色像素"
+        );
+        // Fixture layers: red left, blue right, white center. Verify all three
+        // colors appear inside the two-cell box and never leak to neighbor cells.
+        let (mut red, mut blue, mut white) = (0, 0, 0);
+        for y in 0..cell_h.min(renderer.height) {
+            for x in 0..(2 * cell_w).min(renderer.width) {
+                let p = renderer.pixels()[y * renderer.width + x];
+                let (r, g, b) = (p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff);
+                if r > 200 && g < 60 && b < 60 {
+                    red += 1;
+                } else if b > 200 && r < 60 && g < 60 {
+                    blue += 1;
+                } else if r > 200 && g > 200 && b > 200 {
+                    white += 1;
+                }
+            }
+        }
+        assert!(red > 10, "red layer missing: {red}");
+        assert!(blue > 10, "blue layer missing: {blue}");
+        assert!(white > 0, "white overlay missing: {white}");
+        assert_eq!(
+            ink(&renderer, 2 * cell_w, 4 * cell_w, 0, cell_h),
+            0,
+            "COLR v0 emoji 溢出到相邻格"
+        );
+    }
+
+    #[test]
     fn text_default_panel_arrows_render_mono_unless_vs16() {
         let Some(fonts) = FontSet::load(15.0) else {
             return;

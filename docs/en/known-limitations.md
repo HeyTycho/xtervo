@@ -53,9 +53,12 @@ X11 uses the runtime `_NET_WM_ICON` property. On Wayland, the installed
 ## Fonts and emoji
 
 Fonts are fixed to JetBrains Mono (falling back to DejaVu); Chinese automatically falls
-back to WenQuanYi Micro Hei / Droid / Noto CJK. Color emoji are enabled by default
-(Noto Color Emoji CBDT/CBLC/sbix; disable with `XTERVO_COLOR_EMOJI=0`). Custom fonts and
-ligatures are not supported yet; COLR/SVG color emoji still fall back to
+back to WenQuanYi Micro Hei / Droid / Noto CJK. Color emoji are enabled by default:
+COLR v0 + CPAL layered outlines are rendered on both CPU and GPU paths, and
+CBDT/CBLC/sbix PNG bitmaps (Noto Color Emoji) are supported (disable with
+`XTERVO_COLOR_EMOJI=0`). Ligature shaping is opt-in (`XTERVO_GPU_LIGATURES=1`,
+`XTERVO_CPU_LIGATURES=1`); custom font selection from the UI is not supported yet.
+COLR v1 paint graphs and SVG color glyphs still fall back to
 monochrome/placeholder.
 
 ## Input methods (IME)

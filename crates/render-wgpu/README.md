@@ -71,13 +71,36 @@ TextBatch cells
   -> offscreen Rgba8Unorm texture (Slint-importable, COPY_SRC for validation)
 ```
 
-- The atlas is a `texture_2d_array` of `R8Unorm` pages. Defaults: four
-  1024x1024 pages = 4 MiB of GPU memory (the single-page prototype used 1 MiB);
-  `AtlasConfig::new(w, h)` keeps `pages = 1` for small overflow tests, and
-  `AtlasConfig::default()` uses `DEFAULT_ATLAS_PAGES` (4). Requested pages are
-  clamped to `1..=8` and to the device's `max_texture_array_layers`. Glyphs are
-  coverage masks and color is per instance, so RGBA would waste 3/4 of the
-  memory.
+- The monochrome atlas is a `texture_2d_array` of `R8Unorm` pages. Defaults:
+  four 1024x1024 pages = 4 MiB of GPU memory (the single-page prototype used
+  1 MiB); `AtlasConfig::new(w, h)` keeps `pages = 1` for small overflow tests,
+  and `AtlasConfig::default()` uses `DEFAULT_ATLAS_PAGES` (4). Requested pages
+  are clamped to `1..=8` and to the device's `max_texture_array_layers`.
+  Monochrome glyphs are coverage masks and color travels per instance.
+- **Color glyphs (Slice C)** use a **separate, lazily created** `Rgba8Unorm`
+  `texture_2d_array` (default 1 page 1024x1024 = 4 MiB; `AtlasConfig.color_pages`
+  configurable) so sessions without color emoji keep the 4 MiB R8-only budget.
+  The first color glyph allocates the color atlas and rebuilds the bind group
+  once (binding 3; previously a 1x1 placeholder). `GlyphInstance::color_mode`
+  selects R8 mask sampling (`0`) or straight-alpha RGBA sampling (`1`);
+  `GlyphSlot::color` marks color slots. Color pages use the same shelf
+  allocator, per-frame pinning, whole-page LRU eviction, directory and CPU
+  mirror as the monochrome atlas; a full/pinned or oversized color glyph falls
+  back to the monochrome path instead of failing the frame. `FrameStats` fields
+  `color_glyphs`, `atlas_color_uploads` and `atlas_color_uploaded_bytes` report
+  color draws/uploads; `GlyphAtlas::gpu_bytes()` includes an allocated color
+  atlas and `color_gpu_bytes()` reports just the color atlas.
+- Supported color sources: **COLR v0 + CPAL** (shared CPU/GPU rasterizer in
+  `color.rs` using swash 0.2.10 layered outlines + zeno masks, palette 0,
+  straight-alpha compositing, fit/centered in the cell box) and **CBDT/CBLC/sbix
+  PNG color bitmaps** (GPU via swash `scale_color_bitmap`; CPU keeps its
+  ttf-parser/png path). COLR v1 paint graphs and SVG table glyphs are **not**
+  rendered (they fall back to monochrome/placeholder; Slice D).
+  `AtlasConfig.color_emoji` defaults to `true`; disable with
+  `AtlasConfig::with_color_emoji(false)` or, in the app, `XTERVO_COLOR_EMOJI=0`
+  (`off`/`false`/`no`). Color probes only run for emoji code points (VS16 rules
+  match the CPU renderer) and never allocate the color atlas for ASCII/non-color
+  text.
 - Pages fill sequentially. When every page is full, the least-recently-used
   page that the current frame has not pinned is recycled as a whole: its glyph
   directory entries and CPU mirror are dropped and only that layer is zeroed
@@ -108,7 +131,8 @@ TextBatch cells
   so the target keeps its previous contents. `XTERVO_ATLAS_PAGES` selects the
   page count in the app (default 4, clamped 1..=8).
 - `AtlasStats`/`FrameStats` expose `pages_active`, `pages_capacity` and
-  `page_evictions`; `atlas_gpu_bytes` is the capacity (`pages * w * h`).
+  `page_evictions`; `atlas_gpu_bytes` is the monochrome capacity (`pages * w * h`)
+  plus the allocated color atlas, while `color_gpu_bytes()` is the color part.
 
 ```rust
 use xtervo_render_wgpu::{GpuTextRenderer, TextLayout, TextSection, TextTarget};
@@ -127,8 +151,9 @@ let stats = renderer.render(&target, [12, 14, 20, 255], &sections)?;
 Validation commands:
 
 ```text
-# GPU offscreen vs CPU reference, including failure scenarios (needs a headless
-# wgpu adapter and DejaVu Sans Mono; XTERVO_WGPU_FONT overrides the font path):
+# GPU offscreen vs CPU reference, including failure scenarios and Slice C color
+# tests (COLR v0 fixture + host Noto Color Emoji CBDT; needs a headless wgpu
+# adapter and DejaVu Sans Mono; XTERVO_WGPU_FONT overrides the font path):
 cargo test -p xtervo-render-wgpu --test gpu_text -- --nocapture
 
 # Release perf probe, no window:

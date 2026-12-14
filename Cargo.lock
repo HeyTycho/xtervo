@@ -8137,6 +8137,7 @@ dependencies = [
  "harfrust",
  "owned_ttf_parser",
  "slint",
+ "swash",
  "unicode-width",
  "wgpu",
  "xtervo-core",
