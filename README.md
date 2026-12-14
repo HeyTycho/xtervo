@@ -263,6 +263,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 ## 已知限制
 
+> 截至 2026-12-14：原 7 项剩余限制中 **2 项已完成**（设置控件级焦点、多页
+> atlas），**5 个未完成大项**：滚动历史/屏幕恢复、连字 shaping + COLR/SVG、
+> 原生 Wayland 跨窗口 DnD、IME 矩阵、发布分发。其余条目是平台边界或已实现
+> 行为说明，不是待办。
+
 - 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认有 `/dev/dri` 走 Skia/GL/WGPU，
   无 DRM 或 1s 内确认不到 GPU API 会自动回退 `winit-software`；GPU 字形图集默认

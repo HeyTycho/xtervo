@@ -1,8 +1,10 @@
 # 剩余已知限制落地计划
 
 更新时间：2026-12-11（目标轮 30）
-范围：README「已知限制」中剩余的 7 条。Codex 审核项（重连 timer/稳定清零/复用
-pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
+范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas 已完成；
+跨窗口 X11 已完成（Wayland DnD 仍缺）、发布签名/Flatpak 骨架已完成（发布分发仍缺）。
+当前 **5 个未完成大项**：滚动恢复、shaping+COLR/SVG、Wayland DnD、IME 矩阵、发布。
+Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补帧/图片纹理并集）已收口，不在此表。
 
 ## 顺序
 

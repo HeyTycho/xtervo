@@ -295,6 +295,12 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Known limitations
 
+> As of 2026-12-14, **2 of the original 7 remaining limitations are done**
+> (settings control-level focus, multi-page atlas). **Five large items remain**:
+> scrollback/screen restore, ligatures/shaping + COLR/SVG, native Wayland
+> cross-window DnD, the IME device matrix, and release/distribution. Other
+> bullets below are platform boundaries or implemented behavior, not TODOs.
+
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
   persistent frames: `Image` is only a refcount clone, no per-frame full
   `SharedPixelBuffer` copy; Skia still uploads the frame as a texture before compositing.
@@ -308,8 +314,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   GPU frame-rate/latency data is still waiting for user re-testing.
 - Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
   support divider dragging, double-clicking a pane handle to maximize/restore, and
-  dragging a handle onto another pane to swap. Dragging a tab out of the window or
-  between windows is not implemented. (Ctrl+Shift+PageUp/PageDown also moves tabs.)
+  dragging a handle onto another pane to swap. X11 supports dragging a tab out to
+  create a new window and dropping it into another xtervo window (PTY/runtime moves,
+  existing tabs are preserved). Native Wayland cross-window DnD remains unsupported;
+  use the tab context menu / command palette `Move Tab to New Window` instead.
+  (Ctrl+Shift+PageUp/PageDown also moves tabs.)
 - Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
   winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
   winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
@@ -325,10 +334,11 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   readable reason is printed once on failure.
 - Window icon: X11 uses runtime `_NET_WM_ICON`; Wayland associates the installed
   `xtervo.desktop` with `app_id=xtervo`, and no icon is written at runtime.
-- Fonts are fixed to JetBrains Mono (falling back to DejaVu); Chinese automatically falls
-  back to WenQuanYi Micro Hei / Droid / Noto CJK. Color emoji are enabled by default
-  (Noto Color Emoji CBDT/CBLC/sbix; disable with `XTERVO_COLOR_EMOJI=0`). Custom fonts
-  and ligatures are not supported yet; COLR/SVG color emoji still fall back to
+- Terminal fonts can be chosen from installed monospace families; the bundled
+  JetBrains Mono and DejaVu are fallbacks. Chinese automatically falls back to
+  WenQuanYi Micro Hei / Droid / Noto CJK. Color emoji are enabled by default (Noto
+  Color Emoji CBDT/CBLC/sbix; disable with `XTERVO_COLOR_EMOJI=0`). Ligatures and
+  script shaping are not supported yet; COLR/SVG color emoji still fall back to
   monochrome/placeholder.
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
   input has been tested with GNOME 46 + fcitx5 (pinyin); other compositors/IMEs still
@@ -351,9 +361,10 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 - SSH/Serial/Telnet profiles are not reconnected by session restore (the user must open
   them explicitly, avoiding connections at startup); they are restored as a plain shell
   with the tab title/layout/cwd preserved.
-- Tab pin means “pin to the left pinned area”, not “always on top”. Order can still be
-  changed within the pinned group, but tabs cannot cross into the unpinned group;
-  dragging a tab out of the window or between windows is not implemented.
+- Tab pin means “pin to the left pinned area”, not “always on top”. Tabs can be
+  reordered within their group and dragged across the pinned/unpinned boundary
+  (the tab is pinned/unpinned accordingly); cross-window drag follows the X11/
+  Wayland rules above.
 - Profile appearance overrides are per-pane “pins”: after a profile sets them, global
   font-size/theme/cursor changes do not refresh that pane; clearing the profile field
   and opening a new tab returns to inheritance.
