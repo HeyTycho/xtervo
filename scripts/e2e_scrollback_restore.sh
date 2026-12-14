@@ -342,6 +342,13 @@ grep -q '\[session\] exit: 已保存' "$OUT/app_B.log" || {
     echo "恢复后退出快照未写入：$OUT/app_B.log" >&2
     exit 1
 }
+# app C 以 restore_scrollback=false 退出时会重写 session.json；保留 B 的
+# 捕获结果供长测/复核，避免被 opt-out 的布局-only 快照覆盖。
+cp "$OUT/session.json" "$OUT/session_after_B.json"
+[ "$(stat -c %a "$OUT/session_after_B.json")" = "600" ] || {
+    echo "session_after_B.json 权限不是 600" >&2
+    exit 1
+}
 
 # ---------------------------------------------------------------- 3. opt-out
 echo "== app C: opt-out ignores the same snapshot"

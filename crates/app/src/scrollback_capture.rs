@@ -157,19 +157,10 @@ pub fn fill_snapshot_scrollbacks(
         leaf_counts.push(counts);
     }
 
-    let jobs: Vec<Box<dyn FnOnce() -> Result<ScrollbackSnapshot, SnapshotError> + Send + 'static>> =
-        targets
-            .iter()
-            .map(|target| {
-                let handle = target.handle.clone();
-                let job: Box<
-                    dyn FnOnce() -> Result<ScrollbackSnapshot, SnapshotError> + Send + 'static,
-                > = Box::new(move || handle.export_scrollback(history_lines));
-                job
-            })
-            .collect();
-    let results = run_bounded_exports(jobs, timeout);
-
+    // 逐个 pane 导出并立刻编码：任一时刻只有一个 ScrollbackSnapshot 在途，
+    // 且请求的 history 按 session 剩余 cell 预算裁剪（可见屏始终保留）；整批
+    // 受同一个 deadline 约束，卡住的 actor 最多耗掉自身 2s 超时。
+    let deadline = Instant::now() + timeout;
     let mut blobs: Vec<Vec<Vec<Option<ScrollbackBlob>>>> = leaf_counts
         .iter()
         .map(|tabs| {
@@ -180,8 +171,8 @@ pub fn fill_snapshot_scrollbacks(
         .collect();
     let mut budget = ScrollbackEncodeBudget::new();
     let mut summary = ExportSummary::default();
-    for (target, result) in targets.into_iter().zip(results.into_iter()) {
-        let Some(result) = result else {
+    for target in targets.into_iter() {
+        if Instant::now() >= deadline {
             summary.timed_out += 1;
             summary.dropped += 1;
             eprintln!(
@@ -190,8 +181,17 @@ pub fn fill_snapshot_scrollbacks(
                 timeout.as_millis()
             );
             continue;
-        };
-        let exported = match result {
+        }
+        let remaining_cells = budget.remaining_cells();
+        if remaining_cells == 0 {
+            summary.dropped += 1;
+            eprintln!("[session] pane={} scrollback 跳过：会话 cell 预算已耗尽", target.pane_id);
+            continue;
+        }
+        let exported = match target
+            .handle
+            .export_scrollback_with_cells(history_lines, remaining_cells)
+        {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 summary.dropped += 1;
