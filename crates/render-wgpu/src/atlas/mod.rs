@@ -288,6 +288,13 @@ pub struct AtlasStats {
     pub uploaded_bytes: u64,
     /// Color glyph lookups that resolved to a color atlas slot.
     pub color_glyphs: u64,
+    /// Per-format breakdown of `color_glyphs` (cache hits + misses), so
+    /// evidence can distinguish COLRv0/COLRv1/SVG fixture hits from system
+    /// CBDT/sbix fallback hits. Their sum equals `color_glyphs`.
+    pub color_colr_v0: u64,
+    pub color_colr_v1: u64,
+    pub color_svg: u64,
+    pub color_bitmap: u64,
     /// `queue.write_texture` calls into the separate RGBA color atlas.
     pub color_uploads: u64,
     /// Bytes uploaded into the RGBA color atlas.
@@ -1088,27 +1095,40 @@ fn write_zero_layer(
 /// read once, rejected, and its bytes are dropped.
 struct ColorFontSource {
     path: Option<PathBuf>,
+    /// Log/evidence label (file path or in-memory source name).
+    label: String,
     index: u32,
     bytes: Option<Vec<u8>>,
+    formats: Option<color::ColorFontFormats>,
     checked: bool,
+    /// Number of glyphs rasterized from this candidate (per source).
+    hits: u64,
 }
 
 impl ColorFontSource {
     fn from_path(path: PathBuf, index: u32) -> Self {
+        let label = path.display().to_string();
         Self {
             path: Some(path),
+            label,
             index,
             bytes: None,
+            formats: None,
             checked: false,
+            hits: 0,
         }
     }
 
-    fn from_retained_bytes(bytes: Vec<u8>, index: u32) -> Self {
+    fn from_retained_bytes(bytes: Vec<u8>, index: u32, label: impl Into<String>) -> Self {
+        let formats = color::color_font_formats(&bytes, index);
         Self {
             path: None,
+            label: label.into(),
             index,
             bytes: Some(bytes),
+            formats,
             checked: true,
+            hits: 0,
         }
     }
 
@@ -1117,12 +1137,36 @@ impl ColorFontSource {
             self.checked = true;
             let bytes = self.path.as_deref().and_then(|path| std::fs::read(path).ok());
             if let Some(bytes) = bytes {
-                if color::has_color_support(&bytes, self.index) {
+                if let Some(formats) = color::color_font_formats(&bytes, self.index) {
+                    self.formats = Some(formats);
+                    eprintln!(
+                        "[color-font] loaded color_font={} index={} formats={}",
+                        self.label,
+                        self.index,
+                        formats.describe()
+                    );
                     self.bytes = Some(bytes);
+                } else {
+                    eprintln!(
+                        "[color-font] skipped non-color candidate={} index={}",
+                        self.label, self.index
+                    );
                 }
             }
         }
         self.bytes.as_deref()
+    }
+
+    /// Human-readable `label#index[formats]:hits=N` evidence record.
+    fn report(&self) -> Option<String> {
+        let formats = self.formats?;
+        Some(format!(
+            "{}#{}[{}]:hits={}",
+            self.label,
+            self.index,
+            formats.describe(),
+            self.hits
+        ))
     }
 }
 
@@ -1141,6 +1185,8 @@ struct ColorGlyphKey {
 #[derive(Clone, Copy, Debug)]
 struct CachedColorGlyph {
     slot: Option<GlyphSlot>,
+    format: color::ColorGlyphFormat,
+    source_index: usize,
 }
 
 /// Separate lazily created RGBA8 color atlas with the same page allocator,
@@ -1248,11 +1294,21 @@ fn write_zero_color_layer(
     );
 }
 
-/// Color fallback candidates matching the CPU renderer's COLOR group plus
-/// `XTERVO_FALLBACK_FONTS` entries. Paths absent on the host are skipped lazily
-/// on the first emoji query.
+/// Color fallback candidates matching the CPU renderer: explicit
+/// `XTERVO_COLOR_FONT` override first, then `XTERVO_FALLBACK_FONTS` entries,
+/// then built-in system Noto color emoji paths. Paths absent on the host or
+/// non-color fonts are skipped lazily on the first emoji query (`ColorFontSource`
+/// only retains bytes that pass `color_font_formats`).
 fn color_fallback_candidates() -> Vec<(PathBuf, u32)> {
     let mut candidates: Vec<(PathBuf, u32)> = Vec::new();
+    if let Some(value) = std::env::var_os("XTERVO_COLOR_FONT") {
+        let entry = value.to_string_lossy();
+        let entry = entry.trim();
+        if !entry.is_empty() {
+            // Matches the CPU chain: a plain path with face index 0.
+            candidates.push((PathBuf::from(entry), 0));
+        }
+    }
     if let Some(value) = std::env::var_os("XTERVO_FALLBACK_FONTS") {
         for entry in value.to_string_lossy().split(':') {
             let entry = entry.trim();
@@ -1286,6 +1342,15 @@ fn color_sources_for_path(regular: &Path) -> Vec<ColorFontSource> {
         }
     }
     sources
+}
+
+fn charge_color_format(stats: &mut AtlasStats, format: color::ColorGlyphFormat) {
+    match format {
+        color::ColorGlyphFormat::ColrV0 => stats.color_colr_v0 += 1,
+        color::ColorGlyphFormat::ColrV1 => stats.color_colr_v1 += 1,
+        color::ColorGlyphFormat::Svg => stats.color_svg += 1,
+        color::ColorGlyphFormat::Bitmap => stats.color_bitmap += 1,
+    }
 }
 
 /// GPU coverage texture array plus lazy CPU mirrors and the glyph directory.
@@ -1448,7 +1513,13 @@ impl GlyphAtlas {
         let mut shape_fonts = std::array::from_fn(|_| None);
         shape_fonts[FontStyle::Regular.index()] = shape_bytes;
         let color_fonts = color_bytes
-            .map(|bytes| vec![ColorFontSource::from_retained_bytes(bytes, 0)])
+            .map(|bytes| {
+                vec![ColorFontSource::from_retained_bytes(
+                    bytes,
+                    0,
+                    source.display().to_string(),
+                )]
+            })
             .unwrap_or_default();
         Self::from_faces(device, queue, faces, shape_fonts, color_fonts, config)
     }
@@ -1679,6 +1750,25 @@ impl GlyphAtlas {
     /// parsed, only faces that cover a missing character are loaded).
     pub fn fallback_font_paths(&self) -> Vec<PathBuf> {
         self.faces.fallback_paths()
+    }
+
+    /// Configured color-font candidate list in lookup order (labels include
+    /// `#face_index`; loading remains lazy).
+    pub fn color_font_candidates(&self) -> Vec<String> {
+        self.color_fonts
+            .iter()
+            .map(|source| format!("{}#{}", source.label, source.index))
+            .collect()
+    }
+
+    /// Loaded color-font sources with their detected formats and hit counts,
+    /// e.g. `path#0[COLRv1]:hits=16,...`. Empty before the first color lookup.
+    pub fn color_font_report(&self) -> String {
+        self.color_fonts
+            .iter()
+            .filter_map(ColorFontSource::report)
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     /// Whether a real bold/italic face was loaded.
@@ -1998,9 +2088,15 @@ impl GlyphAtlas {
         if let Some(atlas) = self.color_atlas.as_mut() {
             if let Some(cached) = atlas.directory.get(&key) {
                 let slot = cached.slot;
+                let format = cached.format;
+                let source_index = cached.source_index;
                 if let Some(slot) = slot {
                     atlas.allocator.pin(slot.page);
+                    if let Some(source) = self.color_fonts.get_mut(source_index) {
+                        source.hits += 1;
+                    }
                     self.stats.color_glyphs += 1;
+                    charge_color_format(&mut self.stats, format);
                 }
                 return slot;
             }
@@ -2009,20 +2105,37 @@ impl GlyphAtlas {
             return None;
         }
 
-        let mut image: Option<color::ColorGlyphImage> = None;
-        for source in &mut self.color_fonts {
+        let mut selected: Option<(
+            color::ColorGlyphImage,
+            color::ColorGlyphFormat,
+            usize,
+        )> = None;
+        for (source_index, source) in self.color_fonts.iter_mut().enumerate() {
             let index = source.index;
-            let Some(bytes) = source.bytes() else {
-                continue;
+            let outcome = {
+                let Some(bytes) = source.bytes() else {
+                    continue;
+                };
+                color::rasterize_color_glyph_with_format(
+                    bytes, index, ch, span, cell_w, cell_h,
+                )
             };
-            if let Some(found) =
-                color::rasterize_color_glyph(bytes, index, ch, span, cell_w, cell_h)
-            {
-                image = Some(found);
+            if let Some((found, format)) = outcome {
+                source.hits += 1;
+                if source.hits == 1 {
+                    eprintln!(
+                        "[color-font] selected color_font={} index={} format={} first_glyph=U+{:04X}",
+                        source.label,
+                        source.index,
+                        format.log_name(),
+                        ch as u32
+                    );
+                }
+                selected = Some((found, format, source_index));
                 break;
             }
         }
-        let Some(image) = image else {
+        let Some((image, format, source_index)) = selected else {
             if self.color_negative.len() >= 4096 {
                 self.color_negative.clear();
             }
@@ -2132,9 +2245,14 @@ impl GlyphAtlas {
         atlas.directory.insert(
             key,
             Some(page),
-            CachedColorGlyph { slot: Some(slot) },
+            CachedColorGlyph {
+                slot: Some(slot),
+                format,
+                source_index,
+            },
         );
         self.stats.color_glyphs += 1;
+        charge_color_format(&mut self.stats, format);
         self.stats.color_uploads += 1;
         self.stats.color_uploaded_bytes += u64::from(w) * u64::from(h) * 4;
         Some(slot)

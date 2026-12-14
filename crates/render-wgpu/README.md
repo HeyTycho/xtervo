@@ -87,15 +87,23 @@ TextBatch cells
   allocator, per-frame pinning, whole-page LRU eviction, directory and CPU
   mirror as the monochrome atlas; a full/pinned or oversized color glyph falls
   back to the monochrome path instead of failing the frame. `FrameStats` fields
-  `color_glyphs`, `atlas_color_uploads` and `atlas_color_uploaded_bytes` report
-  color draws/uploads; `GlyphAtlas::gpu_bytes()` includes an allocated color
+  `color_glyphs`, per-format `color_colr_v0`/`color_colr_v1`/`color_svg`/
+  `color_bitmap` (sum equals `color_glyphs`, cache hits included),
+  `atlas_color_uploads` and `atlas_color_uploaded_bytes` report color
+  draws/uploads; `GlyphAtlas::gpu_bytes()` includes an allocated color
   atlas and `color_gpu_bytes()` reports just the color atlas.
 - Supported color sources: **COLR v0 + CPAL** (shared CPU/GPU rasterizer in
   `color.rs` using swash 0.2.10 layered outlines + zeno masks, palette 0,
-  straight-alpha compositing, fit/centered in the cell box) and **CBDT/CBLC/sbix
-  PNG color bitmaps** (GPU via swash `scale_color_bitmap`; CPU keeps its
-  ttf-parser/png path). COLR v1 paint graphs and SVG table glyphs are **not**
-  rendered (they fall back to monochrome/placeholder; Slice D).
+  straight-alpha compositing, fit/centered in the cell box), **COLR v1 paint
+  graphs** and bounded **OpenType `SVG ` table** documents (shared CPU/GPU
+  rasterizer; shared SVG documents render the requested `glyph<ID>` with
+  `<use>` semantics), and **CBDT/CBLC/sbix PNG color bitmaps** (GPU via swash
+  `scale_color_bitmap`; CPU keeps its ttf-parser/png path). Color candidates
+  follow the CPU order: primary face, `XTERVO_COLOR_FONT` override (color-capable
+  fonts only; missing/non-color paths skipped safely), `XTERVO_FALLBACK_FONTS`,
+  then built-in Noto color emoji paths. `GpuTextRenderer::color_font_candidates()`
+  and `color_font_report()` expose the candidate list and loaded source
+  formats/hit counts for logs.
   `AtlasConfig.color_emoji` defaults to `true`; disable with
   `AtlasConfig::with_color_emoji(false)` or, in the app, `XTERVO_COLOR_EMOJI=0`
   (`off`/`false`/`no`). Color probes only run for emoji code points (VS16 rules

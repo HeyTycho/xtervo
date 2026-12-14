@@ -2635,6 +2635,7 @@ const COLR_V1_FIXTURE: &[u8] = include_bytes!("fixtures/colr-v1-test.ttf");
 const COLR_V1_OVERSIZED_FIXTURE: &[u8] = include_bytes!("fixtures/colr-v1-oversized-test.ttf");
 const SVG_FIXTURE: &[u8] = include_bytes!("fixtures/svg-test.ttf");
 const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("fixtures/svg-shared-test.ttf");
+const SVG_DEFS_FIXTURE: &[u8] = include_bytes!("fixtures/svg-defs-test.ttf");
 
 #[derive(Default, Debug)]
 struct ColorPixelCounts {
@@ -3572,6 +3573,170 @@ fn svg_shared_document_glyphs_render_own_colors_and_shapes_on_gpu() {
         assert!(reference.glyph_pixels > 5);
     }
     assert_eq!(fixture.renderer.atlas().color_cached_glyph_count(), 2);
+}
+
+/// Slice D fix: shared SVG document whose `glyph3`/`glyph4` live inside
+/// `<defs>` (gradient/CSS styles/shared `<use>` in defs + top-level decoy) must
+/// render only the requested glyph via OpenType `<use>` semantics on GPU,
+/// match the CPU reference, and keep the top-level decoy out of both cells.
+#[test]
+fn svg_defs_document_glyphs_render_own_colors_and_shapes_on_gpu() {
+    let mut fixture = fixture_with_font_bytes(
+        128,
+        64,
+        SVG_DEFS_FIXTURE.to_vec(),
+        "svg-defs-test.ttf",
+        AtlasConfig::default(),
+    );
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+
+    for (ch, label) in [('\u{1F600}', "defs-glyph3"), ('\u{1F601}', "defs-glyph4")] {
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide: true,
+                ..TextAttributes::default()
+            },
+        ));
+        batch.push(cell(
+            0,
+            1,
+            "",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide_spacer: true,
+                ..TextAttributes::default()
+            },
+        ));
+        let section = TextSection::new(&batch, text_layout);
+        let (stats, geometry) = fixture
+            .renderer
+            .render_with_geometry(&fixture.target, CLEAR, &[section])
+            .expect("render defs SVG glyph frame");
+        assert_eq!(stats.color_glyphs, 1, "{label}: color glyph row");
+        assert_eq!(stats.color_svg, 1, "{label}: SVG format hit counted");
+        assert_eq!(
+            stats.color_colr_v0 + stats.color_colr_v1 + stats.color_svg + stats.color_bitmap,
+            stats.color_glyphs,
+            "{label}: per-format counters must sum to color_glyphs"
+        );
+        assert_eq!(stats.glyph_quads, 1);
+        assert_eq!(stats.atlas_color_uploads, 1);
+        assert!(geometry.glyphs.iter().all(|g| g.color_mode == 1));
+
+        let gpu_pixels =
+            read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                .expect("read defs SVG frame");
+        let counts = color_pixel_counts(&gpu_pixels);
+        assert_eq!(counts.magenta, 0, "{label}: leaked top-level decoy: {counts:?}");
+        if ch == '\u{1F600}' {
+            assert!(counts.red > 40, "{label}: gradient red missing: {counts:?}");
+            assert!(counts.blue > 40, "{label}: gradient blue missing: {counts:?}");
+            assert!(counts.white > 0, "{label}: shared <use> dot missing: {counts:?}");
+            assert_eq!(counts.green, 0, "{label}: leaked glyph4 green: {counts:?}");
+        } else {
+            assert!(counts.green > 50, "{label}: CSS green missing: {counts:?}");
+            assert!(counts.blue > 10, "{label}: CSS blue triangle missing: {counts:?}");
+            assert_eq!(counts.red, 0, "{label}: leaked glyph3 red: {counts:?}");
+            assert_eq!(counts.white, 0, "{label}: leaked glyph3 white: {counts:?}");
+        }
+
+        let gx = (2.0 * cell_w).ceil() as usize;
+        let gy = (cell_h.ceil() as usize).min(64);
+        for y in 0..64usize {
+            for x in 0..128usize {
+                if x < gx && y < gy {
+                    continue;
+                }
+                let off = (y * 128 + x) * 4;
+                assert_eq!(
+                    &gpu_pixels[off..off + 3],
+                    &CLEAR[..3],
+                    "{label}: defs SVG glyph leaked at ({x},{y})"
+                );
+            }
+        }
+
+        let reference = rasterize_reference(
+            fixture.target.size().width,
+            fixture.target.size().height,
+            CLEAR,
+            &geometry,
+            fixture.renderer.atlas(),
+        );
+        let diff =
+            compare_rgba(128, 64, &reference.rgba, &gpu_pixels).expect("defs SVG reference compare");
+        assert_tight_match(&diff, label);
+        assert!(reference.glyph_pixels > 5);
+    }
+    assert_eq!(fixture.renderer.atlas().color_cached_glyph_count(), 2);
+    let report = fixture.renderer.color_font_report();
+    assert!(
+        report.contains("svg-defs-test.ttf#0[SVG]:hits=2"),
+        "color font evidence should report SVG source hits: {report}"
+    );
+}
+
+/// Abusive `<marker>` document is rejected in XML preflight before usvg can
+/// expand marker subtrees per path vertex, falling back to monochrome with no
+/// color atlas allocation.
+#[test]
+fn abusive_marker_svg_falls_back_to_monochrome_on_gpu() {
+    let mut fixture = fixture_with_font_bytes(
+        96,
+        64,
+        SVG_DEFS_FIXTURE.to_vec(),
+        "svg-defs-test.ttf",
+        AtlasConfig::default(),
+    );
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "\u{1F602}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    batch.push(cell(
+        0,
+        1,
+        "",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide_spacer: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let section = TextSection::new(&batch, text_layout);
+    let (stats, geometry) = fixture
+        .renderer
+        .render_with_geometry(&fixture.target, CLEAR, &[section])
+        .expect("render marker SVG fallback");
+    assert_eq!(stats.color_glyphs, 0);
+    assert_eq!(stats.color_svg, 0);
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0);
+    assert!(geometry.glyphs.iter().all(|g| g.color_mode == 0));
+    let pixels = read_target_rgba8(
+        &fixture.gpu.device,
+        &fixture.gpu.queue,
+        &fixture.target,
+    )
+    .expect("read marker SVG fallback");
+    assert_eq!(color_pixel_counts(&pixels).colored, 0);
 }
 
 /// Abusive SVG documents (large pattern tile, oversized absolute dimensions)

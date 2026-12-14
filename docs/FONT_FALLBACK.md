@@ -86,7 +86,8 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
 1. 仅对 emoji 码位（`placeholder_kind == Emoji`）调用 `GlyphCache::get_color`；
    ASCII/中文/私用区图标完全不触碰彩色候选；
 2. 先探测主字体是否支持彩色表（惰性、缓存含失败），再按
-   “`XTERVO_FALLBACK_FONTS` 追加字体 → 内置 COLOR 组”顺序探测彩色候选；
+   “`XTERVO_COLOR_FONT` 显式覆盖 → `XTERVO_FALLBACK_FONTS` 追加字体 →
+   内置 COLOR 组”顺序探测彩色候选；GPU color atlas 使用同序候选链；
 3. **COLR v0 + CPAL**：`render-wgpu::color::rasterize_colr_v0`（swash 0.2.10
    `scale_color_outline` 分层 + zeno mask + CPAL palette 0）按 straight-alpha
    合成 RGBA，缩小并居中到 1/2 格内；
@@ -103,15 +104,24 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    畸形/超限/循环/负半径径向渐变返回 `None` 走单色；
 3b. **OpenType `SVG ` 表**：`render-wgpu::color::rasterize_svg` 用 ttf-parser
    取文档，有界 gzip 解压（raw ≤256 KiB、解压 ≤512 KiB、拒绝 DTD/ENTITY），
-   渲染前 XML 预检（拒绝 `<pattern>`/`<filter>`/`<mask>`/`<text>`/`<image>`/
-   `<script>`/`<foreignObject>` 等危险构造，元素 ≤4096、深度 ≤128、`<use>`
-   展开后节点 ≤8192、文档/viewBox 边长 ≤65536），usvg/resvg 0.48 禁用
-   text/system-fonts/raster-images 及外链/data URL 图片后解析，再校验选中子树
-   （节点/路径段/渐变 stop 上限、隔离组临时图层按画布像素与 8M 中间像素预算
-   约束、嵌套 clip ≤8 层），最后渲染并等比缩小居中到 1/2 格。共享文档只渲染
-   OpenType 规范要求的 `glyph<ID>` 元素（无显式 glyph ID 的旧式单字形文档保留
-   整树渲染；含 glyph ID 但缺少目标 ID 则失败回落）；缺表/畸形/超限/无像素
-   返回 `None` 走单色；
+   渲染前 XML 预检拒绝 `<pattern>`/`<filter>`/`<mask>`/`<marker>`/`<text>`/
+   `<tspan>`/`<textPath>`/`<image>`/`<script>`/`<foreignObject>`/`<feImage>`
+   以及 `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径
+   顶点展开 marker、按引用形状重复转换 objectBoundingBox clip 子树，必须在
+   建树前拒绝）；同时限制元素 ≤4096、深度 ≤128、`<use>` 展开后节点 ≤8192、
+   根 viewBox 分量与边长 ≤65536。usvg/resvg 0.48 禁用
+   text/system-fonts/raster-images 及外链/data URL 图片后解析；共享文档的
+   `glyph<ID>` 选择在**原文档**完成：无显式 glyph ID 的旧式单字形文档整树渲染，
+   含显式 glyph ID 但缺目标 ID 返回 `None`；命中目标时把原根节点全部子元素
+   （含 `<defs>`、样式、目标元素本身）包进 `<defs>`，根只保留
+   `<use href="#glyph<ID>"/>`，按 OpenType 规范的 `<use>` 语义只物化目标
+   字形并保留其引用的 defs/样式（改写后的 XML 会再次预检，use 展开计入上限；
+   原地 `<defs>` 内定义的字形 fixture 已验证渐变、CSS class 与共享 `<use>`
+   保留且顶层无关元素不渲染）。渲染树校验限制节点/路径段/渐变 stop、嵌套
+   clip ≤8 层、隔离组临时图层面积与累计中间像素 ≤8M（嵌套 clip 逐层按画布
+   像素**原始累加后**再与上限比较，超限拒绝；测试覆盖 3 层嵌套 clip 在
+   1024² 画布通过、2048² 画布超限回落）；最后按文档尺寸等比 shrink-only fit
+   到 1/2 格后渲染。缺表/畸形/超限/无像素返回 `None` 走单色；
 4. **位图**：CPU 用 `owned_ttf_parser`（内部 `ttf-parser`）查 cmap 与
    `glyph_raster_image`，支持 CBDT/CBLC、EBDT/EBLC、sbix 的 PNG 位图及
    CBDT/EBDT 预乘 BGRA32；PNG 由 `png` 解码，预乘 BGRA 反预乘为直通 alpha；
@@ -125,7 +135,17 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    4 页 4 MiB，纯 ASCII/未出现彩色字形时不分配 color atlas）；COLR v0/v1、
    SVG 与 CPU 共用同一光栅器（输出逐字节一致），位图经 swash
    `scale_color_bitmap` 解码 PNG strike；`color_mode=1` 实例采样 RGBA atlas，
-   color atlas 满/超限回落单色，不失败整帧。
+   color atlas 满/超限回落单色，不失败整帧。GPU 彩色候选链同样读取
+   `XTERVO_COLOR_FONT`（主字体之后优先于 `XTERVO_FALLBACK_FONTS`/内置 Noto），
+   候选只有在表探测确认含 COLR/CPAL、`SVG ` 或位图彩色表后才保留；缺失/非彩色
+   覆盖安全跳过并继续后续候选。证据日志：atlas 就绪时打印
+   `color_candidates=[...]`；首次加载彩色候选打印
+   `[color-font] loaded color_font=<path> index=<i> formats=<...>`；首次命中打印
+   `[color-font] selected color_font=<path> index=<i> format=<colr_v0|colr_v1|svg|bitmap>`；
+   每帧 `[gpu-native]` 统计含 `color_colr_v0/color_colr_v1/color_svg/color_bitmap`
+   及带每候选命中数的 `color_fonts=<report>`（缓存命中计入，四者之和等于
+   `color_glyphs`）。集成测试以 `XTERVO_COLOR_FONT` 指向 COLRv1/SVG fixture、
+   非彩色字体与不存在路径验证选择优先级、格式计数、报告与安全跳过。
 
 彩色 emoji 保留字体自带颜色，**忽略终端前景色与 INVERSE**（和主流终端一致）；
 块状光标下彩色 emoji 仍按彩色绘制，不会被压成占位框。
@@ -139,7 +159,7 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
 | emoji 是 COLR v0（CPU/GPU） | 彩色分层绘制（CPAL palette 0）；GPU 也走独立 RGBA color atlas |
 | emoji 是 COLR v1（CPU/GPU） | 彩色 paint graph 绘制（solid/渐变/变换/clip/合成层，CPAL palette 0）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
 | emoji 是 `SVG ` 表（CPU/GPU） | 有界 plain/gzip SVG 经 resvg 渲染进 shared RGBA（无 text/图片/外链）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
-| emoji 只有 JPEG/TIFF sbix / SVG `<text>`/内嵌位图/`<pattern>`/`<filter>`/`<mask>`/超大 viewBox / 畸形/超限 COLR v1·SVG | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
+| emoji 只有 JPEG/TIFF sbix / SVG `<text>`/内嵌位图/`<pattern>`/`<filter>`/`<mask>`/`<marker>`/`objectBoundingBox` clipPath/超大 viewBox / 畸形/超限 COLR v1·SVG（含嵌套 clip 超预算） | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
 | 彩色字体存在但不覆盖该码位 | 回落单色轮廓；仍没有则占位框 |
 | Nerd/私用区图标完全缺失 | 明确占位框：1px 空框 + 中心竖条 |
 | 普通缺字（生僻 CJK、未分配码位） | 保持留空（避免满屏空框） |
@@ -188,6 +208,14 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   一份文档两个 `glyph3`/`glyph4` 分别只画出红底白圆/绿底蓝三角，CPU 光栅与
   CPU 实际渲染验证各自颜色；大 pattern 与超大 viewBox 文档不产生彩色像素；
   同一测试确认指数展开 `colr-v1-oversized-test.ttf` 返回 `None`；
+- 修复轮新增 `svg_defs_document_glyphs_rasterize_own_colors_and_marker_rejected` /
+  `svg_defs_document_draws_distinct_glyphs_cpu`：`svg-defs-test.ttf` 的
+  `glyph3`/`glyph4` 定义位于 `<defs>` 内并使用 defs 渐变、CSS class 与共享
+  `<use>` 元素，CPU 光栅与 CPU 渲染逐一验证两字形只画自己的红蓝渐变+白点 /
+  绿底蓝三角，不泄漏顶层洋红诱饵；同 fixture 的 `<marker>` 文档在 XML 预检
+  被直接拒绝（`color.rs` 单测断言 `preflight_svg_xml` 返回 `None` 且光栅耗时
+  有界），CPU 渲染回落无彩色像素；`svg_clip_pixel_budget_compares_raw_sum_before_rejecting`
+  验证 3 层嵌套 clip 在 1024² 画布通过、2048² 画布因原始像素和超 8M 被拒；
 - `colr_v1_and_svg_color_emoji_draw_rgb_inside_wide_cell` /
   `malformed_svg_fixture_falls_back_without_color_pixels`：CPU 实际渲染 COLR v1
   与 SVG 彩色像素、邻格不溢出、畸形 SVG 不画彩色；
@@ -197,7 +225,12 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   `decode_svg_document` 大小/DTD/gzip bomb、畸形/截断 COLR v1 不 panic；
   `gpu_text.rs` 新增 6 例（COLR v1 GPU+reference+缓存、SVG plain/gzip
   GPU+reference+畸形/禁用、关闭与 budget、合成 LRU 驱逐、共享 SVG 文档两字形
-  GPU+reference/邻格/颜色互斥、滥用 SVG 与指数 COLR v1 单色回落）；
+  GPU+reference/邻格/颜色互斥、滥用 SVG 与指数 COLR v1 单色回落）；修复轮新增
+  `svg_defs_document_glyphs_render_own_colors_and_shapes_on_gpu`（defs 内两
+  字形 GPU+reference/邻格/颜色互斥/无顶层诱饵/`color_svg` 计数/SVG 来源报告）、
+  `abusive_marker_svg_falls_back_to_monochrome_on_gpu`，以及独立进程
+  `gpu_color_font_env.rs`（`XTERVO_COLOR_FONT` 覆盖 COLRv1/SVG fixture 的
+  优先级、格式命中与来源报告，非彩色/缺失字体的安全回退）；
 - `color_emoji_decodes_cbdt_and_caches_after_first_time`：CBDT 解码、彩色像素、
   两格/行高尺寸、缓存命中不重复解码（`Rc::ptr_eq`）、emoji 不解析 CJK 字体；
 - `color_emoji_narrow_heart_fits_one_cell`：`❤` 单格缩放；
@@ -232,10 +265,16 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   read-fonts 预检把展开后的遍历/回调限制在 2048 单位内（深度 64、循环、
   渐变 stop 256），另有 2048 画布/16 层/32 clip/8M 总层像素/64M 像素工作量
   上限，超限回落单色。SVG 仅支持有界 plain/gzip 文档（raw ≤256 KiB、解压
-  ≤512 KiB，无 DTD/ENTITY），禁用 `<text>`、`<pattern>`、`<filter>`、`<mask>`、
-  内嵌位图（data URL）、外链/本地文件资源与 system fonts；共享文档按
-  `glyph<ID>` 只渲染目标字形，XML/子树预检限制节点、use 展开、文档/viewBox
-  边长与临时图层像素；畸形/超限/无可见像素回落单色。CPAL 只取 palette
+  ≤512 KiB，无 DTD/ENTITY），XML 预检直接拒绝 `<text>`、`<pattern>`、
+  `<filter>`、`<mask>`、`<marker>`、内嵌位图、`<script>`、`<foreignObject>`、
+  `objectBoundingBox` clipPath 与外链/本地文件资源；usvg 禁用 text/
+  system-fonts/raster-images 并拒绝 data/string 图片 resolver；共享文档按
+  OpenType `<use>` 语义只物化原文档（含 `<defs>` 内）的 `glyph<ID>` 元素并
+  保留需引用的 defs/样式（已测试 defs 渐变、CSS class、共享 `<use>`），顶层
+  无关内容不渲染；XML 预检限制元素/深度/use 展开与 viewBox 边长；渲染树校验
+  限制节点/路径段/渐变 stop、嵌套 clip ≤8、隔离层面积与累计中间像素 ≤8M
+  （嵌套 clip 按画布像素原始累加后比较，超限拒绝）；畸形/超限/无可见像素
+  回落单色。CPAL 只取 palette
   0，`color_index=0xFFFF` 用白色而非终端前景色。CPU 侧位图支持 CBDT/CBLC、
   EBDT/EBLC、sbix 的 **PNG** 与 CBDT/EBDT 预乘 BGRA32；GPU color atlas 的
   位图路径经 swash 仅验证了 PNG strike（Noto Color Emoji），非 PNG 原始
