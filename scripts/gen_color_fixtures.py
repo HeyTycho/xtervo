@@ -21,6 +21,12 @@ Outputs (under crates/render-wgpu/tests/fixtures/):
     live inside `<defs>` (defs gradient + CSS style + shared `<use>` element),
     plus an abusive marker document (U+1F602) and a nested clip-path budget
     document (U+1F603, only rejected at large canvas sizes).
+  - svg-budget-test.ttf: pre-tree path-work and intermediate-layer budget
+    fixture: U+1F600 references a 101-segment shared path 800 times (80,800
+    expanded segments, rejected in XML preflight before usvg), U+1F601
+    references a bounded shared path 8 times (valid baseline), U+1F602 has a
+    3-level nested clipPath isolated layer whose bounds are 2x the final glyph
+    canvas (passes at 512px canvas, rejected at 1024px).
   - colr-v1-oversized-test.ttf: COLR v1 paint graph whose raw bytes are tiny
     but whose expanded traversal is 87381 nodes (4-way LayerList DAG, depth 8).
 
@@ -529,6 +535,67 @@ def main():
     out_defs = os.path.join(FIXTURES, "svg-defs-test.ttf")
     font.save(out_defs)
 
+    # --- Pre-tree path work / actual layer surface budget fixture ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    del font["CPAL"]
+    shared_abuse_path = "M0,0" + "".join(
+        f" L{(i * 13) % 100},{(i * 29) % 100}" for i in range(1, 101)
+    )
+    shared_path_abuse_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        f'<defs><path id="p" d="{shared_abuse_path}" fill="#ff0000"/></defs>'
+        + "".join(
+            f'<use href="#p" x="{i % 10}" y="{i // 10}"/>' for i in range(800)
+        )
+        + "</svg>"
+    ).encode("ascii")
+    shared_path_ok_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs><path id="p" d="M0,0 L100,0 L100,100 L0,100 Z" '
+        'fill="#00ff00"/></defs>'
+        + "".join(f'<use href="#p" x="{i * 2}" y="{i * 2}"/>' for i in range(8))
+        + "</svg>"
+    ).encode("ascii")
+    big_clip_layer_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" '
+        'viewBox="0 0 2048 2048">'
+        '<defs>'
+        '<clipPath id="c1"><rect width="2048" height="2048"/></clipPath>'
+        '<clipPath id="c2" clip-path="url(#c1)">'
+        '<rect width="2048" height="2048"/></clipPath>'
+        '<clipPath id="c3" clip-path="url(#c2)">'
+        '<rect width="2048" height="2048"/></clipPath>'
+        '</defs>'
+        '<g clip-path="url(#c3)">'
+        '<rect x="-1024" y="-1024" width="4096" height="4096" '
+        'fill="#ff00ff"/>'
+        '</g>'
+        '</svg>'
+    ).encode("ascii")
+    font["SVG "] = RawTable(
+        "SVG ",
+        svg_table(
+            [
+                (GLYPH["emoji"], GLYPH["emoji"], shared_path_abuse_doc),
+                (GLYPH["left"], GLYPH["left"], shared_path_ok_doc),
+                (GLYPH["right"], GLYPH["right"], big_clip_layer_doc),
+            ]
+        ),
+    )
+    add_emoji_cmap(
+        font,
+        {
+            0x1F600: "emoji",
+            0x1F601: "left",
+            0x1F602: "right",
+        },
+    )
+    out_budget = os.path.join(FIXTURES, "svg-budget-test.ttf")
+    font.save(out_budget)
+
     # --- Oversized COLR v1 graph fixture ---
     font = TTFont(BASE)
     del font["COLR"]
@@ -540,6 +607,7 @@ def main():
     print(f"wrote {out_svg} ({os.path.getsize(out_svg)} bytes)")
     print(f"wrote {out_shared} ({os.path.getsize(out_shared)} bytes)")
     print(f"wrote {out_defs} ({os.path.getsize(out_defs)} bytes)")
+    print(f"wrote {out_budget} ({os.path.getsize(out_budget)} bytes)")
     print(f"wrote {out_oversized} ({os.path.getsize(out_oversized)} bytes)")
 
 
