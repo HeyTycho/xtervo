@@ -10,6 +10,8 @@ on:
       - "overrides/**"
       - "requirements-docs.txt"
       - "scripts/mkdocs_hooks.py"
+      - "promo/**"
+      - "scripts/build_promo.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -46,6 +48,14 @@ jobs:
 
       - name: Build (English)
         run: mkdocs build --strict -f mkdocs.en.yml
+
+      - name: Install promo homepage
+        run: |
+          python3 scripts/build_promo.py
+          test -f site/index.html
+          test -f site/promo/assets/terminal.png
+          grep -q 'promo/assets/terminal.png' site/index.html
+          grep -q 'promo/styles.css' site/index.html
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
