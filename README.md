@@ -343,9 +343,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   输出之前完成。损坏/缺字段的单个 leaf 历史只丢该 pane，布局与其它窗口继续。
   资源上限：单 leaf 压缩 512 KiB / 解压 8 MiB，整次会话写入 1,000,000 cells /
   恢复解压 32 MiB（跨所有窗口共享），session.json 与 `.bak` 文件 32 MiB；
-  手动重启的 actor 导出/编码在后台逐个进行且有界等待，不阻塞 UI；任一时刻最多
-  一份未编码快照；每个 pane 只占一段有界等待切片，慢 pane 不会饿死后续健康
-  pane；请求携带剩余会话 cell 预算，pane 变宽时 actor 按当前实际尺寸裁剪历史。
+  手动重启的 actor 导出/编码在后台逐个进行且有界等待，不阻塞 UI；每个 pane
+  只占一段有界等待切片，慢 pane 不会饿死后续健康 pane；每次导出前按剩余 leaf
+  从会话 cell 预算预留有界额度作为 `max_cells`（成功编码只扣实际消耗并退回
+  未用部分，超时/失败保守保留），因此所有在途/迟到未编码快照与已编码 cell
+  合计不超过 1,000,000 cells 预算；pane 变宽时 actor 按当前实际尺寸裁剪历史。
   Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
   `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
