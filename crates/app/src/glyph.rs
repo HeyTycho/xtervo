@@ -138,6 +138,13 @@ const FONT_SETS: &[Candidate] = &[
         italic: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf",
         bold_italic: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf",
     },
+    // Freedesktop Flatpak runtime 使用未分发行版的字体目录。
+    Candidate {
+        regular: "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+        bold: "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
+        italic: "/usr/share/fonts/dejavu/DejaVuSansMono-Oblique.ttf",
+        bold_italic: "/usr/share/fonts/dejavu/DejaVuSansMono-BoldOblique.ttf",
+    },
 ];
 
 /// 回退候选按用途分组：缺中文时只碰中文组，缺 emoji 时不会为了找字形去解析
@@ -194,6 +201,22 @@ const FALLBACK_SETS: &[FallbackCandidate] = &[
         color_only: false,
     },
     FallbackCandidate {
+        regular: "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        regular_index: 7,
+        bold_path: Some("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc"),
+        bold_index: 7,
+        group: GROUP_CJK,
+        color_only: false,
+    },
+    FallbackCandidate {
+        regular: "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+        regular_index: 7,
+        bold_path: Some("/usr/share/fonts/noto/NotoSansCJK-Bold.ttc"),
+        bold_index: 7,
+        group: GROUP_CJK,
+        color_only: false,
+    },
+    FallbackCandidate {
         regular: "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         regular_index: 1, // WenQuanYi Zen Hei Mono
         bold_path: None,
@@ -219,10 +242,26 @@ const FALLBACK_SETS: &[FallbackCandidate] = &[
         group: GROUP_SYMBOL,
         color_only: false,
     },
+    FallbackCandidate {
+        regular: "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        regular_index: 0,
+        bold_path: None,
+        bold_index: 0,
+        group: GROUP_SYMBOL,
+        color_only: false,
+    },
     // DejaVuSerif 补少量 DejaVuSans/Symbols2 没有的几何/箭头符号（如 U+2922 ⤢，
     // dsh-tui 侧栏展开按钮）；只在前面候选缺字时按需解析。
     FallbackCandidate {
         regular: "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        regular_index: 0,
+        bold_path: None,
+        bold_index: 0,
+        group: GROUP_SYMBOL,
+        color_only: false,
+    },
+    FallbackCandidate {
+        regular: "/usr/share/fonts/dejavu/DejaVuSerif.ttf",
         regular_index: 0,
         bold_path: None,
         bold_index: 0,
