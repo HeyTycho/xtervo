@@ -58,8 +58,12 @@ COLR v0 + CPAL layered outlines are rendered on both CPU and GPU paths, and
 CBDT/CBLC/sbix PNG bitmaps (Noto Color Emoji) are supported (disable with
 `XTERVO_COLOR_EMOJI=0`). Ligature shaping is opt-in (`XTERVO_GPU_LIGATURES=1`,
 `XTERVO_CPU_LIGATURES=1`); custom font selection from the UI is not supported yet.
-COLR v1 paint graphs and SVG color glyphs still fall back to
-monochrome/placeholder.
+COLR v1 paint graphs and OpenType `SVG ` table color glyphs are rendered through
+the shared CPU/GPU rasterizer (palette 0; bounded SVG documents with gzip support,
+no `<text>`, embedded images or external resources). SVG `<text>`/embedded
+images and a few COLR v1 edge cases (negative normalized radial radii, variable
+axis instances) still fall back to monochrome/placeholder. See
+`docs/FONT_FALLBACK.md`.
 
 ## Input methods (IME)
 

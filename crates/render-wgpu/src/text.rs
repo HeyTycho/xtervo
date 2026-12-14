@@ -265,7 +265,7 @@ pub struct FrameStats {
     pub searched_cells: u64,
     /// Hollow fallback boxes drawn when even the `?` marker is unavailable.
     pub placeholder_quads: u64,
-    /// Color glyphs (COLR v0 / color bitmaps) drawn from the RGBA color atlas.
+    /// Color glyphs (COLR v0/v1, SVG, color bitmaps) drawn from the RGBA color atlas.
     pub color_glyphs: u64,
     /// `queue.write_texture` calls into the lazy RGBA color atlas this frame.
     pub atlas_color_uploads: u64,
@@ -1163,7 +1163,7 @@ fn build_frame(
                         let x = x0 + advance_index as f32 * layout.cell_width;
                         advance_index += cells as i32;
 
-                        // Color glyphs (COLR v0 / CBDT/sbix): only emoji code
+                        // Color glyphs (COLR v0/v1, SVG, CBDT/sbix): only emoji code
                         // points (and VS16 geometric arrows) probe the color
                         // chain, matching the CPU renderer. Failure falls
                         // through to the established monochrome path.

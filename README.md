@@ -291,8 +291,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 > 截至 2026-12-14：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
 > atlas、滚动历史/屏幕恢复 v3）；**3 项部分完成**：连字 shaping + COLR/SVG
-> （A/B/C 已落地，COLR v1/SVG 未做）、IME 矩阵（Ubuntu KVM Wayland
-> fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
+> （A/B/C/D 已落地：shaping 默认关闭；COLR v0/v1 与有界 SVG 子集已支持，
+> SVG 文本/内嵌位图与 COLR v1 少数边界见 `docs/FONT_FALLBACK.md`）、IME
+> 矩阵（Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
 > 验签已验证，账号发布与 Flatpak 构建未做）；原生 Wayland 跨窗口 DnD 仍受
 > winit/Slint 上游限制（有决策文档与默认关闭的同进程近似）。其余条目是平台
 > 边界或已实现行为说明，不是待办。
@@ -316,10 +317,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）。GPU-native 路径可用
   `XTERVO_GPU_LIGATURES=1` 开启主字体 ASCII 连字 shaping（默认关；关闭时与
   逐字符路径逐字节一致）；CPU 回退路径提供同样的可选主字体 shaping（默认关），
-  用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR v0 与
-  CBDT/CBLC/sbix PNG 彩色 emoji 已支持（GPU 使用独立、按需分配的 RGBA color
-  atlas，默认总常驻 8 MiB；`XTERVO_COLOR_EMOJI=0` 可关）；**COLR v1 paint graph
-  与 SVG 尚未实现**，仍回落单色/占位。
+  用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR v0/v1、
+  有界 `SVG ` 表子集与 CBDT/CBLC/sbix PNG 彩色 emoji 已支持（GPU 使用独立、
+  按需分配的 RGBA color atlas，默认总常驻 8 MiB；`XTERVO_COLOR_EMOJI=0` 可关）；
+  SVG `<text>`/内嵌位图以及 COLR v1 负半径径向渐变等边界回落单色/占位（详见
+  `docs/FONT_FALLBACK.md`）。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
   fcitx5 RIME（luna_pinyin）、ibus-libpinyin 与 X11 fcitx5 XIM（pinyin/RIME）也已单独回归，

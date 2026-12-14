@@ -2631,6 +2631,51 @@ fn shaping_keeps_wide_cjk_combining_and_fallback_cells_unchanged() {
 }
 
 const COLR_V0_FIXTURE: &[u8] = include_bytes!("fixtures/colr-v0-test.ttf");
+const COLR_V1_FIXTURE: &[u8] = include_bytes!("fixtures/colr-v1-test.ttf");
+const SVG_FIXTURE: &[u8] = include_bytes!("fixtures/svg-test.ttf");
+
+#[derive(Default, Debug)]
+struct ColorPixelCounts {
+    red: usize,
+    blue: usize,
+    white: usize,
+    magenta: usize,
+    green: usize,
+    yellow: usize,
+    colored: usize,
+}
+
+fn color_pixel_counts(pixels: &[u8]) -> ColorPixelCounts {
+    let mut counts = ColorPixelCounts::default();
+    for px in pixels.chunks_exact(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let (r, g, b) = (px[0], px[1], px[2]);
+        if r > 180 && g < 70 && b < 70 {
+            counts.red += 1;
+        }
+        if b > 180 && r < 70 && g < 70 {
+            counts.blue += 1;
+        }
+        if r > 200 && g > 200 && b > 200 {
+            counts.white += 1;
+        }
+        if r > 180 && b > 180 && g < 80 {
+            counts.magenta += 1;
+        }
+        if g > 180 && r < 70 && b < 70 {
+            counts.green += 1;
+        }
+        if r > 180 && g > 180 && b < 80 {
+            counts.yellow += 1;
+        }
+        if r.abs_diff(g) > 16 || g.abs_diff(b) > 16 || r.abs_diff(b) > 16 {
+            counts.colored += 1;
+        }
+    }
+    counts
+}
 
 fn fixture_with_font_bytes(
     width: u32,
@@ -2692,7 +2737,11 @@ fn colr_v0_glyph_renders_rgba_color_on_gpu_and_matches_reference() {
         AtlasConfig::default(),
     );
     assert!(fixture.renderer.atlas().color_enabled());
-    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0, "lazy before first color glyph");
+    assert_eq!(
+        fixture.renderer.atlas().color_gpu_bytes(),
+        0,
+        "lazy before first color glyph"
+    );
     let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
     let cell_w = text_layout.cell_width;
     let cell_h = text_layout.cell_height;
@@ -2726,11 +2775,16 @@ fn colr_v0_glyph_renders_rgba_color_on_gpu_and_matches_reference() {
         .render_with_geometry(&fixture.target, CLEAR, &[section])
         .expect("render COLR v0 frame");
     assert_eq!(stats.color_glyphs, 1);
-    assert_eq!(stats.glyph_quads, 1, "one RGBA color quad, no mono outline quad");
+    assert_eq!(
+        stats.glyph_quads, 1,
+        "one RGBA color quad, no mono outline quad"
+    );
     assert_eq!(stats.atlas_color_uploads, 1);
     assert_eq!(
         stats.atlas_color_uploaded_bytes,
-        u64::from(geometry.glyphs[0].rect[2] as u32) * u64::from(geometry.glyphs[0].rect[3] as u32) * 4,
+        u64::from(geometry.glyphs[0].rect[2] as u32)
+            * u64::from(geometry.glyphs[0].rect[3] as u32)
+            * 4,
         "upload is the glyph rectangle, never the atlas/framebuffer"
     );
     assert_eq!(geometry.glyphs[0].color_mode, 1);
@@ -2852,12 +2906,14 @@ fn color_disabled_keeps_r8_path_and_non_color_pixels_unchanged() {
     );
     assert_eq!(stats_e.atlas_gpu_bytes, 4 * 1024 * 1024);
     assert_eq!(stats_d.atlas_gpu_bytes, 4 * 1024 * 1024);
-    let pixels_e =
-        read_target_rgba8(&enabled.gpu.device, &enabled.gpu.queue, &enabled.target)
-            .expect("read ascii enabled");
+    let pixels_e = read_target_rgba8(&enabled.gpu.device, &enabled.gpu.queue, &enabled.target)
+        .expect("read ascii enabled");
     let pixels_d = read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
         .expect("read ascii disabled");
-    assert_eq!(pixels_e, pixels_d, "non-color path must stay byte-identical");
+    assert_eq!(
+        pixels_e, pixels_d,
+        "non-color path must stay byte-identical"
+    );
 
     // Emoji with color disabled: no RGBA color atlas, no color quads, no
     // red/blue fixture colors. The empty outline (or placeholder) falls back.
@@ -2916,7 +2972,11 @@ fn color_atlas_budget_and_oversized_glyph_fallback() {
     ));
     let stats = small
         .renderer
-        .render(&small.target, CLEAR, &[TextSection::new(&batch, text_layout)])
+        .render(
+            &small.target,
+            CLEAR,
+            &[TextSection::new(&batch, text_layout)],
+        )
         .expect("render small color atlas");
     assert_eq!(stats.color_glyphs, 1);
     assert_eq!(small.renderer.atlas().color_pages_capacity(), 1);
@@ -2999,7 +3059,6 @@ fn cbdt_color_emoji_renders_through_gpu_color_atlas() {
     assert_tight_match(&diff, "cbdt color emoji");
 }
 
-
 /// Small multi-page color atlas: filling both pages and allocating a third
 /// color glyph recycles the least-recently-used unpinned page and drops its
 /// directory entries/CPU mirror, while the reference stays consistent.
@@ -3020,12 +3079,8 @@ fn color_atlas_evicts_lru_page_and_reference_stays_consistent() {
         eprintln!("skip: no DejaVu Sans Mono installed");
         return;
     };
-    let mut fixture = fixture_with_font(
-        96,
-        64,
-        &font,
-        AtlasConfig::new(32, 32).with_color_pages(2),
-    );
+    let mut fixture =
+        fixture_with_font(96, 64, &font, AtlasConfig::new(32, 32).with_color_pages(2));
     // 24px DejaVu cell box fits 28x26 bitmaps inside 32x32 => one per page.
     let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
     for ch in ['\u{1F600}', '\u{1F601}', '\u{1F602}'] {
@@ -3068,8 +3123,8 @@ fn color_atlas_evicts_lru_page_and_reference_stays_consistent() {
             &geometry,
             fixture.renderer.atlas(),
         );
-        let diff = compare_rgba(96, 64, &reference.rgba, &gpu_pixels)
-            .expect("eviction reference compare");
+        let diff =
+            compare_rgba(96, 64, &reference.rgba, &gpu_pixels).expect("eviction reference compare");
         assert_tight_match(&diff, &format!("color eviction {ch:?}"));
     }
     assert_eq!(fixture.renderer.atlas().color_pages_capacity(), 2);
@@ -3083,4 +3138,491 @@ fn color_atlas_evicts_lru_page_and_reference_stays_consistent() {
         fixture.renderer.atlas().color_cached_glyph_count() <= 2,
         "evicted color page entries must be dropped from the directory"
     );
+}
+
+/// Slice D: COLR v1 paint graphs (solid layers, linear/radial/sweep
+/// gradients, translate transform, Screen composite) render RGBA on the GPU
+/// from the shared color atlas, match the CPU reference, stay inside the cell
+/// box, cache across frames, and never leak into neighboring cells.
+#[test]
+fn colr_v1_paints_render_rgba_on_gpu_and_match_reference() {
+    let mut fixture = fixture_with_font_bytes(
+        96,
+        64,
+        COLR_V1_FIXTURE.to_vec(),
+        "colr-v1-test.ttf",
+        AtlasConfig::default(),
+    );
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0);
+
+    for (ch, label) in [
+        ('\u{1F600}', "solid-layers"),
+        ('\u{1F601}', "linear-gradient-clip"),
+        ('\u{1F602}', "translate-screen-composite"),
+        ('\u{1F603}', "radial-gradient"),
+        ('\u{1F604}', "sweep-gradient"),
+    ] {
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide: true,
+                ..TextAttributes::default()
+            },
+        ));
+        batch.push(cell(
+            0,
+            1,
+            "",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide_spacer: true,
+                ..TextAttributes::default()
+            },
+        ));
+        let section = TextSection::new(&batch, text_layout);
+        let (stats, geometry) = fixture
+            .renderer
+            .render_with_geometry(&fixture.target, CLEAR, &[section])
+            .expect("render COLR v1 frame");
+        assert_eq!(stats.color_glyphs, 1, "{label}: color glyph row");
+        assert_eq!(stats.glyph_quads, 1, "{label}: one RGBA color quad");
+        assert_eq!(stats.atlas_color_uploads, 1, "{label}: initial upload");
+        assert!(
+            geometry.glyphs.iter().all(|g| g.color_mode == 1),
+            "{label}: instances must sample the color atlas"
+        );
+        assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 4 * 1024 * 1024);
+
+        let gpu_pixels =
+            read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                .expect("read COLR v1 frame");
+        let counts = color_pixel_counts(&gpu_pixels);
+        match ch {
+            '\u{1F600}' => {
+                assert!(counts.red > 10, "{label}: red layer missing: {counts:?}");
+                assert!(counts.blue > 10, "{label}: blue layer missing: {counts:?}");
+                assert!(
+                    counts.white > 0,
+                    "{label}: white overlay missing: {counts:?}"
+                );
+            }
+            '\u{1F601}' => {
+                assert!(
+                    counts.red > 0 && counts.blue > 0,
+                    "{label}: gradient ends missing: {counts:?}"
+                );
+                assert!(
+                    counts.colored > 10,
+                    "{label}: gradient interpolation missing: {counts:?}"
+                );
+            }
+            '\u{1F602}' => {
+                assert!(counts.red > 0, "{label}: backdrop missing: {counts:?}");
+                assert!(
+                    counts.magenta > 0,
+                    "{label}: Screen overlap magenta missing: {counts:?}"
+                );
+            }
+            '\u{1F603}' => {
+                assert!(
+                    counts.red > 0 && counts.blue > 0,
+                    "{label}: radial gradient missing: {counts:?}"
+                );
+            }
+            '\u{1F604}' => {
+                assert!(
+                    counts.red > 0 && counts.blue > 0,
+                    "{label}: sweep gradient missing: {counts:?}"
+                );
+            }
+            _ => unreachable!(),
+        }
+
+        // Stay inside the two-cell glyph box (no leak right or below).
+        let gx = (2.0 * cell_w).ceil() as usize;
+        let gy = (cell_h.ceil() as usize).min(64);
+        for y in 0..64usize {
+            for x in 0..96usize {
+                if x < gx && y < gy {
+                    continue;
+                }
+                let off = (y * 96 + x) * 4;
+                assert_eq!(
+                    &gpu_pixels[off..off + 3],
+                    &CLEAR[..3],
+                    "{label}: color glyph leaked at ({x},{y})"
+                );
+            }
+        }
+
+        let reference = rasterize_reference(
+            fixture.target.size().width,
+            fixture.target.size().height,
+            CLEAR,
+            &geometry,
+            fixture.renderer.atlas(),
+        );
+        let diff =
+            compare_rgba(96, 64, &reference.rgba, &gpu_pixels).expect("COLR v1 reference compare");
+        assert_tight_match(&diff, label);
+        assert!(
+            reference.glyph_pixels > 5,
+            "{label}: CPU reference touched no color pixels"
+        );
+
+        if label == "solid-layers" {
+            let (stats2, _) = fixture
+                .renderer
+                .render_with_geometry(&fixture.target, CLEAR, &[section])
+                .expect("second COLR v1 frame");
+            assert_eq!(stats2.color_glyphs, 1);
+            assert_eq!(
+                stats2.atlas_color_uploads, 0,
+                "cached glyph must not re-upload"
+            );
+            let again = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                .expect("read second COLR v1 frame");
+            assert_eq!(gpu_pixels, again);
+        }
+    }
+    assert_eq!(fixture.renderer.atlas().color_cached_glyph_count(), 5);
+}
+
+/// Slice D: OpenType `SVG ` documents (plain and gzip) render through resvg
+/// into the shared RGBA color atlas, match the CPU reference, stay inside the
+/// cell box, and malformed docs/disabled color fall back safely.
+#[test]
+fn svg_glyphs_render_rgba_on_gpu_and_malformed_or_disabled_fall_back() {
+    let mut fixture = fixture_with_font_bytes(
+        96,
+        64,
+        SVG_FIXTURE.to_vec(),
+        "svg-test.ttf",
+        AtlasConfig::default(),
+    );
+    let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+    assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0);
+
+    for (ch, label) in [('\u{1F600}', "plain"), ('\u{1F602}', "gzip")] {
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide: true,
+                ..TextAttributes::default()
+            },
+        ));
+        batch.push(cell(
+            0,
+            1,
+            "",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide_spacer: true,
+                ..TextAttributes::default()
+            },
+        ));
+        let section = TextSection::new(&batch, text_layout);
+        let (stats, geometry) = fixture
+            .renderer
+            .render_with_geometry(&fixture.target, CLEAR, &[section])
+            .expect("render SVG frame");
+        assert_eq!(stats.color_glyphs, 1, "{label}: color glyph row");
+        assert_eq!(stats.glyph_quads, 1);
+        assert_eq!(stats.atlas_color_uploads, 1);
+        assert!(geometry.glyphs.iter().all(|g| g.color_mode == 1));
+        let gpu_pixels =
+            read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                .expect("read SVG frame");
+        let counts = color_pixel_counts(&gpu_pixels);
+        if ch == '\u{1F600}' {
+            assert!(counts.red > 50, "{label}: SVG red half missing: {counts:?}");
+            assert!(
+                counts.blue > 50,
+                "{label}: SVG blue half missing: {counts:?}"
+            );
+            assert!(
+                counts.white > 0,
+                "{label}: SVG white circle missing: {counts:?}"
+            );
+        } else {
+            assert!(
+                counts.yellow > 50,
+                "{label}: SVGZ yellow missing: {counts:?}"
+            );
+            assert!(
+                counts.magenta > 10,
+                "{label}: SVGZ magenta missing: {counts:?}"
+            );
+        }
+        let gx = (2.0 * cell_w).ceil() as usize;
+        let gy = (cell_h.ceil() as usize).min(64);
+        for y in 0..64usize {
+            for x in 0..96usize {
+                if x < gx && y < gy {
+                    continue;
+                }
+                let off = (y * 96 + x) * 4;
+                assert_eq!(
+                    &gpu_pixels[off..off + 3],
+                    &CLEAR[..3],
+                    "{label}: SVG glyph leaked at ({x},{y})"
+                );
+            }
+        }
+        let reference = rasterize_reference(
+            fixture.target.size().width,
+            fixture.target.size().height,
+            CLEAR,
+            &geometry,
+            fixture.renderer.atlas(),
+        );
+        let diff =
+            compare_rgba(96, 64, &reference.rgba, &gpu_pixels).expect("SVG reference compare");
+        assert_tight_match(&diff, label);
+        assert!(reference.glyph_pixels > 5);
+    }
+    assert_eq!(fixture.renderer.atlas().color_cached_glyph_count(), 2);
+
+    // Malformed SVG document: no color quad/atlas allocation; U+1F601 has a
+    // real outline in the fixture (gid 4) so the monochrome fallback draws it.
+    // Corrupt the second SVG document (gid 4 / U+1F601) while leaving the
+    // first document (gid 3) intact.
+    let mut broken = SVG_FIXTURE.to_vec();
+    let mut positions = broken
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"<svg")
+        .map(|(i, _)| i);
+    positions.next();
+    let pos = positions.next().expect("fixture contains second <svg");
+    broken[pos + 1] = b'x';
+    let mut malformed =
+        fixture_with_font_bytes(96, 64, broken, "broken-svg.ttf", AtlasConfig::default());
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "\u{1F601}",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    batch.push(cell(
+        0,
+        1,
+        "",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes {
+            wide_spacer: true,
+            ..TextAttributes::default()
+        },
+    ));
+    let section = TextSection::new(&batch, text_layout);
+    let (stats, geometry) = malformed
+        .renderer
+        .render_with_geometry(&malformed.target, CLEAR, &[section])
+        .expect("render malformed SVG fallback");
+    assert_eq!(stats.color_glyphs, 0);
+    assert_eq!(malformed.renderer.atlas().color_gpu_bytes(), 0);
+    assert!(geometry.glyphs.iter().all(|g| g.color_mode == 0));
+    let pixels = read_target_rgba8(
+        &malformed.gpu.device,
+        &malformed.gpu.queue,
+        &malformed.target,
+    )
+    .expect("read malformed SVG fallback");
+    let counts = color_pixel_counts(&pixels);
+    assert_eq!(
+        counts.colored, 0,
+        "malformed SVG fallback must stay monochrome"
+    );
+    let cell_box_non_clear = pixels
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(i, px)| {
+            let x = (i % 96) as usize;
+            let y = (i / 96) as usize;
+            x < (2.0 * cell_w).ceil() as usize
+                && y < (cell_h.ceil() as usize).min(64)
+                && px[..3] != CLEAR[..3]
+        })
+        .count();
+    assert!(
+        cell_box_non_clear > 0,
+        "malformed SVG font should still draw its monochrome outline fallback"
+    );
+}
+
+/// Disabled color and tiny color-atlas budgets behave the same for the new
+/// COLR v1 and SVG fixtures: no RGBA allocation and safe monochrome fallback.
+#[test]
+fn colr_v1_and_svg_respect_color_disabled_and_atlas_budget() {
+    for (bytes, name, ch) in [
+        (COLR_V1_FIXTURE, "colr-v1-test.ttf", '\u{1F600}'),
+        (SVG_FIXTURE, "svg-test.ttf", '\u{1F600}'),
+    ] {
+        let mut disabled = fixture_with_font_bytes(
+            96,
+            64,
+            bytes.to_vec(),
+            name,
+            AtlasConfig::default().with_color_emoji(false),
+        );
+        let text_layout = layout(&disabled.renderer, 24, 0.0, 0.0);
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            &ch.to_string(),
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide: true,
+                ..TextAttributes::default()
+            },
+        ));
+        batch.push(cell(
+            0,
+            1,
+            "",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes {
+                wide_spacer: true,
+                ..TextAttributes::default()
+            },
+        ));
+        let section = TextSection::new(&batch, text_layout);
+        let (stats, geometry) = disabled
+            .renderer
+            .render_with_geometry(&disabled.target, CLEAR, &[section])
+            .expect("render disabled color fixture");
+        assert_eq!(stats.color_glyphs, 0, "{name}: disabled color");
+        assert_eq!(
+            disabled.renderer.atlas().color_gpu_bytes(),
+            0,
+            "{name}: no RGBA atlas"
+        );
+        assert!(geometry.glyphs.iter().all(|g| g.color_mode == 0));
+        let pixels = read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
+            .expect("read disabled color fixture");
+        let counts = color_pixel_counts(&pixels);
+        assert_eq!(
+            counts.colored, 0,
+            "{name}: disabled color stayed monochrome"
+        );
+
+        let mut tiny =
+            fixture_with_font_bytes(96, 64, bytes.to_vec(), name, AtlasConfig::new(8, 8));
+        let text_layout = layout(&tiny.renderer, 24, 0.0, 0.0);
+        let section = TextSection::new(&batch, text_layout);
+        let stats = tiny
+            .renderer
+            .render(&tiny.target, CLEAR, &[section])
+            .expect("render oversized color glyph");
+        assert_eq!(stats.color_glyphs, 0, "{name}: oversized glyph falls back");
+        assert_eq!(
+            tiny.renderer.atlas().color_gpu_bytes(),
+            0,
+            "{name}: no atlas allocated"
+        );
+    }
+}
+
+/// Synthetic Slice D fixtures exercise the shared color-atlas whole-page LRU
+/// eviction (no dependency on host Noto Color Emoji): one 32x32 color page
+/// holds one rendered glyph, so the second glyph recycles the unpinned page.
+#[test]
+fn colr_v1_and_svg_color_atlas_evicts_lru_synthetic_pages() {
+    for (bytes, name) in [
+        (COLR_V1_FIXTURE, "colr-v1-test.ttf"),
+        (SVG_FIXTURE, "svg-test.ttf"),
+    ] {
+        let mut fixture = fixture_with_font_bytes(
+            96,
+            64,
+            bytes.to_vec(),
+            name,
+            AtlasConfig::new(32, 32).with_color_pages(1),
+        );
+        let text_layout = layout(&fixture.renderer, 24, 0.0, 0.0);
+        for ch in ['\u{1F600}', '\u{1F601}'] {
+            let mut batch = TextBatch::new(1);
+            batch.push(cell(
+                0,
+                0,
+                &ch.to_string(),
+                0x00ff_ffff,
+                CLEAR_RGB,
+                TextAttributes {
+                    wide: true,
+                    ..TextAttributes::default()
+                },
+            ));
+            batch.push(cell(
+                0,
+                1,
+                "",
+                0x00ff_ffff,
+                CLEAR_RGB,
+                TextAttributes {
+                    wide_spacer: true,
+                    ..TextAttributes::default()
+                },
+            ));
+            let section = TextSection::new(&batch, text_layout);
+            let (stats, geometry) = fixture
+                .renderer
+                .render_with_geometry(&fixture.target, CLEAR, &[section])
+                .expect("render synthetic LRU frame");
+            assert_eq!(stats.color_glyphs, 1, "{name}/{ch:?}: rendered color glyph");
+            assert!(geometry.glyphs.iter().all(|g| g.color_mode == 1));
+            let gpu_pixels =
+                read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+                    .expect("read synthetic LRU frame");
+            let reference = rasterize_reference(
+                fixture.target.size().width,
+                fixture.target.size().height,
+                CLEAR,
+                &geometry,
+                fixture.renderer.atlas(),
+            );
+            let diff = compare_rgba(96, 64, &reference.rgba, &gpu_pixels)
+                .expect("synthetic LRU reference compare");
+            assert_tight_match(&diff, &format!("{name} eviction {ch:?}"));
+        }
+        let atlas = fixture.renderer.atlas();
+        assert_eq!(atlas.color_pages_capacity(), 1);
+        assert_eq!(atlas.color_pages_active(), 1);
+        assert_eq!(atlas.color_gpu_bytes(), 32 * 32 * 4);
+        assert!(
+            atlas.color_page_evictions() >= 1,
+            "{name}: second glyph should evict the unpinned color page"
+        );
+        assert!(
+            atlas.color_cached_glyph_count() <= 1,
+            "{name}: evicted color page entries must be dropped"
+        );
+    }
 }

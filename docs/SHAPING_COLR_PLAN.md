@@ -4,7 +4,10 @@
 `agent/shaping-cpu`）已实现，均默认关闭**；**Slice C（分支 `agent/color-atlas`）
 已实现（COLR v0 + CBDT/CBLC/sbix PNG 彩色字形，CPU/GPU 共用 COLR v0
 光栅器；默认开启，`XTERVO_COLOR_EMOJI=0/off/false/no` 可关；独立 lazy RGBA
-color atlas，默认非彩色仍为 4 MiB R8）**；**Slice D（COLR v1 / SVG）未开工**。
+color atlas，默认非彩色仍为 4 MiB R8）**；**Slice D（分支
+`agent/colr-slice-d`）已实现 COLR v1 paint graph 与 OpenType `SVG ` 表彩色
+字形（CPU/GPU 共用 `render-wgpu::color` 光栅器，沿用同一 lazy RGBA color
+atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
 这是一次渲染核心
 改动，不是单点 bugfix；按 AGENTS 规则应 18:00 后成块做，且需要 CPU/GPU 两条渲染
 路径同时验收。
@@ -137,6 +140,77 @@ color atlas，默认非彩色仍为 4 MiB R8）**；**Slice D（COLR v1 / SVG）
   `.logs/soak/color-atlas-2m/{report.md,samples.csv,summary.json}`（gitignored）。
   未跑 15m/30m release soak，2m 结论只作当前门禁参考。
 
+### Slice D 实现记录（2026-12-14，分支 `agent/colr-slice-d`）
+
+- 依赖（全部来自离线 registry cache/lockfile，`CARGO_NET_OFFLINE=true`）：
+  `render-wgpu` 增加直接依赖 `skrifa 0.44.0`（只启用 `std`）、
+  `tiny-skia 0.12.0`、`resvg 0.48.1`（`default-features = false`，禁用
+  svgz/text/system-fonts/raster-images）、`flate2 1`（rust_backend，用于有界
+  gzip 解压）；Cargo.lock 只给 `xtervo-render-wgpu` 增加依赖边。
+- 共享光栅器（`crates/render-wgpu/src/color.rs`）：
+  - **COLR v1**：`rasterize_colr_v1` 用 skrifa `ColorGlyph`/`ColorPainter` 遍历
+    paint graph（含 CPAL palette 0；要求 CPAL/palette 0 非空），两遍：先
+    `BoundsPainter` 在 font units 求几何 bounds，再按 `cell_h/upem` 计算像素
+    尺寸（shrink-only fit 到 1/2 格并居中），用 `ColrV1Painter` + tiny-skia 渲染
+    straight-alpha RGBA。支持 PaintSolid、PaintLinear/Radial/SweepGradient、
+    PaintTransform/Translate/Scale(+AroundCenter/Uniform)/Rotate/Skew、ClipGlyph/
+    ClipBox、PaintColrLayers/ColrGlyph、PaintComposite + 全部标准 blend modes。
+    `palette_index == 0xFFFF` 与越界索引回落白色前景（沿用 Slice C 语义）。
+    资源有界：画布边 2048、2048 paint 回调、层深 16、clip 32、渐变 stop 256、
+    总层像素 8M、像素工作量 64M；畸形/循环/深度超限/非有限值/负半径径向渐变
+    返回 `None` 走单色回退（不冒充完整 COLR v1 边缘情况）。
+  - **SVG**：`rasterize_svg` 用 `ttf-parser` 读 `SVG ` 表文档记录 →
+    `decode_svg_document` 校验 raw ≤256 KiB、可选 gzip 有界解压 ≤512 KiB、
+    UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → `usvg::Tree::from_data`（禁用
+    text/system-fonts/raster-images，并将 `ImageHrefResolver` 的 data/string
+    resolver 都设为拒绝，避免读本地文件或解码内嵌位图）→ 按 SVG 文档尺寸
+    等比 shrink-only fit 到 1/2 格（边 ≤2048）→ `resvg::render` 到 tiny-skia
+    Pixmap → `take_demultiplied()` 得到 straight-alpha RGBA → 共用
+    `finish_color_image`。缺表/畸形 XML/坏 gzip/无可见像素/超限返回 `None`。
+  - 路由：`rasterize_color_glyph` 按 COLR（v0 或 v1）→ SVG → 彩色位图尝试；
+    `has_color_support` 识别 COLR v0/v1 与 `SVG ` 表；失败/空结果返回 `None`
+    保持单色/占位兜底。
+- CPU 接入（`crates/app/src/glyph.rs`）：`ColorFace` 增加 `has_colr_v1`/
+  `has_svg` 探测，`ColorRaster::Shared(ColorGlyphImage)` 复用共享
+  `rasterize_colr_v0/v1/svg`；保留原 CPU COLR v0、PNG/预乘 BGRA 位图路径与
+  `color_map` 缓存（键仍为 `(char, span)`，忽略样式）。
+- 测试 fixture：提交合成 `crates/render-wgpu/tests/fixtures/colr-v1-test.ttf`
+  （基于 colr-v0 fixture 的 glyf/CPAL，U+1F600 solid layers、U+1F601 linear
+  gradient+clip box、U+1F602 translate+Screen composite、U+1F603 radial
+  gradient、U+1F604 sweep gradient）与 `svg-test.ttf`（U+1F600 plain SVG 红/蓝/
+  白、U+1F601 plain green（畸形目标，有真实轮廓供单色回落）、U+1F602 gzip SVG
+  黄/洋红），生成脚本 `scripts/gen_color_fixtures.py`。
+- 测试：`render-wgpu` `color.rs` 新增 5 个单测（COLR v1 全部 paint 类型/像素、
+  palette 0/前景白色语义、SVG plain+gzip 与畸形、`decode_svg_document` 大小/
+  DTD/gzip bomb 边界、畸形/截断 COLR v1 不 panic）；`gpu_text.rs` 新增 4 例
+  （COLR v1 5 个 paint GPU RGBA + CPU reference 逐像素/tight match + 缓存不重传
+  + 邻格不溢出；SVG plain/gzip GPU+reference+畸形回落单色+禁用 color R8-only；
+  COLR v1/SVG 关闭 color 与 8×8 atlas 超限回落；32×32×1 页合成 fixture LRU
+  驱逐 + reference 一致）；`app` 新增 COLR v1/SVG CPU 共享逐像素一致与缓存、
+  CPU 渲染彩色像素/邻格裁剪、畸形 SVG 单色回落测试；全量 `gpu_text`
+  32 例与 app color/emoji/colr/svg/ligature/shape/damage/selection 定向测试顺序
+  通过；`gpu_images` 10 例通过。
+- 2m soak 证据（2026-12-14 21:31–21:33，最终代码二进制；`DURATION=2m
+  SOAK_DISPLAY=:146 XTERVO_SINGLE_INSTANCE=0 BIN=$PWD/target/debug/xtervo
+  SOAK_OUT=$PWD/.logs/soak/color-slice-d-2m-final ./scripts/soak.sh`；debug
+  二进制 sha256 `7997b69f…`，Xvfb + `winit-software`；因沙盒内
+  `/run/user/1000` 只读跳过单实例目录，未改 soak 阈值/脚本）：verdict
+  **PASS**，实际 122s / 7 cycles / 12 samples；预热后 RSS 423.2 → 450.0
+  MiB（+26.8 MiB，debug 短跑触发脚本增长 WARN）、PSS 414.8 → 441.2 MiB
+  （峰值 474.2）、threads 111 → 111、FD 119 → 119、PTY 子进程 25 → 25、
+  fatal=0；每 cycle emoji/宽字符/组合字符与 Sixel/IIP 覆盖正常；日志 error
+  1 条为 `[maximize] ... error=None` 误报，Xvfb error 1 条（非 root 无法创建
+  /tmp/.X11-unix）。证据在 worktree
+  `.logs/soak/color-slice-d-2m-final/{report.md,samples.csv,summary.json}`
+  （gitignored）。未跑 15m/30m release soak，2m 结论只作当前门禁参考。
+- 仍未做 / 明确缺口：SVG `<text>`、内嵌位图（data URL）与外链/图片资源不渲染
+  （安全禁用）；COLR v1 仅默认 variation location，无用户可变轴实例；skrifa
+  规范化后 `r0/r1 < 0` 的径向渐变截断插值不实现，返回 `None` 回落单色；COLR
+  v1 无 clip 的根级 `fill` 按无界几何忽略（与 usvg 行为一致，无像素则回落）；
+  `0xFFFF` 仍用白色而非终端前景色；超出资源上限的复杂大字体会回落单色；未跑
+  混合 ligature+CJK+COLR v0/v1+SVG 单帧验收与 15m/30m release soak；`config.toml`
+  仍无彩色/字体字段。
+
 ## 1. 今天的真实边界
 
 现有 GPU 文字路径（`crates/render-wgpu/src/text.rs`）按 **cell.text 逐字符**：
@@ -200,15 +274,20 @@ color atlas，默认非彩色仍为 4 MiB R8）**；**Slice D（COLR v1 / SVG）
 - 内联 emoji 的内存预算、page LRU、damage 像素测试；默认页数内存从 4 MiB
   变 16 MiB，需要重新门禁。
 
-### Slice D — COLR v1 / SVG
+### Slice D — COLR v1 / SVG ✅（COLR v1 paint graph + 有界 SVG 子集；边界见实现记录）
 
 - COLR v1：skrifa `ColorGlyph` paint graph（solid/gradient/transform/composite），
   或继续用 swash 的新 API；若实现成本过高，单独 feature gate，不能把 v0 当
-  “全部 COLR”。
+  “全部 COLR”。（已用 skrifa ColorPainter + tiny-skia 实现上述 paint 类型；
+  负半径径向渐变/可变轴实例等边界见上）
 - SVG：从 `SVG ` 表取 gzip SVG doc，用 resvg 渲染到 RGBA，再进 atlas；
-  需要限制 doc 大小/复杂度，避免恶意字体。
+  需要限制 doc 大小/复杂度，避免恶意字体。（已实现对 raw/gzip 文档的有界
+  解析与渲染，禁用 text/内嵌与外链图片；`SVG ` 表本身按 ttf-parser 读取，
+  文档可为 plain 或 gzip，遵守 256 KiB raw/512 KiB 解压/输出像素上限）
 - 验收：混合文本（ASCII 连字 + CJK + COLR v0/v1 + SVG emoji）在 CPU/GPU
-  两条路径的像素差/ink IoU；15m soak RSS 预算。
+  两条路径的像素差/ink IoU；15m soak RSS 预算。（各来源已分别有合成 fixture
+  的 GPU reference + CPU 共享逐字节/渲染测试；单帧混合 ligature+CJK+COLR v0/v1
+  +SVG 验收与 15m release soak 仍未跑）
 
 ## 4. 风险与顺序
 
