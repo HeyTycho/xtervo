@@ -1,0 +1,108 @@
+Date: 2026-12-14 (Asia/Shanghai)
+Harness: scripts/e2e_wayland_sway.sh (new, branch agent/ime-sway, based on 485028a)
+Guest: Debian GNU/Linux 12 (bookworm), kernel 6.1.0-58-cloud-amd64, KVM guest xtervo-debian (SSH port 2223)
+Session: headless sway, xwayland disable:
+  WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+  WLR_HEADLESS_OUTPUTS=1 WLR_NO_HARDWARE_CURSORS=1
+  output HEADLESS-1 resolution 1280x800
+  private XDG_RUNTIME_DIR/HOME/XDG_CONFIG_HOME/XDG_CACHE_HOME/XDG_DATA_HOME/XDG_STATE_HOME
+  private dbus-run-session
+
+Versions (guest dpkg-query):
+  sway 1.7-6
+  libwlroots10 0.15.1-6  (sway --version: "sway version 1.7")
+  fcitx5 5.0.21-3
+  fcitx5-chinese-addons 5.0.16-1
+  fcitx5-pinyin 5.0.16-1
+  fcitx5-modules 5.0.21-3
+  wayland-utils 1.1.0-1+b1
+  grim 1.4.0+ds-2
+  wtype 0.4-3
+  ydotool 0.1.8-3+b2 (cannot work on this guest; see below)
+Binary: /tmp/xtervo-sway (scp from host dist/xtervo-sliced)
+  xtervo 0.6.1, commit 485028a3ac31, built 2026-12-14T13:36:52Z
+  sha256 6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e
+
+Command:
+  XTERVO_E2E_WAYLAND_DEBUG=1 XTERVO_BIN=/tmp/xtervo-sway \
+    XTERVO_E2E_OUT=/tmp/e2e-wl-sway-final timeout 150 /tmp/e2e_wayland_sway.sh
+Result: PASS=24 FAIL=0 SKIP=0 (exit 0)
+Full stdout: sway-fcitx5-run.txt
+
+Protocol advertisement (wayland-info.txt):
+  interface: 'zwp_input_method_manager_v2',                version:  1, name: 19
+  interface: 'zwp_text_input_manager_v3',                  version:  1, name: 20
+  interface: 'zwp_virtual_keyboard_manager_v1',            version:  1, name: 32
+  interface: 'wl_seat',                                    version:  7, name: 36
+=> Debian 12 sway 1.7 / wlroots 0.15.1 DOES advertise zwp_text_input_manager_v3
+   and zwp_input_method_manager_v2 (no SKIP needed on protocol availability).
+
+Private fcitx5 state:
+  profile DefaultIM=pinyin
+  fcitx5-remote -n: pinyin
+  Controller1.CurrentInputMethod: s "pinyin"
+  fcitx5.log: Loaded addon waylandim; Loaded addon pinyin; key_trace KeyEvent lines
+
+Injection path (honest caveat):
+  /dev/uinput: missing
+  CONFIG_INPUT_UINPUT: not set/absent in /boot/config-6.1.0-58-cloud-amd64
+  modprobe uinput -> FATAL: Module uinput not found in directory /lib/modules/6.1.0-58-cloud-amd64
+  ydotool 0.1.8-3+b2 -> "failed to open uinput device" (abort, exit 134)
+  WLR_BACKENDS=headless has no libinput/DRM backend; therefore input was injected
+  with wtype 0.4-3 via zwp_virtual_keyboard_manager_v1 (synthetic seat0 keyboard).
+  This is NOT evdev/uinput/physical keyboard and NOT XIM/XWayland.
+  Logs prove it went through compositor/IME rather than bypassing text-input:
+    - fcitx5 WAYLAND_DEBUG: zwp_input_method_keyboard_grab_v2@5.key(...) events
+      (keys n/i/h/a/o/space), preedit updates, then
+      "-> zwp_input_method_v2@15.commit_string(\"你好\")"
+    - sway log: adding virtual keyboard to seat0; sway/input/text_input.c
+      "Text input committed update"; toplevel title='e2e-wl-sway' app_id='xtervo'
+    - xtervo app.log: winit Wayland text-input-v3 events
+      zwp_text_input_v3@18.preedit_string("ni hao", 0, 6)
+      zwp_text_input_v3@18.commit_string("你好")
+      [ime] "你好"
+      [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+      [platform] ui_backend=wayland (winit raw handle confirmed) ... xwayland=false
+      [ime] spot ... x11=false
+    - One-shot wtype input string "nnihao " (leading n is a sacrificial dummy for
+      the virtual-keyboard add/remove focus cycle; see GNOME row's nnihao).
+      No raw ASCII n/i/h/a/o or dummy n was written to the PTY (only one [send] line).
+
+Raw log excerpts (line numbers from /tmp/e2e-wl-sway-final):
+  app.log:
+    198: [render] requested_backend=winit-software；actual_renderer=winit-software（GL/GPU 不可用或已显式回退；headless 不能验证 GPU）
+    432: [platform] ui_backend=wayland (winit raw handle confirmed) session=tty desktop=- wayland=wayland-1 x11_display=- xwayland=false
+    696: [3182942.359] zwp_text_input_v3@18.preedit_string("ni hao", 0, 6)
+    708: [3183064.098] zwp_text_input_v3@18.commit_string("你好")
+    715: [ime] "你好"
+    717: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+  fcitx5.log:
+    72:  Loaded addon waylandim
+    135: Loaded addon pinyin
+    247: [3182442.140] zwp_input_method_keyboard_grab_v2@5.key(20, 0, 1, 1)
+    358: [3183063.716] zwp_input_method_keyboard_grab_v2@5.key(30, 0, 6, 1)
+    360: [3183063.844]  -> zwp_input_method_v2@15.commit_string("你好")
+  sway.log:
+    80:  00:00:00.354 [DEBUG] [sway/desktop/xdg_shell.c:514] New xdg_shell toplevel title='e2e-wl-sway' app_id='xtervo'
+    103: 00:00:02.514 [DEBUG] [sway/input/input-manager.c:399] adding virtual keyboard: '0:0:virtual_keyboard'
+    105+: sway/input/text_input.c:161 Text input committed update (per preedit/commit)
+  ime-state.txt:
+    fcitx5-remote -n: pinyin
+    fcitx5-remote: 1
+    Controller1.CurrentInputMethod: s "pinyin"
+    profile DefaultIM: DefaultIM=pinyin
+Screenshot: sway-fcitx5-commit.png (grim 1280x800; terminal shows 你好)
+
+Focus-boundary / physical-input SKIP boundaries (details: sway-fcitx5-focus.txt):
+  - Real evdev/uinput/physical keyboard: SKIP (no /dev/uinput, no CONFIG_INPUT_UINPUT,
+    ydotool abort, headless backend only).
+  - Focus boundary after one IME commit: SKIP on this guest. Switching workspace
+    (workspace 2 -> workspace 1) or opening a second Wayland toplevel (foot, floated
+    or tiled) after an IME commit makes sway 1.7 / wlroots 0.15.1 segfault in
+    libwlroots.so.10 (dmesg "sway[4291]: segfault at fc ... in libwlroots.so.10").
+    Before any IME commit, the same workspace switch did not crash sway; xtervo
+    without fcitx also survived focus switch. No post-refocus IME commit evidence
+    was obtained, so this is NOT counted as PASS.
+
+Guest user config: real ~/.config/fcitx5 was empty/untouched (sha none); private profile
+and logs live only under /tmp/e2e-wl-sway-final. No product code changed.

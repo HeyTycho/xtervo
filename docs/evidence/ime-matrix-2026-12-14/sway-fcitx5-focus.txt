@@ -1,0 +1,49 @@
+Date: 2026-12-14 (Asia/Shanghai)
+Sway 1.7 / wlroots 0.15.1 focus-boundary attempt on Debian 12 guest (branch agent/ime-sway)
+
+Harness variant (temporary during investigation; not committed): after the normal
+sway + fcitx5 pinyin + xtervo first 你好 commit and screenshot, switch focus with
+  swaymsg workspace 2
+  sleep ...
+  swaymsg workspace 1
+then attempt wtype -d 120 "nnihao " again.
+A second variant opened foot (-a e2e-focus-other /bin/cat) instead of switching
+workspace; both floating and tiled foot crashed sway the same way.
+
+Observed result (workspace-switch variant, guest /tmp/e2e-wl-sway-ws):
+  PASS: 失焦：xtervo 收到 focused=false
+  PASS: 回焦：xtervo 收到 focused=true
+  FAIL: 焦点回切后 wtype 注入失败
+  FAIL: 回焦后提交次数=1（期望 2）
+  FAIL: 回焦后 PTY 两次均为 UTF-8 你好 字节（send=1, bytes=1）
+  FAIL: 回焦后 fcitx5 commit_string("你好") 次数=1（期望 2）
+  wtype log: Wayland connection failed
+  app.log tail:
+    [focus] window-1 focused=false
+    [focus] window-1 focused=true
+    Io error: Broken pipe (os error 32)
+    Error: Error running winit event loop: Exit Failure: 1
+  sway.log tail:
+    00:00:05.332 [INFO]  Handling command 'workspace 2'
+    00:00:05.736 [INFO]  Handling command 'workspace 1'
+    00:00:05.739 [DEBUG] [sway/input/text_input.c:161] Text input committed update
+  kernel dmesg:
+    [ 1265.426363] sway[4291]: segfault at fc ip 00007fbc813d1c8f sp 00007ffe915ee690
+      error 4 in libwlroots.so.10[7fbc81393000+61000] likely on CPU 0
+  (earlier foot focus attempts also produced sway segfaults in libwlroots.so.10:
+   [ 933.418893] sway[2551], [ 984.584909] sway[3078], [ 1210.869105] sway[3710])
+  wtype cannot reconnect after sway dies; no post-focus commit was possible.
+
+Isolation probes (guest /tmp/focus-iso-*):
+  - xtervo + fcitx5, focus switch BEFORE any IME commit -> sway alive (app receives
+    focused=false; no sway segfault). Crash requires a prior IME commit/session state.
+  - xtervo WITHOUT fcitx5, focus switch -> sway alive.
+  - foot alone / foot + fcitx5, workspace switch -> sway alive (foot did not establish
+    the same active text-input-v3 IME interaction in this probe).
+Therefore the exact fault is in sway 1.7 / wlroots 0.15.1 (libwlroots.so.10) after
+an active text-input-v3 + fcitx5 IME submission when compositor focus changes.
+This is recorded as SKIP for the focus-boundary row, not as PASS; no product Rust/Slint
+change was made because the crash is in libwlroots.so.10 and no minimal xtervo fix was
+identified.
+
+Raw copies: host .logs/kvm-ime/2026-12-14-ime-sway/focus-ws/ and guest /tmp/e2e-wl-sway-ws/.

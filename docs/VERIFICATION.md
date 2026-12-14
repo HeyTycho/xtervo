@@ -124,6 +124,21 @@ Wayland 验收。Wayland 候选窗可见性、切 Tab/分屏焦点边界、RIME 
 SKIP 项与原始证据见 [`IME_MATRIX.md`](IME_MATRIX.md) 和
 [`evidence/ime-matrix-2026-12-14/`](evidence/ime-matrix-2026-12-14/)。
 
+2026-12-14 另在 Debian 12 KVM guest（`xtervo-debian`，SSH port 2223）用当前构建二进制
+`/tmp/xtervo-sway`（commit `485028a3ac31`）跑 `scripts/e2e_wayland_sway.sh`：
+headless `sway 1.7` / `libwlroots10 0.15.1-6`（`xwayland disable`）广播
+`zwp_text_input_manager_v3` 与 `zwp_input_method_manager_v2`，`fcitx5 5.0.21`
+私有 profile `DefaultIM=pinyin`，结果 `PASS=24 FAIL=0 SKIP=0`；协议日志显示
+fcitx5 `zwp_input_method_keyboard_grab_v2` 收键并 `commit_string("你好")`，
+应用 `zwp_text_input_v3.preedit_string("ni hao")` → `commit_string("你好")`，
+`[ime] "你好"`，PTY 收到 UTF-8 `e4 bd a0 e5 a5 bd`，截图
+`sway-fcitx5-commit.png` 显示 `你好`。限制：guest 无 `/dev/uinput`（内核无
+`CONFIG_INPUT_UINPUT`，ydotool 失败），注入用 wtype 虚拟键盘（经 sway seat 进入
+input-method-v2，未绕过 IME），不等同于 evdev/uinput/物理键盘；完成一次 IME 提交后
+切换工作区或新开窗口会导致 sway 1.7/wlroots 0.15.1 在 `libwlroots.so.10` segfault，
+因此焦点边界记 SKIP；证据见 `evidence/ime-matrix-2026-12-14/sway-fcitx5*` 与
+[`IME_MATRIX.md`](IME_MATRIX.md) 第 15–17 行。
+
 可先用 headless X11 抓“点击不改变 spot / 侧栏开合会重发”的回归：
 
 ```bash
