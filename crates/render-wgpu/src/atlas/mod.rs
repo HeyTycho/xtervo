@@ -19,10 +19,12 @@
 //! The pure packing/directory logic lives in [`pages`]; it has no wgpu or
 //! fontdue dependency and is unit-tested without a GPU adapter.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use fontdue::{Font, FontSettings};
+use fontdue::{Font, FontSettings, Metrics};
+use harfrust::{script, Direction, Feature, FontRef, ShapeOptions, ShaperData, Tag, UnicodeBuffer};
 use owned_ttf_parser::{AsFaceRef, OwnedFace};
 
 use xtervo_scene::TextAttributes;
@@ -70,6 +72,16 @@ impl FontStyle {
         }
     }
 
+    /// Stable index into per-style arrays (no `HashMap` needed in hot paths).
+    fn index(self) -> usize {
+        match self {
+            Self::Regular => 0,
+            Self::Bold => 1,
+            Self::Italic => 2,
+            Self::BoldItalic => 3,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Regular => "regular",
@@ -79,6 +91,14 @@ impl FontStyle {
         }
     }
 }
+
+/// All primary style indices, used for constructor-time shaping setup.
+const PRIMARY_STYLES: [FontStyle; 4] = [
+    FontStyle::Regular,
+    FontStyle::Bold,
+    FontStyle::Italic,
+    FontStyle::BoldItalic,
+];
 
 /// Monospace metrics used to lay out one cell at a given pixel size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +116,11 @@ pub struct FontMetrics {
 /// The default is four 1024x1024 R8 pages = 4 MiB of GPU memory (the previous
 /// single-page default was 1 MiB). [`AtlasConfig::new`] keeps `pages = 1` so
 /// small explicitly-sized overflow tests still exercise the reset path.
+///
+/// `ligatures` is **off by default**: the atlas and text renderer then take the
+/// exact per-character path they took before shaping existed. Opting in keeps
+/// the primary face's font bytes in memory and shapes contiguous ASCII runs;
+/// see [`GlyphAtlas::ligatures_enabled`] and [`GlyphAtlas::ensure_glyph_id`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtlasConfig {
     pub width: u32,
@@ -104,6 +129,8 @@ pub struct AtlasConfig {
     /// Number of texture-array layers. Clamped to 1..=[`MAX_ATLAS_PAGES`] and
     /// to `device.limits().max_texture_array_layers` when the atlas is created.
     pub pages: u32,
+    /// Enable primary-face run shaping/ligatures (default `false`).
+    pub ligatures: bool,
 }
 
 impl Default for AtlasConfig {
@@ -113,6 +140,7 @@ impl Default for AtlasConfig {
             height: DEFAULT_ATLAS_SIZE,
             padding: DEFAULT_PADDING,
             pages: DEFAULT_ATLAS_PAGES,
+            ligatures: false,
         }
     }
 }
@@ -127,12 +155,19 @@ impl AtlasConfig {
             height,
             padding: DEFAULT_PADDING,
             pages: 1,
+            ligatures: false,
         }
     }
 
     /// Sets the requested page count (clamped again at atlas creation).
     pub fn with_pages(mut self, pages: u32) -> Self {
         self.pages = pages;
+        self
+    }
+
+    /// Opts into primary-face shaping/ligatures. Default is off.
+    pub fn with_ligatures(mut self, ligatures: bool) -> Self {
+        self.ligatures = ligatures;
         self
     }
 }
@@ -416,6 +451,9 @@ struct FontFaces {
     italic: Option<Font>,
     bold_italic: Option<Font>,
     regular_path: PathBuf,
+    /// File that produced each primary style, when a real face was loaded.
+    /// Shaping needs the same bytes; missing styles fall back to `regular`.
+    style_paths: [Option<PathBuf>; 4],
     fallbacks: Vec<FallbackFace>,
 }
 
@@ -425,12 +463,21 @@ impl FontFaces {
         let bold = try_load_variant(path, FontStyle::Bold);
         let italic = try_load_variant(path, FontStyle::Italic);
         let bold_italic = try_load_variant(path, FontStyle::BoldItalic);
+        let mut style_paths = [None, None, None, None];
+        style_paths[0] = Some(path.to_path_buf());
+        let (bold, bold_path) = split_loaded(bold);
+        let (italic, italic_path) = split_loaded(italic);
+        let (bold_italic, bold_italic_path) = split_loaded(bold_italic);
+        style_paths[FontStyle::Bold.index()] = bold_path;
+        style_paths[FontStyle::Italic.index()] = italic_path;
+        style_paths[FontStyle::BoldItalic.index()] = bold_italic_path;
         Ok(Self::with_faces(
             regular,
             bold,
             italic,
             bold_italic,
             path.to_path_buf(),
+            style_paths,
             true,
         ))
     }
@@ -444,14 +491,23 @@ impl FontFaces {
         let regular = load_font(regular_path)?;
         let load_optional = |path: Option<&Path>| {
             path.filter(|path| path.is_file())
-                .and_then(|path| load_font(path).ok())
+                .and_then(|path| load_font(path).ok().map(|font| (font, path.to_path_buf())))
         };
+        let mut style_paths = [None, None, None, None];
+        style_paths[0] = Some(regular_path.to_path_buf());
+        let (bold, bold_path) = split_loaded(load_optional(bold));
+        let (italic, italic_path) = split_loaded(load_optional(italic));
+        let (bold_italic, bold_italic_path) = split_loaded(load_optional(bold_italic));
+        style_paths[FontStyle::Bold.index()] = bold_path;
+        style_paths[FontStyle::Italic.index()] = italic_path;
+        style_paths[FontStyle::BoldItalic.index()] = bold_italic_path;
         Ok(Self::with_faces(
             regular,
-            load_optional(bold),
-            load_optional(italic),
-            load_optional(bold_italic),
+            bold,
+            italic,
+            bold_italic,
             regular_path.to_path_buf(),
+            style_paths,
             true,
         ))
     }
@@ -462,6 +518,7 @@ impl FontFaces {
         italic: Option<Font>,
         bold_italic: Option<Font>,
         regular_path: PathBuf,
+        style_paths: [Option<PathBuf>; 4],
         with_fallbacks: bool,
     ) -> Self {
         let fallbacks = if with_fallbacks {
@@ -478,6 +535,7 @@ impl FontFaces {
             italic,
             bold_italic,
             regular_path,
+            style_paths,
             fallbacks,
         }
     }
@@ -506,6 +564,23 @@ impl FontFaces {
             FontStyle::Bold => self.bold.is_some(),
             FontStyle::Italic => self.italic.is_some(),
             FontStyle::BoldItalic => self.bold_italic.is_some(),
+        }
+    }
+
+    fn path_for_style(&self, style: FontStyle) -> Option<&Path> {
+        self.style_paths[style.index()].as_deref()
+    }
+
+    /// Face selection for an already-mapped glyph id. Glyph ids are only valid
+    /// for a specific face, so this never consults the fallback chain.
+    fn select_primary(&self, style: FontStyle) -> FaceSelection {
+        let (_, style_fallback) = self.face(style);
+        FaceSelection {
+            face: FaceId::Primary(style),
+            style_fallback,
+            glyph_fallback: false,
+            missing: false,
+            fonts_loaded: 0,
         }
     }
 
@@ -776,16 +851,24 @@ fn style_variant_candidates(regular: &Path, style: FontStyle) -> Vec<PathBuf> {
     candidates
 }
 
-fn try_load_variant(regular: &Path, style: FontStyle) -> Option<Font> {
+fn try_load_variant(regular: &Path, style: FontStyle) -> Option<(Font, PathBuf)> {
     for candidate in style_variant_candidates(regular, style) {
         if candidate == regular {
             continue;
         }
         if let Ok(font) = load_font(&candidate) {
-            return Some(font);
+            return Some((font, candidate));
         }
     }
     None
+}
+
+/// Splits an optional `(font, path)` pair into its parts for struct assembly.
+fn split_loaded(loaded: Option<(Font, PathBuf)>) -> (Option<Font>, Option<PathBuf>) {
+    match loaded {
+        Some((font, path)) => (Some(font), Some(path)),
+        None => (None, None),
+    }
 }
 
 /// Default system font candidates. Assets are preferred when present; the
@@ -827,6 +910,23 @@ pub fn discover_font_path() -> Result<PathBuf, AtlasError> {
     Err(AtlasError::FontNotFound { tried })
 }
 
+/// Reads the primary face files when shaping is enabled.
+///
+/// A style whose file cannot be read gets `None`; [`GlyphAtlas`] then refuses
+/// to shape that style rather than shaping with the wrong face's glyph ids.
+fn shape_fonts_for(faces: &FontFaces, config: AtlasConfig) -> [Option<Vec<u8>>; 4] {
+    let mut bytes = std::array::from_fn(|_| None);
+    if !config.ligatures {
+        return bytes;
+    }
+    for style in PRIMARY_STYLES {
+        if let Some(path) = faces.path_for_style(style) {
+            bytes[style.index()] = std::fs::read(path).ok();
+        }
+    }
+    bytes
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CachedGlyph {
     slot: Option<GlyphSlot>,
@@ -834,6 +934,73 @@ struct CachedGlyph {
     glyph_fallback: bool,
     missing: bool,
 }
+
+/// Atlas directory key.
+///
+/// The character key is the pre-shaping entry point and stays exactly as it
+/// was. The glyph-id key is used after shaping: an OpenType ligature is one
+/// glyph id, not a character, and must not alias the per-character cache entry
+/// for the first character of the ligature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GlyphKey {
+    Char { ch: char, px: u16, style: FontStyle },
+    GlyphId { id: u16, px: u16, style: FontStyle },
+}
+
+impl GlyphKey {
+    fn char(ch: char, px: u16, style: FontStyle) -> Self {
+        Self::Char { ch, px, style }
+    }
+
+    fn glyph_id(id: u16, px: u16, style: FontStyle) -> Self {
+        Self::GlyphId { id, px, style }
+    }
+}
+
+/// One positioned glyph from a shaped run, in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapedGlyph {
+    pub id: u16,
+    /// Offset from the pen at the start of its cluster.
+    pub x: f32,
+    /// Advance width in pixels.
+    pub advance: f32,
+}
+
+/// One cluster emitted by the shaper, with its UTF-8 byte range in the run.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedCluster {
+    pub source_start: u32,
+    pub source_end: u32,
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+impl ShapedCluster {
+    /// A single-glyph cluster that consumed multiple source characters.
+    pub(crate) fn ligature(&self) -> Option<ShapedGlyph> {
+        if self.source_end.saturating_sub(self.source_start) < 2 || self.glyphs.len() != 1 {
+            return None;
+        }
+        self.glyphs.first().copied()
+    }
+}
+
+/// Result of shaping one text run with the primary face.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedRun {
+    pub clusters: Vec<ShapedCluster>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ShapeCacheKey {
+    px: u16,
+    style: FontStyle,
+    text: String,
+}
+
+/// Bounds shaping-cache host memory. Entries are tiny (one row of glyphs), but
+/// a terminal can see unbounded distinct rows over its lifetime.
+const SHAPE_CACHE_CAPACITY: usize = 512;
 
 /// Uploads one zeroed page to `page` of the coverage texture array.
 ///
@@ -889,7 +1056,20 @@ pub struct GlyphAtlas {
     allocator: PageAllocator,
     /// One optional mirror per texture-array page; `None` until first use.
     cpu_pages: Vec<Option<Vec<u8>>>,
-    directory: GlyphDirectory<(char, u16, FontStyle), CachedGlyph>,
+    directory: GlyphDirectory<GlyphKey, CachedGlyph>,
+    /// Whether primary-face shaping/ligatures are enabled for this atlas.
+    ligatures: bool,
+    /// Font bytes per primary style, retained only when shaping is enabled.
+    /// Missing optional styles are shape-fallback to the regular bytes by
+    /// [`Self::shape_font_bytes`].
+    shape_fonts: [Option<Vec<u8>>; 4],
+    /// HarfBuzz shaping caches per primary style, built lazily from the
+    /// retained bytes. `None` means "no real face for this style": shaping
+    /// falls back to the regular bytes only when the rasterizer does too.
+    shape_data: [Option<ShaperData>; 4],
+    /// Shaped runs keyed by `(px, style, text)`; `None` records "not shapeable"
+    /// so a complex/unsupported run is not re-shaped every frame.
+    shape_cache: HashMap<ShapeCacheKey, Option<ShapedRun>>,
     /// Single zero page reused for layer clears. Never grows with page count.
     zero_page: Vec<u8>,
     stats: AtlasStats,
@@ -936,7 +1116,8 @@ impl GlyphAtlas {
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
         let faces = FontFaces::load_explicit(regular.as_ref(), bold, italic, bold_italic)?;
-        Self::from_faces(device, queue, faces, config)
+        let shape_fonts = shape_fonts_for(&faces, config);
+        Self::from_faces(device, queue, faces, shape_fonts, config)
     }
 
     /// Creates an atlas from an explicit regular font file.
@@ -951,7 +1132,8 @@ impl GlyphAtlas {
     ) -> Result<Self, AtlasError> {
         let path = path.as_ref();
         let faces = FontFaces::load_regular(path)?;
-        Self::from_faces(device, queue, faces, config)
+        let shape_fonts = shape_fonts_for(&faces, config);
+        Self::from_faces(device, queue, faces, shape_fonts, config)
     }
 
     /// Creates an atlas from in-memory font bytes (used by deterministic tests).
@@ -965,20 +1147,33 @@ impl GlyphAtlas {
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
         let source = source.as_ref();
+        // Retain the bytes only for shaping; the disabled path is unchanged.
+        let shape_bytes = config.ligatures.then(|| bytes.clone());
         let regular = Font::from_bytes(bytes, FontSettings::default()).map_err(|message| {
             AtlasError::FontParse {
                 path: source.to_path_buf(),
                 message: message.to_string(),
             }
         })?;
-        let faces = FontFaces::with_faces(regular, None, None, None, source.to_path_buf(), false);
-        Self::from_faces(device, queue, faces, config)
+        let faces = FontFaces::with_faces(
+            regular,
+            None,
+            None,
+            None,
+            source.to_path_buf(),
+            std::array::from_fn(|_| None),
+            false,
+        );
+        let mut shape_fonts = std::array::from_fn(|_| None);
+        shape_fonts[FontStyle::Regular.index()] = shape_bytes;
+        Self::from_faces(device, queue, faces, shape_fonts, config)
     }
 
     fn from_faces(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         faces: FontFaces,
+        shape_fonts: [Option<Vec<u8>>; 4],
         config: AtlasConfig,
     ) -> Result<Self, AtlasError> {
         let limits = device.limits();
@@ -1045,6 +1240,10 @@ impl GlyphAtlas {
             allocator: PageAllocator::new(config.width, config.height, config.padding, capacity),
             cpu_pages: (0..capacity).map(|_| None).collect(),
             directory: GlyphDirectory::new(capacity),
+            ligatures: config.ligatures,
+            shape_fonts,
+            shape_data: std::array::from_fn(|_| None),
+            shape_cache: HashMap::new(),
             zero_page,
             stats: AtlasStats {
                 pages_capacity: capacity,
@@ -1209,8 +1408,190 @@ impl GlyphAtlas {
         style: FontStyle,
     ) -> Result<GlyphLookup, AtlasError> {
         let px = px.max(1);
+        let key = GlyphKey::char(ch, px, style);
+        self.ensure_key(
+            key,
+            ch,
+            px,
+            style,
+            |faces| faces.select(ch, style),
+            |font, px| font.rasterize(ch, px),
+        )
+    }
+
+    /// Returns an atlas slot for an already-shaped glyph id in the primary face.
+    ///
+    /// Glyph ids are face-specific, so this never consults the fallback chain.
+    /// The id is validated against the font's glyph count before rasterizing
+    /// (fontdue indexes its glyph vector directly); an invalid/zero id caches
+    /// an empty slot instead of panicking.
+    pub fn ensure_glyph_id(
+        &mut self,
+        glyph_id: u16,
+        px: u16,
+        style: FontStyle,
+    ) -> Result<GlyphLookup, AtlasError> {
+        let px = px.max(1);
+        let key = GlyphKey::glyph_id(glyph_id, px, style);
+        self.ensure_key(
+            key,
+            '\u{fffd}',
+            px,
+            style,
+            |faces| faces.select_primary(style),
+            |font, px| {
+                if glyph_id == 0 || glyph_id >= font.glyph_count() {
+                    (Metrics::default(), Vec::new())
+                } else {
+                    font.rasterize_indexed(glyph_id, px)
+                }
+            },
+        )
+    }
+
+    /// Whether primary-face run shaping/ligatures are enabled.
+    pub fn ligatures_enabled(&self) -> bool {
+        self.ligatures
+    }
+
+    /// Whether the primary style face (not the fallback chain) has a glyph for
+    /// `ch`. Shaping only accepts runs the primary face fully covers.
+    pub fn primary_covers(&self, ch: char, style: FontStyle) -> bool {
+        self.faces.face(style).0.has_glyph(ch)
+    }
+
+    /// Nominal (cmap) glyph id of `ch` in the primary style face.
+    ///
+    /// Used to tell whether shaping substituted a cell's glyph. A font without
+    /// substitutions returns the same id for every cell, so the renderer keeps
+    /// the byte-identical per-character path even with shaping enabled.
+    pub fn primary_glyph_id(&self, ch: char, style: FontStyle) -> u16 {
+        self.faces.face(style).0.lookup_glyph_index(ch)
+    }
+
+    /// Shapes one primary-face run and returns its clusters.
+    ///
+    /// Returns `None` when shaping is disabled, the face bytes are unavailable,
+    /// the text produces an invalid glyph id, or a non-finite position. Results
+    /// (including `None`) are cached per `(px, style, text)` so repeated rows do
+    /// not re-run the shaper.
+    pub(crate) fn shape_run(&mut self, text: &str, px: u16, style: FontStyle) -> Option<ShapedRun> {
+        if !self.ligatures || text.len() < 2 {
+            return None;
+        }
+        let px = px.max(1);
+        let key = ShapeCacheKey {
+            px,
+            style,
+            text: text.to_owned(),
+        };
+        if let Some(cached) = self.shape_cache.get(&key) {
+            return cached.clone();
+        }
+
+        let shaped = self.shape_run_uncached(text, px, style);
+        if self.shape_cache.len() >= SHAPE_CACHE_CAPACITY {
+            self.shape_cache.clear();
+        }
+        self.shape_cache.insert(key, shaped.clone());
+        shaped
+    }
+
+    fn shape_run_uncached(&mut self, text: &str, px: u16, style: FontStyle) -> Option<ShapedRun> {
+        let glyph_count = self.faces.face(style).0.glyph_count();
+        // A style with a real face but no retained bytes must not shape with
+        // the regular face's glyph ids. Missing optional faces use regular
+        // bytes, matching the rasterizer's style fallback.
+        let font_index = if self.shape_fonts[style.index()].is_some() {
+            style.index()
+        } else if self.faces.style_available(style) {
+            return None;
+        } else {
+            FontStyle::Regular.index()
+        };
+        let bytes = self.shape_fonts[font_index].as_deref()?;
+        let font = FontRef::from_index(bytes, 0).ok()?;
+        // HarfBuzz shapes in font units; scale to pixels with 6 fractional
+        // bits, matching conventional `font_size * 64` shaping.
+        let scale = i32::from(px.max(1)) * 64;
+        let features = [
+            Feature::new(Tag::new(b"liga"), 1, ..),
+            Feature::new(Tag::new(b"clig"), 1, ..),
+            Feature::new(Tag::new(b"calt"), 1, ..),
+        ];
+        let data = self.shape_data[font_index].get_or_insert_with(|| ShaperData::new(&font));
+        let shaper = data.shaper(&font).build();
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.set_direction(Direction::LeftToRight);
+        buffer.set_script(script::LATIN);
+        let shaped = shaper.shape(
+            buffer,
+            ShapeOptions::new().scale(Some(scale)).features(&features),
+        );
+        let infos = shaped.glyph_infos();
+        let positions = shaped.glyph_positions();
+        if infos.len() != positions.len() {
+            return None;
+        }
+        let mut clusters = Vec::new();
+        let mut index = 0usize;
+        while index < infos.len() {
+            let start = infos[index].cluster;
+            // HarfBuzz emits one cluster value per source cluster; glyphs of a
+            // ligature/expansion share it, and the next different value is the
+            // end of the source range.
+            let mut next = index + 1;
+            while next < infos.len() && infos[next].cluster == start {
+                next += 1;
+            }
+            let stop = if next < infos.len() {
+                infos[next].cluster
+            } else {
+                text.len() as u32
+            };
+            if stop <= start || stop as usize > text.len() {
+                return None;
+            }
+            let mut glyphs = Vec::with_capacity(next - index);
+            for glyph_index in index..next {
+                let id = u16::try_from(infos[glyph_index].glyph_id).ok()?;
+                if id == 0 || id >= glyph_count {
+                    return None;
+                }
+                let position = &positions[glyph_index];
+                let x = position.x_offset as f32 / 64.0;
+                let advance = position.x_advance as f32 / 64.0;
+                if !(x.is_finite() && advance.is_finite()) {
+                    return None;
+                }
+                glyphs.push(ShapedGlyph { id, x, advance });
+            }
+            clusters.push(ShapedCluster {
+                source_start: start,
+                source_end: stop,
+                glyphs,
+            });
+            index = next;
+        }
+        Some(ShapedRun { clusters })
+    }
+
+    /// Shared lookup/rasterize/upload path for character and glyph-id keys.
+    fn ensure_key<S, F>(
+        &mut self,
+        key: GlyphKey,
+        ch: char,
+        px: u16,
+        style: FontStyle,
+        select: S,
+        rasterize: F,
+    ) -> Result<GlyphLookup, AtlasError>
+    where
+        S: FnOnce(&mut FontFaces) -> FaceSelection,
+        F: FnOnce(&Font, f32) -> (Metrics, Vec<u8>),
+    {
         self.stats.lookups += 1;
-        let key = (ch, px, style);
         if let Some(&cached) = self.directory.get(&key) {
             self.stats.hits += 1;
             if cached.style_fallback {
@@ -1236,7 +1617,7 @@ impl GlyphAtlas {
         }
 
         self.stats.misses += 1;
-        let selection = self.faces.select(ch, style);
+        let selection = select(&mut self.faces);
         if selection.style_fallback {
             self.stats.style_fallbacks += 1;
         }
@@ -1269,7 +1650,7 @@ impl GlyphAtlas {
         }
 
         let font = self.faces.font(selection.face);
-        let (metrics, bitmap) = font.rasterize(ch, f32::from(px));
+        let (metrics, bitmap) = rasterize(font, f32::from(px));
         self.stats.rasterized += 1;
 
         if metrics.width == 0 || metrics.height == 0 {
@@ -1421,6 +1802,8 @@ mod tests {
         assert_eq!(config.width, DEFAULT_ATLAS_SIZE);
         assert_eq!(config.padding, DEFAULT_PADDING);
         assert_eq!(config.pages, DEFAULT_ATLAS_PAGES);
+        assert!(!config.ligatures, "shaping/ligatures must stay opt-in");
+        assert!(config.with_ligatures(true).ligatures);
         assert_eq!(ATLAS_FORMAT, wgpu::TextureFormat::R8Unorm);
         assert_eq!(config.width as u64 * config.height as u64, 1024 * 1024);
         // Default GPU memory grew from 1 MiB to 4 MiB on purpose; document the

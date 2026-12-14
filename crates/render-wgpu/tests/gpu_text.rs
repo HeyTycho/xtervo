@@ -91,6 +91,33 @@ fn fixture_with_atlas(width: u32, height: u32, atlas_config: AtlasConfig) -> Fix
     }
 }
 
+/// First existing explicit font path from `candidates`.
+fn explicit_font(candidates: &[&str]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+fn fixture_with_font(
+    width: u32,
+    height: u32,
+    font: &std::path::Path,
+    config: AtlasConfig,
+) -> Fixture {
+    let gpu = test_gpu();
+    let renderer =
+        GpuTextRenderer::with_font_path(gpu.device.clone(), gpu.queue.clone(), font, config)
+            .expect("create explicit-font atlas renderer");
+    let target =
+        TextTarget::new(&gpu.device, PhysicalSize { width, height }).expect("create text target");
+    Fixture {
+        gpu,
+        renderer,
+        target,
+    }
+}
+
 fn output_dir(test: &str) -> PathBuf {
     let root = std::env::var_os("XTERVO_WGPU_TEXT_OUT")
         .map(PathBuf::from)
@@ -1874,4 +1901,573 @@ fn single_page_pinned_overflow_resets_and_retries_successfully() {
     assert_eq!(stats.resets, 1);
     assert_eq!(stats.pages_active, 1);
     assert_eq!(stats.pages_capacity, 1);
+}
+
+/// DejaVu Sans Mono has no substitutions for the code punctuation used here,
+/// so enabling shaping must leave the exact per-character geometry and pixels.
+#[test]
+fn shaping_disabled_matches_per_char_for_no_ligature_font() {
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+    ]) else {
+        eprintln!("skip: no DejaVu Sans Mono installed");
+        return;
+    };
+    let mut disabled = fixture_with_font(240, 100, &font, AtlasConfig::default());
+    let mut enabled =
+        fixture_with_font(240, 100, &font, AtlasConfig::default().with_ligatures(true));
+    assert!(!disabled.renderer.ligatures_enabled());
+    assert!(enabled.renderer.ligatures_enabled());
+
+    let mut batch = TextBatch::new(1);
+    push_line(
+        &mut batch,
+        0,
+        "=> != -> == === <=> [a] (b)",
+        0x00ff_ffff,
+        CLEAR_RGB,
+        TextAttributes::default(),
+    );
+    let disabled_layout = layout(&disabled.renderer, 22, 0.0, 0.0);
+    let enabled_layout = layout(&enabled.renderer, 22, 0.0, 0.0);
+    assert_eq!(disabled_layout, enabled_layout);
+
+    let (disabled_stats, disabled_geometry) = disabled
+        .renderer
+        .render_with_geometry(
+            &disabled.target,
+            CLEAR,
+            &[TextSection::new(&batch, disabled_layout)],
+        )
+        .expect("render shaping-disabled frame");
+    let (enabled_stats, enabled_geometry) = enabled
+        .renderer
+        .render_with_geometry(
+            &enabled.target,
+            CLEAR,
+            &[TextSection::new(&batch, enabled_layout)],
+        )
+        .expect("render shaping-enabled frame");
+
+    assert_eq!(disabled_stats.ligature_quads, 0);
+    assert_eq!(disabled_stats.suppressed_cells, 0);
+    assert_eq!(
+        enabled_stats.ligature_quads, 0,
+        "DejaVu has no substitutions for this text"
+    );
+    assert_eq!(enabled_stats.suppressed_cells, 0);
+    assert_eq!(disabled_stats.glyph_quads, enabled_stats.glyph_quads);
+    assert_eq!(
+        disabled_geometry.glyphs, enabled_geometry.glyphs,
+        "enabled shaping must degrade to the per-character instances"
+    );
+
+    let disabled_pixels =
+        read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
+            .expect("read disabled frame");
+    let enabled_pixels =
+        read_target_rgba8(&enabled.gpu.device, &enabled.gpu.queue, &enabled.target)
+            .expect("read enabled frame");
+    assert_eq!(
+        disabled_pixels, enabled_pixels,
+        "no-ligature font must be byte-identical with shaping enabled"
+    );
+}
+
+/// JetBrains Mono implements `=>` as a contextual substitution: `=` becomes an
+/// empty glyph and `>` becomes a ligature glyph whose ink has a negative bearing
+/// into the previous cell. The renderer must draw exactly one visible quad
+/// spanning both cells, keep the second cell's selection background, and leave
+/// the per-character path when shaping is disabled.
+#[test]
+fn jetbrains_mono_contextual_ligature_spans_two_cells() {
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/fira-code/FiraCode-Regular.ttf",
+        "/usr/share/fonts/truetype/cascadia-code/CascadiaCode.ttf",
+    ]) else {
+        eprintln!("skip: no programming-ligature monospace font installed");
+        return;
+    };
+    let mut fixture =
+        fixture_with_font(160, 80, &font, AtlasConfig::default().with_ligatures(true));
+    let text_layout = layout(&fixture.renderer, 22, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+
+    let normal_bg = 0x0010_1218;
+    let selection_bg = 0x00cc_2222;
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "=",
+        0x00ff_ffff,
+        normal_bg,
+        TextAttributes::default(),
+    ));
+    batch.push(cell(
+        0,
+        1,
+        ">",
+        0x00ff_ffff,
+        selection_bg,
+        TextAttributes {
+            selected: true,
+            ..TextAttributes::default()
+        },
+    ));
+
+    let (stats, geometry) = fixture
+        .renderer
+        .render_with_geometry(
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&batch, text_layout)],
+        )
+        .expect("render ligature frame");
+    assert_eq!(stats.cells, 2);
+    assert_eq!(stats.ligature_quads, 1, "one shaped ligature group");
+    assert_eq!(stats.suppressed_cells, 1, "second cell's glyph is covered");
+    assert_eq!(stats.selected_cells, 1);
+    assert_eq!(stats.glyph_quads, 1, "exactly one visible shaped glyph");
+    assert_eq!(geometry.glyphs.len(), 1);
+
+    let rect = geometry.glyphs[0].rect;
+    let second_cell_x = (text_layout.origin_x + cell_w).round();
+    assert!(
+        rect[0] < second_cell_x && rect[0] + rect[2] > second_cell_x,
+        "ligature quad {:?} must cross the cell boundary at x={second_cell_x}",
+        rect
+    );
+    assert!(
+        rect[2] > cell_w,
+        "ligature quad width {} must exceed one cell ({cell_w})",
+        rect[2]
+    );
+
+    let pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read ligature frame");
+    let pixel = |x: u32, y: u32| -> [u8; 4] {
+        let index = ((y * fixture.target.size().width + x) * 4) as usize;
+        [
+            pixels[index],
+            pixels[index + 1],
+            pixels[index + 2],
+            pixels[index + 3],
+        ]
+    };
+    // Backgrounds stay per cell, including the selection background under the
+    // half of the ligature that covers the second column.
+    assert_eq!(pixel(1, cell_h as u32 - 2), [16, 18, 24, 255]);
+    assert_eq!(
+        pixel(cell_w as u32 + 1, cell_h as u32 - 2),
+        [204, 34, 34, 255]
+    );
+
+    let normal = [16u8, 18, 24, 255];
+    let selection = [204u8, 34, 34, 255];
+    let mut ink_left = 0u32;
+    let mut ink_right = 0u32;
+    for y in 0..cell_h as u32 {
+        for x in 0..(cell_w as u32 * 2) {
+            let background = if x < cell_w as u32 { normal } else { selection };
+            if pixel(x, y) != background {
+                if x < cell_w as u32 {
+                    ink_left += 1;
+                } else {
+                    ink_right += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        ink_left > 0 && ink_right > 0,
+        "ligature ink must be visible in both cells (left={ink_left}, right={ink_right})"
+    );
+
+    // GPU matches the CPU reference compositor for the exact shaped geometry.
+    let reference = rasterize_reference(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        CLEAR,
+        &geometry,
+        fixture.renderer.atlas(),
+    );
+    let diff = compare_rgba(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        &reference.rgba,
+        &pixels,
+    )
+    .expect("compare ligature GPU/CPU");
+    assert_tight_match(&diff, "ligature");
+    let amplification = diff_rgba(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        &reference.rgba,
+        &pixels,
+    );
+    write_artifacts(
+        "ligature",
+        "arrow",
+        fixture.target.size().width,
+        fixture.target.size().height,
+        &pixels,
+        &reference.rgba,
+        &amplification,
+    );
+
+    // Disabled shaping keeps two per-character glyphs and visibly differs.
+    let mut per_char = fixture_with_font(160, 80, &font, AtlasConfig::default());
+    let (per_char_stats, per_char_geometry) = per_char
+        .renderer
+        .render_with_geometry(
+            &per_char.target,
+            CLEAR,
+            &[TextSection::new(
+                &batch,
+                layout(&per_char.renderer, 22, 0.0, 0.0),
+            )],
+        )
+        .expect("render per-character frame");
+    assert_eq!(per_char_stats.ligature_quads, 0);
+    assert_eq!(per_char_geometry.glyphs.len(), 2);
+    let per_char_pixels =
+        read_target_rgba8(&per_char.gpu.device, &per_char.gpu.queue, &per_char.target)
+            .expect("read per-character frame");
+    let difference = compare_rgba(
+        fixture.target.size().width,
+        fixture.target.size().height,
+        &per_char_pixels,
+        &pixels,
+    )
+    .expect("compare ligature/per-character");
+    assert!(
+        difference.differing_pixels > 0,
+        "enabling ligatures must change the rendered pixels"
+    );
+
+    // A ligature late in a long token must stay anchored to its source cells.
+    // The shaper advances by the font's fractional advance (13.2px) while the
+    // grid rounds to 13px; accumulating that delta would shift the glyph right
+    // by ~2px at column 10.
+    let mut long_run = TextBatch::new(2);
+    for (col, ch) in "abcdefghij=>".chars().enumerate() {
+        long_run.push(cell(
+            0,
+            col as u16,
+            &ch.to_string(),
+            0x00ff_ffff,
+            normal_bg,
+            if ch == '>' {
+                TextAttributes {
+                    selected: true,
+                    ..TextAttributes::default()
+                }
+            } else {
+                TextAttributes::default()
+            },
+        ));
+    }
+    // Selection above only changes background; keep foreground identical.
+    let (long_stats, long_geometry) = fixture
+        .renderer
+        .render_with_geometry(
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&long_run, text_layout)],
+        )
+        .expect("render long ligature run");
+    assert_eq!(long_stats.ligature_quads, 1);
+    let group_x = (text_layout.origin_x + 10.0 * cell_w).round();
+    let shifted: Vec<_> = long_geometry
+        .glyphs
+        .iter()
+        .filter(|glyph| glyph.rect[0] + glyph.rect[2] > group_x)
+        .collect();
+    assert_eq!(
+        shifted.len(),
+        1,
+        "exactly one shaped quad should cover columns 10..12"
+    );
+    let expected_relative = rect[0] - text_layout.origin_x;
+    let actual_relative = shifted[0].rect[0] - group_x;
+    assert!(
+        (actual_relative - expected_relative).abs() <= 0.01,
+        "ligature at column 10 shifted by {}px (expected anchor {}, actual {})",
+        actual_relative - expected_relative,
+        expected_relative,
+        actual_relative
+    );
+}
+
+/// Shaping makes a ligature's ink span neighbouring cells. A partial repaint
+/// that includes the whole damaged row must still match a full redraw after the
+/// ligature disappears; repainting only the changed cell leaves stale ink in its
+/// neighbour (which is why the app expands shaped damage to rows).
+#[test]
+fn shaped_ligature_row_damage_matches_full_redraw() {
+    use xtervo_scene::{DamageRect, DamageRegion, DrawItem, Scene, SceneLayer, TEXT_LAYER_Z};
+
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/fira-code/FiraCode-Regular.ttf",
+        "/usr/share/fonts/truetype/cascadia-code/CascadiaCode.ttf",
+    ]) else {
+        eprintln!("skip: no programming-ligature monospace font installed");
+        return;
+    };
+    let mut fixture =
+        fixture_with_font(200, 100, &font, AtlasConfig::default().with_ligatures(true));
+    let text_layout = layout(&fixture.renderer, 22, 0.0, 0.0);
+    let cell_w = text_layout.cell_width;
+    let cell_h = text_layout.cell_height;
+    let viewport = Viewport {
+        cell_w,
+        cell_h,
+        cols: 4,
+        rows: 2,
+    };
+    let scene_for = |second: &str, damage: DamageRegion| {
+        let mut batch = TextBatch::new(1);
+        batch.push(cell(
+            0,
+            0,
+            "=",
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        ));
+        batch.push(cell(
+            0,
+            1,
+            second,
+            0x00ff_ffff,
+            CLEAR_RGB,
+            TextAttributes::default(),
+        ));
+        let section = batch.clone();
+        let scene = Scene {
+            viewport,
+            revision: 2,
+            damage,
+            selection: None,
+            search: None,
+            cursor: None,
+            layers: vec![SceneLayer {
+                z_index: TEXT_LAYER_Z,
+                items: vec![DrawItem::Text(batch)],
+            }],
+        };
+        (scene, section)
+    };
+    let mut images = GpuImageRenderer::new(fixture.gpu.device.clone(), fixture.gpu.queue.clone());
+    let render = |renderer: &mut GpuTextRenderer,
+                  images: &mut GpuImageRenderer,
+                  target: &TextTarget,
+                  scene: &Scene,
+                  batch: &TextBatch| {
+        images
+            .render_scene(
+                renderer,
+                target,
+                CLEAR,
+                &[TextSection::new(batch, text_layout)],
+                scene,
+            )
+            .expect("render ligature scene");
+    };
+
+    // Seed the live target with the `=>` ligature.
+    let (initial_scene, initial_batch) = scene_for(">", DamageRegion::full());
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fixture.target,
+        &initial_scene,
+        &initial_batch,
+    );
+
+    // The ligature disappears (`=a`). Damage covers the full row.
+    let row_damage = DamageRegion {
+        rects: vec![DamageRect::new(0, 0, 200, cell_h.ceil() as u32)],
+        full: false,
+    };
+    let (partial_scene, partial_batch) = scene_for("a", row_damage);
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fixture.target,
+        &partial_scene,
+        &partial_batch,
+    );
+
+    // Full redraw of the same content on a fresh target.
+    let fresh = TextTarget::new(
+        &fixture.gpu.device,
+        PhysicalSize {
+            width: 200,
+            height: 100,
+        },
+    )
+    .expect("fresh target");
+    let (full_scene, full_batch) = scene_for("a", DamageRegion::full());
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fresh,
+        &full_scene,
+        &full_batch,
+    );
+    let partial_pixels =
+        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+            .expect("read partial shaped frame");
+    let full_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fresh)
+        .expect("read full frame");
+    assert_eq!(
+        partial_pixels, full_pixels,
+        "row-wide shaped damage must match a full redraw"
+    );
+
+    // Counter-example: scissoring only the changed cell leaves the old
+    // ligature's other half behind, so the app must expand shaped damage.
+    let (initial_scene, initial_batch) = scene_for(">", DamageRegion::full());
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fixture.target,
+        &initial_scene,
+        &initial_batch,
+    );
+    let cell_damage = DamageRegion {
+        rects: vec![DamageRect::new(
+            cell_w.ceil() as u32,
+            0,
+            cell_w.ceil() as u32,
+            cell_h.ceil() as u32,
+        )],
+        full: false,
+    };
+    let (cell_scene, cell_batch) = scene_for("a", cell_damage);
+    render(
+        &mut fixture.renderer,
+        &mut images,
+        &fixture.target,
+        &cell_scene,
+        &cell_batch,
+    );
+    let cell_only_pixels =
+        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+            .expect("read cell-damaged shaped frame");
+    let difference =
+        compare_rgba(200, 100, &full_pixels, &cell_only_pixels).expect("compare cell-only damage");
+    assert!(
+        difference.differing_pixels > 0,
+        "cell-only damage should expose stale ligature ink; if this stops being          true, the app's row expansion can be reconsidered"
+    );
+}
+
+/// Enabling shaping must not touch wide/CJK, combining, fallback or spacer
+/// cells: they keep the exact per-character path and pixels of the default
+/// renderer.
+#[test]
+fn shaping_keeps_wide_cjk_combining_and_fallback_cells_unchanged() {
+    let Some(font) = explicit_font(&[
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/fira-code/FiraCode-Regular.ttf",
+        "/usr/share/fonts/truetype/cascadia-code/CascadiaCode.ttf",
+    ]) else {
+        eprintln!("skip: no programming-ligature monospace font installed");
+        return;
+    };
+    let mut enabled =
+        fixture_with_font(260, 100, &font, AtlasConfig::default().with_ligatures(true));
+    let mut disabled = fixture_with_font(260, 100, &font, AtlasConfig::default());
+    let enabled_layout = layout(&enabled.renderer, 22, 0.0, 0.0);
+    let disabled_layout = layout(&disabled.renderer, 22, 0.0, 0.0);
+    assert_eq!(enabled_layout, disabled_layout);
+
+    let mut batch = TextBatch::new(1);
+    batch.push(cell(
+        0,
+        0,
+        "你",
+        0x00ff_ffff,
+        0x0010_1218,
+        TextAttributes {
+            wide: true,
+            ..TextAttributes::default()
+        },
+    ));
+    batch.push(cell(
+        0,
+        1,
+        " ",
+        0x00ff_ffff,
+        0x0010_1218,
+        TextAttributes {
+            wide_spacer: true,
+            ..TextAttributes::default()
+        },
+    ));
+    batch.push(cell(
+        0,
+        2,
+        "e\u{0301}",
+        0x00ff_ffff,
+        0x0010_1218,
+        TextAttributes::default(),
+    ));
+    batch.push(cell(
+        0,
+        3,
+        "→",
+        0x00ff_ffff,
+        0x0010_1218,
+        TextAttributes::default(),
+    ));
+
+    let (enabled_stats, enabled_geometry) = enabled
+        .renderer
+        .render_with_geometry(
+            &enabled.target,
+            CLEAR,
+            &[TextSection::new(&batch, enabled_layout)],
+        )
+        .expect("render enabled fallback cells");
+    let (disabled_stats, disabled_geometry) = disabled
+        .renderer
+        .render_with_geometry(
+            &disabled.target,
+            CLEAR,
+            &[TextSection::new(&batch, disabled_layout)],
+        )
+        .expect("render disabled fallback cells");
+    assert_eq!(enabled_stats.ligature_quads, 0);
+    assert_eq!(enabled_stats.suppressed_cells, 0);
+    assert_eq!(enabled_stats.cells, disabled_stats.cells);
+    assert_eq!(enabled_stats.wide_cells, disabled_stats.wide_cells);
+    assert_eq!(
+        enabled_stats.wide_spacer_cells,
+        disabled_stats.wide_spacer_cells
+    );
+    assert_eq!(
+        enabled_stats.fallback_glyphs,
+        disabled_stats.fallback_glyphs
+    );
+    assert_eq!(enabled_stats.missing_glyphs, disabled_stats.missing_glyphs);
+    assert_eq!(
+        enabled_geometry.glyphs, disabled_geometry.glyphs,
+        "non-ASCII/wide/combining cells must take the per-character path"
+    );
+    let enabled_pixels =
+        read_target_rgba8(&enabled.gpu.device, &enabled.gpu.queue, &enabled.target)
+            .expect("read enabled fallback frame");
+    let disabled_pixels =
+        read_target_rgba8(&disabled.gpu.device, &disabled.gpu.queue, &disabled.target)
+            .expect("read disabled fallback frame");
+    assert_eq!(enabled_pixels, disabled_pixels);
 }

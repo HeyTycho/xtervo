@@ -8133,6 +8133,7 @@ version = "0.6.1"
 dependencies = [
  "fontdue",
  "futures-lite",
+ "harfrust",
  "owned_ttf_parser",
  "slint",
  "unicode-width",

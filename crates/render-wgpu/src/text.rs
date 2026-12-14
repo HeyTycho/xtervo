@@ -23,7 +23,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use xtervo_scene::{PhysicalSize, TextBatch};
+use xtervo_scene::{PhysicalSize, TextBatch, TextCell};
 
 use crate::atlas::{
     discover_font_path, AtlasConfig, AtlasError, AtlasStats, FontMetrics, FontStyle, GlyphAtlas,
@@ -259,6 +259,11 @@ pub struct FrameStats {
     pub searched_cells: u64,
     /// Hollow fallback boxes drawn when even the `?` marker is unavailable.
     pub placeholder_quads: u64,
+    /// Multi-cell shaped clusters (ligatures) that replaced per-character glyphs.
+    pub ligature_quads: u64,
+    /// Cells whose glyph was suppressed because a shaped ligature covers them.
+    /// Their backgrounds/underlines/selection are still drawn normally.
+    pub suppressed_cells: u64,
     /// Source Scene provenance (only set by [`GpuTextRenderer::render_scene`]).
     pub scene_revision: u64,
     /// Images/cursor the Scene contained but the text slice did not composite.
@@ -402,6 +407,8 @@ pub struct TextGeometry {
     pub selected_cells: u64,
     pub searched_cells: u64,
     pub placeholder_quads: u64,
+    pub ligature_quads: u64,
+    pub suppressed_cells: u64,
 }
 
 /// A text frame that has been built and uploaded, but not yet drawn.
@@ -513,6 +520,271 @@ fn ensure_glyph(
     })
 }
 
+/// Result of looking up one already-shaped glyph id.
+fn ensure_glyph_id(
+    atlas: &mut GlyphAtlas,
+    glyph_id: u16,
+    px: u16,
+    style: FontStyle,
+    frame: &mut TextGeometry,
+) -> Result<EnsuredGlyph, AtlasError> {
+    let lookup = atlas.ensure_glyph_id(glyph_id, px, style)?;
+    if lookup.style_fallback {
+        frame.style_fallbacks += 1;
+    }
+    if lookup.glyph_fallback {
+        frame.fallback_glyphs += 1;
+    }
+    if lookup.missing {
+        frame.missing_glyphs += 1;
+        frame.unknown_glyphs += 1;
+        return Ok(EnsuredGlyph {
+            slot: None,
+            missing: true,
+        });
+    }
+    Ok(EnsuredGlyph {
+        slot: lookup.slot,
+        missing: false,
+    })
+}
+
+/// One glyph belonging to a shaped ligature cluster.
+#[derive(Clone, Debug)]
+struct PlannedGlyph {
+    glyph_id: u16,
+    /// Horizontal offset from the first cell of the cluster, in pixels.
+    x: f32,
+}
+
+/// What shaping decided for one cell.
+#[derive(Clone, Debug)]
+enum CellShape {
+    /// Draw the shaped cluster starting at this cell. It covers
+    /// `span_cells` grid columns, so the cluster quad is clipped to that span.
+    Start {
+        glyphs: Vec<PlannedGlyph>,
+        span_cells: u16,
+    },
+    /// A preceding multi-cell cluster already covers this cell's glyph. The
+    /// background, underline, selection and counters are still processed.
+    Covered,
+}
+
+/// A cell can participate in shaping only when it is exactly one printable,
+/// non-space ASCII character and owns a normal one-column cell. CJK/wide,
+/// combining/zero-width, control and synthetic multi-character cells keep the
+/// established per-character path.
+fn shape_candidate(cell: &TextCell) -> Option<char> {
+    if cell.attributes.wide || cell.attributes.wide_spacer || cell.attributes.hidden {
+        return None;
+    }
+    let bytes = cell.text.as_bytes();
+    if bytes.len() != 1 {
+        return None;
+    }
+    let ch = bytes[0];
+    (0x21..=0x7e).contains(&ch).then_some(ch as char)
+}
+
+/// Groups contiguous same-row ASCII cells into primary-face runs, shapes each
+/// run once, and maps ligature clusters back to their source cells.
+///
+/// Non-ligature clusters are left alone: their cells keep the exact
+/// per-character glyph/positioning path, so a font without ligatures produces
+/// byte-identical geometry whether shaping is enabled or not. Only a cluster
+/// that merges two or more characters into one glyph is marked; the first cell
+/// owns the shaped quad and the covered cells suppress their own glyph.
+fn build_shape_plans(
+    atlas: &mut GlyphAtlas,
+    cells: &[TextCell],
+    layout: TextLayout,
+) -> Vec<Option<CellShape>> {
+    if !atlas.ligatures_enabled() {
+        return Vec::new();
+    }
+    let mut plans: Vec<Option<CellShape>> = vec![None; cells.len()];
+    let mut index = 0usize;
+    while index < cells.len() {
+        let Some(first_ch) = shape_candidate(&cells[index]) else {
+            index += 1;
+            continue;
+        };
+        let style = FontStyle::from_attributes(cells[index].attributes);
+        if !atlas.primary_covers(first_ch, style) {
+            index += 1;
+            continue;
+        }
+
+        let run_start = index;
+        let row = cells[index].row;
+        let foreground = cells[index].foreground;
+        let mut text = String::new();
+        text.push(first_ch);
+        let mut next_col = cells[index].col.saturating_add(1);
+        let mut end = index + 1;
+        while end < cells.len() {
+            let cell = &cells[end];
+            let Some(ch) = shape_candidate(cell) else {
+                break;
+            };
+            if cell.row != row
+                || cell.col != next_col
+                || cell.foreground != foreground
+                || FontStyle::from_attributes(cell.attributes) != style
+                || !atlas.primary_covers(ch, style)
+            {
+                break;
+            }
+            text.push(ch);
+            next_col = next_col.saturating_add(1);
+            end += 1;
+        }
+        index = end;
+        let run_cells = end - run_start;
+        if run_cells < 2 {
+            continue;
+        }
+
+        let Some(run) = atlas.shape_run(&text, layout.font_size_px, style) else {
+            continue;
+        };
+        let cw = layout.cell_width;
+
+        /// One run cell's shaped output before groups are assigned.
+        struct ShapedCell {
+            glyphs: Vec<PlannedGlyph>,
+            changed: bool,
+        }
+
+        // Per run cell, the shaped glyphs and whether shaping substituted the
+        // cell's nominal (cmap) glyph.
+        let mut shaped_cells: Vec<Option<ShapedCell>> = (0..run_cells).map(|_| None).collect();
+        // Conventional multi-cell ligatures: one glyph replacing several
+        // source clusters (HarfBuzz emits it on the first cluster only).
+        let mut merged: Vec<(usize, usize, Vec<PlannedGlyph>)> = Vec::new();
+
+        for cluster in &run.clusters {
+            let start = cluster.source_start as usize;
+            let stop = cluster.source_end as usize;
+            // Runs are pure ASCII, so one source byte is exactly one cell.
+            if stop <= start || stop > run_cells {
+                continue;
+            }
+            let span = stop - start;
+            if span >= 2 {
+                if let Some(glyph) = cluster.ligature() {
+                    let expected_advance = span as f32 * cw;
+                    if start + span <= run_cells && (glyph.advance - expected_advance).abs() <= 2.0
+                    {
+                        // Grid-anchored positioning: the shaped glyph belongs
+                        // to the first source cell. Using the shaper's
+                        // accumulated pen would drift by the fractional
+                        // difference between the font advance and the rounded
+                        // cell width over a long row.
+                        let x = glyph.x;
+                        if x.is_finite() {
+                            merged.push((
+                                start,
+                                span,
+                                vec![PlannedGlyph {
+                                    glyph_id: glyph.id,
+                                    x,
+                                }],
+                            ));
+                        }
+                    }
+                }
+            } else {
+                let ch = text.as_bytes()[start] as char;
+                let nominal = atlas.primary_glyph_id(ch, style);
+                let changed = cluster.glyphs.len() == 1 && cluster.glyphs[0].id != nominal;
+                let glyphs = cluster
+                    .glyphs
+                    .iter()
+                    .map(|glyph| PlannedGlyph {
+                        glyph_id: glyph.id,
+                        // Same grid anchoring as the merged case: source cell
+                        // index owns the glyph, `x` is the shaper's local
+                        // offset (normally zero for monospace ASCII).
+                        x: glyph.x,
+                    })
+                    .collect();
+                shaped_cells[start] = Some(ShapedCell { glyphs, changed });
+            }
+        }
+
+        for (start, span, glyphs) in merged {
+            let range = run_start + start..run_start + start + span;
+            if range.end <= plans.len() && range.clone().all(|cell| plans[cell].is_none()) {
+                plans[run_start + start] = Some(CellShape::Start {
+                    glyphs,
+                    span_cells: span as u16,
+                });
+                for covered in 1..span {
+                    plans[run_start + start + covered] = Some(CellShape::Covered);
+                }
+            }
+        }
+
+        // Programming fonts such as JetBrains Mono implement ligatures as
+        // *contextual substitutions*: the leading character(s) become spaces
+        // and the last one becomes a glyph whose ink has a negative bearing and
+        // spans the preceding cells, while every glyph still advances one cell.
+        // HarfBuzz therefore reports one cluster per source character. Group
+        // contiguous substituted cells into one clip span; only cells that the
+        // font actually substituted are touched, so unsupported text keeps the
+        // per-character path.
+        let mut cell = 0usize;
+        while cell < run_cells {
+            let changed = shaped_cells[cell].as_ref().is_some_and(|info| info.changed);
+            if !changed || plans[run_start + cell].is_some() {
+                cell += 1;
+                continue;
+            }
+            let group_start = cell;
+            let mut group_end = cell + 1;
+            while group_end < run_cells
+                && plans[run_start + group_end].is_none()
+                && shaped_cells[group_end]
+                    .as_ref()
+                    .is_some_and(|info| info.changed)
+            {
+                group_end += 1;
+            }
+            let span = group_end - group_start;
+            if span < 2 {
+                // A single-cell contextual alternate is not a ligature; keep
+                // the established per-character glyph instead.
+                cell += 1;
+                continue;
+            }
+            let mut glyphs = Vec::new();
+            for (offset, info) in shaped_cells[group_start..group_end].iter().enumerate() {
+                let Some(info) = info else {
+                    continue;
+                };
+                let base = offset as f32 * cw;
+                for glyph in &info.glyphs {
+                    glyphs.push(PlannedGlyph {
+                        glyph_id: glyph.glyph_id,
+                        x: base + glyph.x,
+                    });
+                }
+            }
+            plans[run_start + group_start] = Some(CellShape::Start {
+                glyphs,
+                span_cells: span as u16,
+            });
+            for covered in 1..span {
+                plans[run_start + group_start + covered] = Some(CellShape::Covered);
+            }
+            cell = group_end;
+        }
+    }
+    plans
+}
+
 /// Emits one glyph quad clipped to its owning cell rectangle.
 ///
 /// A glyph bitmap can overhang the cell grid: italic faces, fallback faces whose
@@ -618,7 +890,10 @@ fn build_frame(
                 reason,
             })?;
         let layout = section.layout;
-        for cell in &section.batch.cells {
+        // Empty unless shaping is explicitly enabled; the disabled path never
+        // allocates plans or touches the shaper.
+        let shape_plans = build_shape_plans(atlas, &section.batch.cells, layout);
+        for (cell_index, cell) in section.batch.cells.iter().enumerate() {
             frame.cells += 1;
             let attributes = cell.attributes;
 
@@ -668,100 +943,160 @@ fn build_frame(
             let style = FontStyle::from_attributes(attributes);
             let foreground = rgba(cell.foreground);
             let baseline_y = y0 + layout.baseline.round();
-            let mut advance_index = 0i32;
-            let mut base_center: Option<f32> = None;
-            let mut joined = false;
+            match shape_plans.get(cell_index).and_then(Option::as_ref) {
+                // A preceding shaped cluster covers this cell's glyph. The
+                // background/selection counters above still ran, and underline/
+                // strikeout geometry below is still emitted.
+                Some(CellShape::Covered) => {
+                    frame.suppressed_cells += 1;
+                }
+                Some(CellShape::Start { glyphs, span_cells }) => {
+                    frame.ligature_quads += 1;
+                    let cluster_width = layout.cell_width * f32::from(*span_cells);
+                    for planned in glyphs {
+                        let ensured = ensure_glyph_id(
+                            atlas,
+                            planned.glyph_id,
+                            layout.font_size_px,
+                            style,
+                            &mut frame,
+                        )?;
+                        match ensured.slot {
+                            Some(slot) if !slot.is_empty() => {
+                                push_glyph_quad(
+                                    atlas,
+                                    slot,
+                                    x0 + planned.x,
+                                    baseline_y,
+                                    x0,
+                                    cluster_width,
+                                    y0,
+                                    layout.cell_height,
+                                    foreground,
+                                    &mut frame,
+                                );
+                            }
+                            _ => {
+                                if ensured.missing {
+                                    push_placeholder(
+                                        x0,
+                                        y0,
+                                        cluster_width,
+                                        layout.cell_height,
+                                        foreground,
+                                        &mut frame,
+                                    );
+                                } else {
+                                    frame.missing_outlines += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                // No ligature starts here: exact per-character path.
+                None => {
+                    let mut advance_index = 0i32;
+                    let mut base_center: Option<f32> = None;
+                    let mut joined = false;
 
-            for ch in cell.text.chars() {
-                if ch.is_control() {
-                    frame.skipped_control += 1;
-                    continue;
-                }
-                // ZWJ 簇的后半段（`👨‍👩‍👧` 里的 👩/👧）：它们和基准字符合成同一个
-                // grapheme cluster，网格里只有 2 格。没有 shaping 时逐个画会把宽字
-                // 形推进 2 格、冲出本格；只画簇的第一个字形，和 CPU 渲染器一致。
-                if ch == '\u{200D}' {
-                    joined = true;
-                    continue;
-                }
-                if joined {
-                    joined = false;
-                    continue;
-                }
-                if is_zero_width(ch) {
-                    // Combining mark / VS / ZWJ: no advance, center on the last
-                    // base glyph's ink like the CPU renderer.
-                    if let Some(center) = base_center {
+                    for ch in cell.text.chars() {
+                        if ch.is_control() {
+                            frame.skipped_control += 1;
+                            continue;
+                        }
+                        // ZWJ 簇的后半段（`👨‍👩‍👧` 里的 👩/👧）：它们和基准字符合成同一个
+                        // grapheme cluster，网格里只有 2 格。没有 shaping 时逐个画会把宽字
+                        // 形推进 2 格、冲出本格；只画簇的第一个字形，和 CPU 渲染器一致。
+                        if ch == '\u{200D}' {
+                            joined = true;
+                            continue;
+                        }
+                        if joined {
+                            joined = false;
+                            continue;
+                        }
+                        if is_zero_width(ch) {
+                            // Combining mark / VS / ZWJ: no advance, center on the last
+                            // base glyph's ink like the CPU renderer.
+                            if let Some(center) = base_center {
+                                let ensured = ensure_glyph(
+                                    atlas,
+                                    ch,
+                                    layout.font_size_px,
+                                    style,
+                                    &mut frame,
+                                )?;
+                                if let Some(slot) = ensured.slot {
+                                    let mark_x = center - slot.w as f32 / 2.0;
+                                    push_glyph_quad(
+                                        atlas,
+                                        slot,
+                                        mark_x,
+                                        baseline_y,
+                                        x0,
+                                        span_width,
+                                        y0,
+                                        layout.cell_height,
+                                        foreground,
+                                        &mut frame,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
+                        if ch.is_whitespace() {
+                            advance_index += 1;
+                            base_center = None;
+                            continue;
+                        }
+
+                        use unicode_width::UnicodeWidthChar;
+                        let cells = ch.width().unwrap_or(1).clamp(1, span);
+                        let char_width = layout.cell_width * cells as f32;
+                        let x = x0 + advance_index as f32 * layout.cell_width;
+                        advance_index += cells as i32;
+
                         let ensured =
                             ensure_glyph(atlas, ch, layout.font_size_px, style, &mut frame)?;
-                        if let Some(slot) = ensured.slot {
-                            let mark_x = center - slot.w as f32 / 2.0;
-                            push_glyph_quad(
-                                atlas,
-                                slot,
-                                mark_x,
-                                baseline_y,
-                                x0,
-                                span_width,
-                                y0,
-                                layout.cell_height,
-                                foreground,
-                                &mut frame,
-                            );
+                        match ensured.slot {
+                            Some(slot) if !slot.is_empty() => {
+                                // Center per-cell glyphs inside their span, matching
+                                // the CPU renderer's `(total - advance) / 2` padding.
+                                let pad = ((char_width - slot.advance as f32) / 2.0).max(0.0);
+                                base_center = push_glyph_quad(
+                                    atlas,
+                                    slot,
+                                    x + pad,
+                                    baseline_y,
+                                    // Clip to the columns this character itself
+                                    // advances over. A synthetic cell can hold more
+                                    // than one base char ("a\tb"); each one still owns
+                                    // exactly its own cell span, while the normal
+                                    // one-char cell maps to `x0..x0+cell_width`.
+                                    x,
+                                    char_width,
+                                    y0,
+                                    layout.cell_height,
+                                    foreground,
+                                    &mut frame,
+                                );
+                            }
+                            _ => {
+                                if ensured.missing {
+                                    push_placeholder(
+                                        x0,
+                                        y0,
+                                        span_width,
+                                        layout.cell_height,
+                                        foreground,
+                                        &mut frame,
+                                    );
+                                } else if !ch.is_whitespace() {
+                                    frame.missing_outlines += 1;
+                                }
+                                base_center = None;
+                            }
                         }
-                    }
-                    continue;
-                }
-                if ch.is_whitespace() {
-                    advance_index += 1;
-                    base_center = None;
-                    continue;
-                }
-
-                use unicode_width::UnicodeWidthChar;
-                let cells = ch.width().unwrap_or(1).clamp(1, span);
-                let char_width = layout.cell_width * cells as f32;
-                let x = x0 + advance_index as f32 * layout.cell_width;
-                advance_index += cells as i32;
-
-                let ensured = ensure_glyph(atlas, ch, layout.font_size_px, style, &mut frame)?;
-                match ensured.slot {
-                    Some(slot) if !slot.is_empty() => {
-                        // Center per-cell glyphs inside their span, matching
-                        // the CPU renderer's `(total - advance) / 2` padding.
-                        let pad = ((char_width - slot.advance as f32) / 2.0).max(0.0);
-                        base_center = push_glyph_quad(
-                            atlas,
-                            slot,
-                            x + pad,
-                            baseline_y,
-                            // Clip to the columns this character itself
-                            // advances over. A synthetic cell can hold more
-                            // than one base char ("a\tb"); each one still owns
-                            // exactly its own cell span, while the normal
-                            // one-char cell maps to `x0..x0+cell_width`.
-                            x,
-                            char_width,
-                            y0,
-                            layout.cell_height,
-                            foreground,
-                            &mut frame,
-                        );
-                    }
-                    _ => {
-                        if ensured.missing {
-                            push_placeholder(
-                                x0,
-                                y0,
-                                span_width,
-                                layout.cell_height,
-                                foreground,
-                                &mut frame,
-                            );
-                        } else if !ch.is_whitespace() {
-                            frame.missing_outlines += 1;
-                        }
-                        base_center = None;
                     }
                 }
             }
@@ -1068,6 +1403,11 @@ impl GpuTextRenderer {
     /// Monospace metrics for a font size.
     pub fn metrics(&self, font_size_px: u16) -> FontMetrics {
         self.atlas.metrics(font_size_px)
+    }
+
+    /// Whether primary-face shaping/ligatures are enabled for this renderer.
+    pub fn ligatures_enabled(&self) -> bool {
+        self.atlas.ligatures_enabled()
     }
 
     /// Font file backing the regular face.
@@ -1453,6 +1793,8 @@ impl GpuTextRenderer {
             selected_cells: geometry.selected_cells,
             searched_cells: geometry.searched_cells,
             placeholder_quads: geometry.placeholder_quads,
+            ligature_quads: geometry.ligature_quads,
+            suppressed_cells: geometry.suppressed_cells,
             scene_revision: 0,
             scene_images_skipped: 0,
             scene_cursor_skipped: false,

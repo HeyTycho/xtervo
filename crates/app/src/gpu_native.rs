@@ -38,8 +38,8 @@ use xtervo_render_wgpu::{
     TextLayout, TextSection, TextTarget, DEFAULT_ATLAS_PAGES, MAX_ATLAS_PAGES,
 };
 use xtervo_scene::{
-    BackgroundInstance, DamageRegion, DrawItem, PhysicalSize, Scene, SceneBuilder, Viewport,
-    BACKGROUND_LAYER_Z,
+    BackgroundInstance, DamageRect, DamageRegion, DrawItem, PhysicalSize, Scene, SceneBuilder,
+    Viewport, BACKGROUND_LAYER_Z,
 };
 
 /// GPU-native 默认启用；`XTERVO_CPU=1` / `XTERVO_GPU=0` / `XTERVO_GPU_NATIVE=0` 关闭。
@@ -402,9 +402,26 @@ fn parse_atlas_pages(value: Option<&str>) -> u32 {
 /// `XTERVO_ATLAS_PAGES` selects the requested page count (default 4, clamped
 /// 1..=8 in the app and again to the device's `max_texture_array_layers` when
 /// the atlas is created). The effective count is logged after construction.
+///
+/// `XTERVO_GPU_LIGATURES=1` opts into primary-face shaping/ligatures. It is off
+/// by default, so the disabled path stays byte-identical to the per-character
+/// renderer. Only `1`/`true`/`on`/`yes` (case-insensitive) enable it; any
+/// other value, including `0`/`false`/`off`, leaves it disabled.
 fn atlas_config() -> AtlasConfig {
     let requested = std::env::var("XTERVO_ATLAS_PAGES").ok();
-    AtlasConfig::default().with_pages(parse_atlas_pages(requested.as_deref()))
+    AtlasConfig::default()
+        .with_pages(parse_atlas_pages(requested.as_deref()))
+        .with_ligatures(ligatures_requested())
+}
+
+/// Whether `XTERVO_GPU_LIGATURES` opts into GPU shaping.
+fn ligatures_requested() -> bool {
+    std::env::var("XTERVO_GPU_LIGATURES").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
 }
 
 fn ensure_state(input: &PaneFrame<'_>) -> bool {
@@ -476,12 +493,13 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
         }
     };
     eprintln!(
-        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；fallback 候选 {} 个（按需解析）",
+        "[gpu-native] atlas 就绪：font={} atlas={}x{} R8 pages={} ({} MiB)；ligatures={}；fallback 候选 {} 个（按需解析）",
         regular.display(),
         renderer.atlas().width(),
         renderer.atlas().height(),
         renderer.atlas().pages(),
         renderer.atlas().gpu_bytes() / (1024 * 1024),
+        renderer.ligatures_enabled(),
         renderer.fallback_font_paths().len()
     );
     let images = GpuImageRenderer::new(device.clone(), queue.clone());
@@ -609,8 +627,33 @@ fn apply_render_plan_damage(scene: &mut Scene, force_full: bool) {
     }
 }
 
+/// 开启 GPU shaping 时，把 partial damage 扩成覆盖所有脏行的整宽横带。
+///
+/// 一个连字 cluster 可能跨相邻 cell：只重画被 damage 命中的那一格，会留下
+/// 旧连字的另一半墨迹，和 full redraw 不一致。横带 + 整行 cell 保留保证
+/// partial/full 的 shaping 分组和最终像素一致；scissor 仍只覆盖这条横带。
+fn expand_damage_for_shaped_rows(scene: &mut Scene, width: u32, height: u32) {
+    if scene.damage.full {
+        return;
+    }
+    let Some(bounds) = scene.damage.bounds() else {
+        return;
+    };
+    let y = bounds.y.min(height);
+    let bottom = bounds.y.saturating_add(bounds.h).min(height);
+    if bottom <= y {
+        return;
+    }
+    scene.damage.rects = vec![DamageRect::new(0, y, width, bottom - y)];
+}
+
 /// 保留与像素 damage 相交的文本 cell；坐标按 `build_frame` 同样的 round 规则。
-fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout) {
+///
+/// 开启 GPU 连字时，一个 cluster 可能跨相邻 cell：只保留被 damage 命中的那一格
+/// 会让 partial redraw 把连字拆成逐字符画，和 full redraw 的像素不一致。因此
+/// `whole_rows = true` 时保留被命中的整行（scissor 仍只画 damage 区域），保证
+/// 两次绘制的 shaping 分组完全相同。
+fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout, whole_rows: bool) {
     if scene.damage.full || scene.damage.rects.is_empty() {
         return;
     }
@@ -620,18 +663,33 @@ fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout) {
             let DrawItem::Text(batch) = item else {
                 continue;
             };
-            batch.cells.retain(|cell| {
+            let cell_rect = |cell: &xtervo_scene::TextCell| {
                 let x = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
                 let y = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
                 let span = if cell.attributes.wide { 2.0 } else { 1.0 };
                 let right = x + layout.cell_width * span;
                 let bottom = y + layout.cell_height;
+                (x, y, right, bottom)
+            };
+            let hit = |cell: &xtervo_scene::TextCell| {
+                let (x, y, right, bottom) = cell_rect(cell);
                 rects.iter().any(|r| {
                     let r_right = (r.x + r.w) as f32;
                     let r_bottom = (r.y + r.h) as f32;
                     right > r.x as f32 && x < r_right && bottom > r.y as f32 && y < r_bottom
                 })
-            });
+            };
+            if whole_rows {
+                let mut rows = std::collections::HashSet::new();
+                for cell in &batch.cells {
+                    if hit(cell) {
+                        rows.insert(cell.row);
+                    }
+                }
+                batch.cells.retain(|cell| rows.contains(&cell.row));
+            } else {
+                batch.cells.retain(hit);
+            }
         }
     }
 }
@@ -855,7 +913,13 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
         // 只把与 damage 相交的文本 cell 送进 prepare。未变化像素由 target
         // 保留，配合 render_scene 的 damage scissor，实例构建/上传量与脏区
         // 成正比，而不是整屏（串口刷屏时不再每帧重建 3840 个 cell）。
-        retain_text_cells_in_damage(&mut scene, &layout);
+        //
+        // 开启 shaping 后连字会跨 cell，脏区必须先扩成整宽横带，避免旧连字
+        // 的残留墨迹留在未重画的邻格。
+        if state.renderer.ligatures_enabled() {
+            expand_damage_for_shaped_rows(&mut scene, width, height);
+        }
+        retain_text_cells_in_damage(&mut scene, &layout, state.renderer.ligatures_enabled());
     }
 
     let section;
@@ -954,7 +1018,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
              draw_calls={} passes={} cells={} solids={} glyphs={} \
              atlas_uploads={} atlas_resets={} atlas_bytes={} vertex_bytes={} \
              fallback_glyphs={} missing_glyphs={} style_fallbacks={} \
-             wide={} spacer={} hidden={} dim={} selected={} searched={} \
+             ligatures={} suppressed={} wide={} spacer={} hidden={} dim={} selected={} searched={} \
              image_quads={} image_draw_calls={} image_uploads_total={} image_sources={} \
              frame_images={} scene_images={} cursor_overlay_external=true \
              background_from_scene={} cpu_us={}",
@@ -979,6 +1043,8 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             text.fallback_glyphs,
             text.missing_glyphs,
             text.style_fallbacks,
+            text.ligature_quads,
+            text.suppressed_cells,
             text.wide_cells,
             text.wide_spacer_cells,
             text.hidden_cells,
@@ -1127,10 +1193,89 @@ mod tests {
             z_index: 0,
             items: vec![DrawItem::Text(batch)],
         });
-        retain_text_cells_in_damage(&mut scene, &layout);
+        retain_text_cells_in_damage(&mut scene, &layout, false);
         let cells = &scene.text_batch().expect("text batch").cells;
         assert_eq!(cells.len(), 1);
         assert_eq!(cells[0].col, 1, "只保留与 damage 相交的 cell");
+    }
+
+    #[test]
+    fn shaped_damage_filter_keeps_whole_rows() {
+        use xtervo_scene::{DamageRect, SceneLayer, TextAttributes, TextBatch, TextCell};
+        let layout = TextLayout {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            font_size_px: 16,
+            baseline: 15.0,
+            default_background: None,
+        };
+        let cell = |row: u16, col: u16| TextCell {
+            row,
+            col,
+            text: "=".into(),
+            foreground: 0x00ff_ffff,
+            background: 0,
+            attributes: TextAttributes::default(),
+        };
+        let build = || {
+            let mut batch = TextBatch::new(1);
+            batch.push(cell(0, 0));
+            batch.push(cell(0, 1));
+            batch.push(cell(1, 0));
+            let mut scene = Scene::default();
+            // 只命中第 0 行第 1 格：行内第 0 格必须一起保留，连字才不会被拆开。
+            scene.damage = DamageRegion {
+                rects: vec![DamageRect::new(10, 0, 10, 20)],
+                full: false,
+            };
+            scene.layers.push(SceneLayer {
+                z_index: 0,
+                items: vec![DrawItem::Text(batch)],
+            });
+            scene
+        };
+
+        let mut per_cell = build();
+        retain_text_cells_in_damage(&mut per_cell, &layout, false);
+        assert_eq!(
+            per_cell.text_batch().expect("text batch").cells.len(),
+            1,
+            "关闭 shaping 时仍按 cell 过滤"
+        );
+
+        let mut shaped = build();
+        retain_text_cells_in_damage(&mut shaped, &layout, true);
+        let cells = &shaped.text_batch().expect("text batch").cells;
+        assert_eq!(cells.len(), 2, "开启 shaping 时保留被命中的整行");
+        assert!(cells.iter().all(|cell| cell.row == 0));
+        assert_eq!(cells[0].col, 0);
+        assert_eq!(cells[1].col, 1);
+    }
+
+    #[test]
+    fn shaped_damage_expands_to_full_width_row_band() {
+        use xtervo_scene::{DamageRect, DamageRegion};
+
+        let mut scene = Scene::default();
+        scene.damage = DamageRegion {
+            rects: vec![
+                DamageRect::new(10, 20, 10, 20),
+                DamageRect::new(30, 60, 5, 10),
+            ],
+            full: false,
+        };
+        expand_damage_for_shaped_rows(&mut scene, 200, 100);
+        assert_eq!(scene.damage.rects.len(), 1);
+        let rect = scene.damage.rects[0];
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (0, 20, 200, 50));
+        assert!(!scene.damage.full);
+
+        // Full damage is already conservative and must stay untouched.
+        scene.damage = DamageRegion::full();
+        expand_damage_for_shaped_rows(&mut scene, 200, 100);
+        assert!(scene.damage.full);
     }
 
     #[test]

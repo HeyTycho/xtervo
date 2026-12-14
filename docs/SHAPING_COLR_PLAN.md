@@ -1,7 +1,41 @@
 # 连字/shaping + COLR/SVG：实现切片
 
-状态：**方案完成，未开工**。这是一次渲染核心改动，不是单点 bugfix；按 AGENTS
-规则应 18:00 后成块做，且需要 CPU/GPU 两条渲染路径同时验收。
+状态：**Slice A 已实现（分支 `agent/shaping-ligatures`，默认关闭）**；Slice B/C/D
+未开工。这是一次渲染核心改动，不是单点 bugfix；按 AGENTS 规则应 18:00 后成块做，
+且需要 CPU/GPU 两条渲染路径同时验收。
+
+### Slice A 实现记录（2026-12-14）
+
+- 依赖：`harfrust 0.12`（HarfBuzz 纯 Rust port，已在 workspace lockfile），
+  不是原方案里的 `swash`。原因：JetBrains Mono 的 `=>`/`!=` 连字由 `calt`
+  的 contextual substitution 实现（前导字符变 SPC、末字符变带负 bearing 的
+  ligature glyph），swash 0.2.10 没有对这套 GSUB 产生替换；harfrust 正确输出
+  了 `equal_greater.liga` / `exclam_equal.liga` 等。
+- Atlas：`GlyphKey` 增加 `GlyphId { id, px, style }`（字符 key 保留），新增
+  `ensure_glyph_id`；glyph-id 缓存与字符缓存共用同一目录/分页/LRU/CPU mirror，
+  eviction/reset 同时清理。着色仍走 fontdue `rasterize_indexed`，atlas 仍是
+  R8 mask-only。
+- 文本：仅对 **主字体覆盖的单列可打印 ASCII** 按 row + style + foreground
+  聚合成 run；CJK/宽字符/组合字符/emoji/fallback/多字符 cell 继续逐字符路径。
+  run shaping 结果同时支持两种连字：
+  1. conventional multi-cell ligature（一个 glyph 覆盖多个 source cluster）；
+  2. contextual substitution（每个 source cluster 一个 glyph，前导格变 SPC，
+     末格 glyph 带负 bearing）。
+  两种都映射到 cell：只在组首格生成一个 shaped quad，覆盖格 suppression，
+  background/selection/underline/cursor 位置不变。
+- 默认关闭：`AtlasConfig.ligatures = false`；app 用
+  `XTERVO_GPU_LIGATURES=1` 开启。关闭时 build_frame 不分配 shaping plan、
+  不调用 shaper，输出与旧逐字符路径一致。
+- damage：开启 shaping 时 app 把 partial damage 扩成覆盖脏行的整宽横带，并
+  保留整行 cell；保证连字跨格时 partial redraw 与 full redraw 像素一致。
+  未开启时仍按 cell damage 过滤。
+- 缓存：shaped run 按 `(px, style, text)` 缓存（上限 512 条）；连续相同行不重复
+  shaping。字体 bytes 只在开启 shaping 时保留（每 style 一份）。
+- 测试：`gpu_text.rs` 新增 no-ligature 字节一致、JBM `=>` 单 glyph 跨两格 +
+  选中背景 + GPU/CPU 参考像素、shaped damage 对齐；`gpu_native.rs` 新增整行
+  damage 过滤/横带扩展单测。
+- 仍未做：CPU path shaping（Slice B）、RGBA color atlas / COLR v0（Slice C）、
+  COLR v1 / SVG（Slice D）；`config.toml` 尚无 ligatures 字段，仅 env。
 
 ## 1. 今天的真实边界
 
@@ -37,17 +71,17 @@
 
 ## 3. 切片与验收
 
-### Slice A — GPU shaping（先主字体/ASCII，不改颜色）
+### Slice A — GPU shaping（先主字体/ASCII，不改颜色）✅
 
-- 在 `render-wgpu` 增加 `swash` 直接依赖（离线可编译）。
-- 把 `GlyphKey` 改为 `(FontFaceId, glyph_id: u16, px, style)`；`ensure_glyph`
-  保留 char→glyph 兼容入口，新增加 `ensure_glyph_id`。
-- 按 **row + 相同 style + 主字体覆盖** 聚合 cell.text 为 run；用 swash 一次
-  shape；cluster 的 UTF-8 偏移映射回 cell 列；一个 cluster 覆盖多格时只在首格
-  画 glyph，其余格跳过 glyph（背景/选择照画）。
+- 在 `render-wgpu` 增加 `harfrust` 直接依赖（离线可编译）。
+- `GlyphKey` 增加 `(glyph_id, px, style)` 变体；`ensure_glyph` 保留 char→glyph
+  兼容入口，新增加 `ensure_glyph_id`。
+- 按 **row + 相同 style/foreground + 主字体覆盖** 聚合 cell.text 为 run；用
+  harfrust 一次 shape；cluster 的 UTF-8 偏移映射回 cell 列；连字组只在首格
+  画 shaped glyph，其余格跳过 glyph（背景/选择照画）。
 - 无连字字体行为必须与今天逐字节一致（新增“shape 结果退化”对比测试）。
-- 测试：用 JetBrains Mono `=>`/`!=` 的 shaping 结果，断言一个 glyph 实例、
-  覆盖两格、像素与 CPU reference 一致；无连字字体仍每格一个 glyph。
+- 测试：用 JetBrains Mono `=>` 的 shaping 结果，断言一个 glyph 实例、覆盖
+  两格、像素与 CPU reference 一致；无连字字体仍每格一个 glyph。
 
 ### Slice B — CPU shaping
 

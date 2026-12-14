@@ -23,6 +23,11 @@ wgpu = { version = "=30.0.1" }
 # fontdue is already used by xtervo-app; the atlas prototype shares the exact
 # same version so the rasterized coverage is comparable.
 fontdue = "0.9"
+# Run shaping (ligatures/clusters) for the primary face. `harfrust` 0.12 is
+# already in the workspace lockfile/registry as a Slint dependency and is a
+# complete HarfBuzz algorithm port (including `calt` contextual ligatures that
+# fonts such as JetBrains Mono rely on).
+harfrust = { version = "0.12.0", default-features = false, features = ["std"] }
 # Cheap cmap coverage probes for the CJK/emoji fallback chain before paying a
 # fontdue parse. Same version as xtervo-app's owned_ttf_parser, so it is already
 # in the workspace lockfile and build graph.

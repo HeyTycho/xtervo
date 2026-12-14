@@ -12,6 +12,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   取证、合成器矩阵与 revisit 条件见 `docs/WAYLAND_DND_DECISION.md`；
   新增 `scripts/e2e_wayland_tab_drag_out.sh`（headless Mutter）。
 
+- GPU-native 文字新增**可选**主字体 ASCII 连字 shaping（默认关闭，
+  `XTERVO_GPU_LIGATURES=1` 开启）。用 HarfBuzz port `harfrust` 按
+  row/style/foreground 聚合 run，把 conventional 与 contextual（JetBrains Mono
+  `=>`/`!=` 等）连字映射回 cell：首格画一个 shaped glyph、覆盖格抑制逐字符
+  glyph，背景/选择/下划线/光标位置不变。atlas 增加 glyph-id key（字符 key
+  保留），仍复用 R8 mask、分页/LRU/CPU mirror。关闭时逐字符路径逐字节一致；
+  开启时 partial damage 扩成脏行整宽横带，保证与 full redraw 一致。CPU 回退
+  路径仍未 shaping，COLR/COLRv1/SVG 未实现（Slice B/C/D）。
+
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab
   会关闭目标窗口已过期的右键菜单；设置搜索的 80ms 布局补偿在搜索框持有焦点

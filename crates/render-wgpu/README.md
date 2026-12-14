@@ -93,6 +93,16 @@ TextBatch cells
   loaded from sibling font files when installed, otherwise the regular face is
   used and counted as `style_fallbacks`. Underline and already-resolved selection
   colors are drawn.
+- Run shaping for the primary face is **opt-in** via
+  `AtlasConfig::with_ligatures(true)`; the app reads
+  `XTERVO_GPU_LIGATURES=1`. The default is off and takes the exact
+  per-character path. When enabled, contiguous single-column printable ASCII on
+  the same row/style/foreground is shaped with `harfrust`; CJK, wide,
+  combining, emoji and fallback cells keep the per-character path. Contextual
+  (`calt`) and conventional multi-cell ligatures are mapped back to cells:
+  `FrameStats::ligature_quads` counts the groups and
+  `FrameStats::suppressed_cells` counts covered cells whose glyph was skipped
+  (backgrounds/selection/underlines are still drawn).
 - A 64x64, single-page atlas (`AtlasConfig::new(64, 64)`) is usable in tests to
   force `AtlasError::Full`/reset; a failed frame returns before a render pass,
   so the target keeps its previous contents. `XTERVO_ATLAS_PAGES` selects the
@@ -237,7 +247,7 @@ Environment notes:
 - **Two GPU stages, not one pass**: the backend renders to its offscreen texture,
   then Slint samples that texture while compositing the window. This is not a
   zero-copy single-render-pass path.
-- **Text prototype scope**: ASCII only; no shaping/combining marks, images,
-  cursor, z-order, atlas eviction, or app integration. See
+- **Text prototype scope**: ASCII only; optional primary-face shaping/ligatures
+  behind `XTERVO_GPU_LIGATURES=1`, no combining marks or color glyphs. See
   [`docs/WGPU_TEXT_ATLAS_PROTOTYPE.md`](../../docs/archive/WGPU_TEXT_ATLAS_PROTOTYPE.md)
   for the full report and evidence.
