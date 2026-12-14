@@ -1,0 +1,40 @@
+Row: Wayland GNOME 46 + ibus-libpinyin (text-input-v3)
+Harness: scripts/e2e_wayland_ibus.sh (new, branch agent/ime-matrix)
+Binary: /tmp/xtervo, xtervo 0.6.1 commit deeb7c7b8101
+
+Guest setup:
+  sudo apt-get install -y ibus ibus-libpinyin
+  ibus 1.5.29-2, ibus-libpinyin 1.15.7-1build2
+
+Guest command:
+  XTERVO_BIN=/tmp/xtervo XTERVO_E2E_OUT=/tmp/e2e-wl-ibus4 \
+    timeout 180 /tmp/e2e_wayland_ibus.sh
+
+Isolation:
+  - private dbus-run-session;
+  - private XDG_CONFIG_HOME with GSETTINGS_BACKEND=keyfile;
+  - gsettings sources [('ibus','libpinyin'), ('xkb','us')];
+  - preload-engines ['libpinyin'];
+  - gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800.
+
+Observed result:
+  PASS=11 FAIL=0 SKIP=0
+  Consecutive runs ibus2/ibus3/ibus4 all PASS=11.
+
+Raw app.log lines (ibus4):
+  686: [ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+  688: [ime] "你好"
+  690: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+  692: [ime] spot pane=1 cell=0,4 win=36.0,32.0 phys=36,32 scale=1.000 x11=false
+
+Engine evidence:
+  ibus engine -> libpinyin
+  ibus list-engine contains libpinyin
+  input-sources.txt: [('ibus', 'libpinyin'), ('xkb', 'us')]
+
+Screenshot: wayland-ibus-commit.png (terminal shows 你好)
+Full harness stdout: wayland-ibus-run.txt
+
+Limit: the headless shell starts ibus-daemon with `--panel disable`; no
+candidate/preedit popup is visible, so this row only verifies commit/bytes,
+not candidate UI.

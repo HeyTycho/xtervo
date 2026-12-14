@@ -1,0 +1,23 @@
+Row: Wayland GNOME 46 + fcitx5 pinyin (text-input-v3)
+Harness: scripts/e2e_wayland_phase1.sh (branch agent/ime-matrix)
+Binary: /tmp/xtervo, xtervo 0.6.1 commit deeb7c7b8101
+
+Guest command:
+  XTERVO_WL_NO_X11=1 XTERVO_BIN=/tmp/xtervo \
+    XTERVO_E2E_OUT=/tmp/e2e-wl-final3 timeout 240 /tmp/e2e_wayland_phase1.sh
+
+Observed result:
+  PASS=15 FAIL=0 SKIP=2
+  (SKIP 1: XWayland clipboard; SKIP 2: isolated X11 regression. Both are
+   expected with XTERVO_WL_NO_X11=1 and are not IME misses.)
+
+Raw app-wl-ime.log lines:
+  40:   [platform] ui_backend=wayland (winit raw handle confirmed) session=tty ... x11_display=- xwayland=false
+  6366: [ime] spot pane=1 cell=0,0 win=0.0,32.0 phys=0,32 scale=1.000 x11=false
+  6369: [ime] "你好"
+  6371: [send] pane=1 flags=0 modify=0 bytes=[228, 189, 160, 229, 165, 189]
+  6374: [ime] spot pane=1 cell=0,4 win=36.0,32.0 phys=36,32 scale=1.000 x11=false
+
+UTF-8: e4 bd a0 e5 a5 bd = "你好"
+Screenshot: wayland-fcitx5-commit.png (terminal shows 你好)
+Full harness stdout: wayland-fcitx5-run.txt

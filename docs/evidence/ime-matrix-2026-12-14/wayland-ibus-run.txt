@@ -1,0 +1,18 @@
+Warning: Permanently added '[127.0.0.1]:2222' (ED25519) to the list of known hosts.
+== 1. headless GNOME + ibus-daemon ==
+PASS: headless Mutter + 私有 session bus
+PASS: ibus engine=libpinyin
+PASS: input-sources 包含 ibus/libpinyin
+PASS: ibus 能列出 libpinyin engine
+== 2. Wayland 启动 ==
+PASS: Wayland 启动 READY
+PASS: winit raw handle 确认 Wayland
+== 3. text-input-v3 提交 ==
+PASS: ibus text-input-v3 恰好提交一次 你好
+PASS: PTY 收到 UTF-8 e4 bd a0 e5 a5 bd
+PASS: 候选点 x11=false
+PASS: 裸拼音未写进 PTY
+PASS: 提交截图 ibus-ime.png
+
+结果：PASS=11 FAIL=0 SKIP=0
+证据：/tmp/e2e-wl-ibus4
