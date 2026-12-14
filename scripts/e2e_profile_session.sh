@@ -266,8 +266,8 @@ grep -q '\[session\] exit: 已保存' "$OUT/app_A.log"
 python3 - "$OUT/session.json" <<'PY'
 import json, sys
 snap = json.load(open(sys.argv[1]))
-# 当前快照是 v2 多窗口结构：顶层 windows[]，单窗口才有 tabs/active_tab。
-assert snap["version"] == 2, snap.get("version")
+# 当前快照是 v3 多窗口结构（v2 布局 + additive scrollback）：顶层 windows[]。
+assert snap["version"] in (2, 3), snap.get("version")
 assert len(snap["windows"]) == 1, snap.get("windows")
 win = snap["windows"][0]
 assert len(win["tabs"]) == 3, win["tabs"]
