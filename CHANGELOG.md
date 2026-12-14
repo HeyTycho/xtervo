@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+- Wayland Tab 拖出近似 tear-off（实验，默认关）：新增
+  `wayland_tab_drag_out = "off" | "single" | "always"`。默认/多窗口保持
+  `Move Tab to New Window` 命令路径；`single` 仅在单窗口时把窗口外释放
+  复用既有迁移事务新建窗口，`always` 为实验项且不能拖入已有窗口。**不是
+  原生 DnD**：原生跨窗口 DnD 仍受 winit 0.30.13 / Slint 1.18.1 上游限制，
+  取证、合成器矩阵与 revisit 条件见 `docs/WAYLAND_DND_DECISION.md`；
+  新增 `scripts/e2e_wayland_tab_drag_out.sh`（headless Mutter）。
+
 - 修 P1：多行粘贴确认现在锁定请求时的目标 pane，避免迁移后文本落到新活动
   Tab；私钥口令层纳入 IME 焦点覆盖检查；取消关闭确认会清 pending；迁入 Tab
   会关闭目标窗口已过期的右键菜单；设置搜索的 80ms 布局补偿在搜索框持有焦点

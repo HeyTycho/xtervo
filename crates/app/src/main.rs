@@ -11700,6 +11700,37 @@ fn drag_gap_index(from: usize, target: usize) -> usize {
     }
 }
 
+/// Wayland 拖出释放后的路由（纯函数，便于单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaylandTabDropRoute {
+    /// 留在本窗口内重排（旧行为/不满足近似条件）。
+    Reorder,
+    /// 近似 tear-off：迁移到新窗口。
+    TearOff,
+}
+
+/// 只有“仅单窗口”模式下窗口数 ≤ 1 才无歧义地新建窗口。
+///
+/// `always` 是实验行为：Wayland 没有全局指针/窗口查询，无法知道释放点下面
+/// 是否已有另一个 xtervo 窗口，因此可能新建第三个窗口而不是拖入目标窗口。
+fn wayland_tab_drop_route(
+    mode: config::WaylandTabDragOut,
+    released_outside: bool,
+    tabs: usize,
+    windows: usize,
+) -> WaylandTabDropRoute {
+    if !released_outside || tabs < 2 {
+        return WaylandTabDropRoute::Reorder;
+    }
+    match mode {
+        config::WaylandTabDragOut::Off => WaylandTabDropRoute::Reorder,
+        config::WaylandTabDragOut::Single if windows > 1 => WaylandTabDropRoute::Reorder,
+        config::WaylandTabDragOut::Single | config::WaylandTabDragOut::Always => {
+            WaylandTabDropRoute::TearOff
+        }
+    }
+}
+
 /// 相对切 Tab（循环）。`len > 0` 由调用方保证。
 fn next_tab_index(cur: usize, len: usize, delta: isize) -> usize {
     let n = len as isize;
@@ -21555,7 +21586,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         runtime::with_window(window_id, cancel_delete_workspace);
     });
 
-    ui.on_tab_reorder(move |from, drag_x, strip_w| {
+    ui.on_tab_reorder(move |from, drag_x, strip_w, released_outside| {
         runtime::with_window(window_id, |st| {
             let n = st.ws.tabs.len();
             st.ui.set_drop_index(-1);
@@ -21568,9 +21599,35 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             if from >= n {
                 return;
             }
+            let source = st.window_id;
+            // 原生 Wayland 没有全局指针/窗口查询：只用 Slint 给的“释放点在
+            // 本窗口外”做同进程近似 tear-off。拖入已有窗口仍只能走命令。
+            if platform::backend() == platform::UiBackend::Wayland {
+                let mode = st.cfg.borrow().wayland_tab_drag_out();
+                let windows = runtime::registry()
+                    .map(|registry| registry.borrow().runtimes().len())
+                    .unwrap_or(0);
+                if wayland_tab_drop_route(mode, released_outside, n, windows)
+                    == WaylandTabDropRoute::TearOff
+                {
+                    let tab_key = st.ws.tabs[from].tab_key;
+                    eprintln!(
+                        "[ui] wayland tab drag-out from={from} windows={windows} mode={} x={drag_x:.1}",
+                        mode.as_str()
+                    );
+                    move_tab_to_new_window(source, tab_key);
+                    return;
+                }
+                if released_outside {
+                    eprintln!(
+                        "[ui] wayland tab drop outside: no tear-off (mode={} windows={windows}); \
+                         use Move Tab to New Window",
+                        mode.as_str()
+                    );
+                }
+            }
             // 跨窗口使用 X11 指针下的真实窗口判定，而不是标签内容宽度：
             // 拖到源窗口右侧空白处仍应排序；拖到另一窗口/窗口外才迁移。
-            let source = st.window_id;
             if let Some(source_xid) = window_x11_id_for(source) {
                 let under = xconn::window_under_pointer();
                 if let Some(target) = under.and_then(window_id_for_xid).filter(|t| *t != source) {
@@ -25418,6 +25475,53 @@ mod tests {
         // 向左拖：插在原 t 之前，视觉 gap = t。
         assert_eq!(drag_gap_index(4, 2), 2);
         assert_eq!(drag_gap_index(1, 0), 0);
+    }
+
+    #[test]
+    fn wayland_tab_drag_out_routing_is_conservative() {
+        use config::WaylandTabDragOut;
+        use WaylandTabDropRoute::{Reorder, TearOff};
+
+        // 窗口内释放永远只重排，任何模式都不能误建窗口。
+        for mode in [
+            WaylandTabDragOut::Off,
+            WaylandTabDragOut::Single,
+            WaylandTabDragOut::Always,
+        ] {
+            assert_eq!(
+                wayland_tab_drop_route(mode, false, 3, 1),
+                Reorder,
+                "mode={mode:?}"
+            );
+        }
+        // 最后一个 Tab 不能移出（与命令/ X11 路径一致）。
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Always, true, 1, 1),
+            Reorder
+        );
+        // off 保持旧行为；single 只在单窗口时无歧义新建。
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Off, true, 3, 1),
+            Reorder
+        );
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Single, true, 3, 1),
+            TearOff
+        );
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Single, true, 3, 2),
+            Reorder,
+            "多窗口时无法知道释放点是否在另一个 xtervo 窗口上"
+        );
+        // always 是显式实验选择：多窗口也新建（文档已说明不能拖入已有窗口）。
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Always, true, 3, 2),
+            TearOff
+        );
+        assert_eq!(
+            wayland_tab_drop_route(WaylandTabDragOut::Always, true, 3, 0),
+            TearOff
+        );
     }
 
     #[test]

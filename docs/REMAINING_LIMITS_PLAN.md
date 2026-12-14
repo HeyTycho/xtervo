@@ -1,6 +1,6 @@
 # 剩余已知限制落地计划
 
-更新时间：2026-12-11（目标轮 30）
+更新时间：2026-12-14（Wayland DnD 取证）
 范围：原 README「已知限制」中的 7 条。设置控件级焦点、多页 atlas 已完成；
 跨窗口 X11 已完成（Wayland DnD 仍缺）、发布签名/Flatpak 骨架已完成（发布分发仍缺）。
 当前 **4 个未完成大项**：shaping+COLR/SVG、Wayland DnD、IME 矩阵、发布。
@@ -71,10 +71,21 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   Tab + 分屏树 + PTY/runtime；PaneId 是进程级全局 id，迁移不重映射。X11
   拖出 tear-off、拖入已有窗口均已实现，目标已有 Tab 保留；迁移前校验目标
   窗口、leaf runtime、同 id/pending reconnect/关闭确认。
-- 已知限制：原生 Wayland 跨窗口 DnD 受 winit/Slint 上游限制；Wayland 用
-  `Move Tab to New Window` 命令路径。X11 装饰 frame 精确命中仍是 P2。
-- 验证：`e2e_tab_tearoff` / `e2e_tab_drop_window` 断言同一 PaneId 迁移后产生
-  新输出、源内容保留；`e2e_tab_pin_drag` 回归同窗口排序。
+- 已知限制：原生 Wayland 跨窗口 DnD 仍不可用：winit 0.30.13 没有 Wayland
+  DnD（source/destination），Slint 1.18.1 的 winit 后端未实现
+  `WindowAdapter::start_drag`；Slint master 的跨窗口 DnD 依赖 winit 0.31
+  （当前仍 beta）。协议侧 `xdg_toplevel_drag_v1` 在 GNOME 46 不支持
+  （Mutter 48+），KWin 6.0+ / Sway 1.11+ 支持。完整证据、版本矩阵与
+  revisit 条件见 [`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md)。
+- 降级（默认关）：`wayland_tab_drag_out = "single"` 时，Wayland 单窗口、
+  拖出窗口释放会复用 Move Tab 事务新建窗口；`always` 是实验项，无法拖入
+  已有窗口。默认 `off` 保持 `Move Tab to New Window` 命令路径，不伪造原生
+  DnD；新窗口位置由合成器决定。
+- X11 装饰 frame 精确命中仍是 P2（与 Wayland 路径无关）。
+- 验证：`scripts/e2e_wayland_tab_drag_out.sh`（headless Mutter）覆盖
+  `single` 与默认 `off`；X11 `e2e_tab_tearoff` / `e2e_tab_drop_window`
+  断言同一 PaneId 迁移后产生新输出、源内容保留、目标已有 Tab 保留；
+  `e2e_tab_pin_drag` 回归同窗口排序。
 
 ## 6. IME 矩阵
 

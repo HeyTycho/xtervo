@@ -385,6 +385,13 @@ pub struct Config {
     /// 四向与上游 Tabby 的 `appearance.tabsLocation` 一致（Top/Bottom/Left/Right）；
     /// 左/右为竖排 TabBar。未知值按 `top` 处理，见 [`Config::tabbar_pos`]。
     pub tabbar_position: String,
+    /// Wayland 下把 Tab 拖出窗口并释放时的近似 tear-off 策略：
+    /// `off`（默认）= 保持旧行为（只在窗口内重排）；`single` = 仅当当前只有
+    /// 一个 xtervo 窗口时新建窗口；`always` = 总是新建窗口（无法区分“拖到
+    /// 已有窗口上”，属实验行为）。原生 Wayland 跨窗口 DnD 暂不可用；
+    /// 详见 `docs/WAYLAND_DND_DECISION.md`。未知值按 `off`。
+    #[serde(default = "default_wayland_tab_drag_out")]
+    pub wayland_tab_drag_out: String,
     /// 本地 shell OSC 标题前缀（默认空）。只影响本地 pane；远端标题留给连接插件。
     pub title_prefix: String,
     /// 本地 shell OSC 标题后缀（默认空）。
@@ -511,6 +518,10 @@ fn default_reconnect_backoff_ms() -> Vec<u64> {
     crate::connection::DEFAULT_BACKOFF_MS.to_vec()
 }
 
+fn default_wayland_tab_drag_out() -> String {
+    WaylandTabDragOut::Off.as_str().to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -546,6 +557,7 @@ impl Default for Config {
             right_click: "menu".to_string(),
             paste_on_middle_click: true,
             tabbar_position: "top".to_string(),
+            wayland_tab_drag_out: default_wayland_tab_drag_out(),
             title_prefix: String::new(),
             title_suffix: String::new(),
             title_filter: String::new(),
@@ -640,6 +652,41 @@ impl TabbarPos {
             Self::Bottom => Self::Left,
             Self::Left => Self::Right,
             Self::Right => Self::Top,
+        }
+    }
+}
+
+/// Wayland 下“把 Tab 拖出窗口后释放”的近似 tear-off 策略。
+///
+/// 原生 Wayland 跨窗口 DnD 需要 winit 0.31+ 的新 DataTransfer API；当前锁定的
+/// winit 0.30.13 / Slint 1.18.1 没有该能力。这里只做**同一进程内**的近似：
+/// 释放点在本窗口外时新建窗口，不伪造拖入已有窗口的行为。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaylandTabDragOut {
+    /// 不启用近似；窗口外释放只按旧逻辑重排（默认）。
+    #[default]
+    Off,
+    /// 仅当前只有本进程一个窗口时新建（无“拖到哪个已有窗口”的歧义）。
+    Single,
+    /// 总是新建（多窗口时无法判断指针是否在另一个 xtervo 窗口上，属实验行为）。
+    Always,
+}
+
+impl WaylandTabDragOut {
+    /// 宽松解析：大小写/首尾空白不影响；未知值回退 `off`。
+    pub fn from_config(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "single" => Self::Single,
+            "always" => Self::Always,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Single => "single",
+            Self::Always => "always",
         }
     }
 }
@@ -781,6 +828,11 @@ impl Config {
     /// 解析后的 TabBar 位置；未知/空值回退 `top`（旧配置仍可用）。
     pub fn tabbar_pos(&self) -> TabbarPos {
         TabbarPos::from_config(&self.tabbar_position)
+    }
+
+    /// Wayland 拖出释放策略（未知值按 `off`；详见类型文档）。
+    pub fn wayland_tab_drag_out(&self) -> WaylandTabDragOut {
+        WaylandTabDragOut::from_config(&self.wayland_tab_drag_out)
     }
 
     /// 侧栏分区：夹到 0–2（未知值回 Profiles）。
@@ -1637,6 +1689,48 @@ mod tests {
             ]
         );
         assert_eq!(pos, TabbarPos::Top);
+    }
+
+    #[test]
+    fn wayland_tab_drag_out_defaults_off_and_parses_gate() {
+        // 默认保持旧行为；旧配置缺字段也走 off（不悄悄改变拖出语义）。
+        assert_eq!(
+            Config::default().wayland_tab_drag_out(),
+            WaylandTabDragOut::Off
+        );
+        let old: Config = toml::from_str("theme = \"nord\"\n").unwrap();
+        assert_eq!(old.wayland_tab_drag_out(), WaylandTabDragOut::Off);
+
+        for (raw, want) in [
+            ("off", WaylandTabDragOut::Off),
+            ("OFF", WaylandTabDragOut::Off),
+            ("false", WaylandTabDragOut::Off),
+            ("0", WaylandTabDragOut::Off),
+            ("single", WaylandTabDragOut::Single),
+            ("always", WaylandTabDragOut::Always),
+            (" ALWAYS ", WaylandTabDragOut::Always),
+            // 手写错拼时保持旧行为，不擅自新建窗口。
+            ("yes", WaylandTabDragOut::Off),
+            ("", WaylandTabDragOut::Off),
+        ] {
+            let cfg: Config =
+                toml::from_str(&format!("wayland_tab_drag_out = \"{raw}\"\n")).unwrap();
+            assert_eq!(cfg.wayland_tab_drag_out(), want, "raw={raw:?}");
+            assert_eq!(
+                WaylandTabDragOut::from_config(want.as_str()),
+                want,
+                "as_str 必须可逆"
+            );
+        }
+
+        // 写回再读保持用户显式选择。
+        let cfg = Config {
+            wayland_tab_drag_out: "always".to_string(),
+            ..Config::default()
+        };
+        let text = toml::to_string(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.wayland_tab_drag_out(), WaylandTabDragOut::Always);
     }
 
     #[test]

@@ -320,9 +320,12 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. X11 supports dragging a tab out to
   create a new window and dropping it into another xtervo window (PTY/runtime moves,
-  existing tabs are preserved). Native Wayland cross-window DnD remains unsupported;
-  use the tab context menu / command palette `Move Tab to New Window` instead.
-  (Ctrl+Shift+PageUp/PageDown also moves tabs.)
+  existing tabs are preserved). Native Wayland cross-window DnD remains unsupported
+  (upstream winit/Slint limitation; see `docs/WAYLAND_DND_DECISION.md`); use the tab
+  context menu / command palette `Move Tab to New Window` instead. There is an
+  opt-in, off-by-default approximation: `wayland_tab_drag_out = "single"` lets a
+  single-window drag-out create a new window. It is not native DnD and cannot drop
+  into an existing window. (Ctrl+Shift+PageUp/PageDown also moves tabs.)
 - Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
   winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
   winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
