@@ -1369,6 +1369,21 @@ fn load_fallback() -> Fallback {
             env: false,
         })
         .collect();
+    // 测试/兼容覆盖：显式指定一个彩色字体（COLR v0/v1、SVG 或 CBDT）优先进入
+    // 彩色候选链；默认不设置，保持系统字体行为。
+    if let Ok(entry) = std::env::var("XTERVO_COLOR_FONT") {
+        let entry = entry.trim();
+        if !entry.is_empty() {
+            specs.push(Spec {
+                path: entry.to_string(),
+                index: 0,
+                bold: None,
+                group: GROUP_COLOR,
+                color_only: true,
+                env: true,
+            });
+        }
+    }
     if let Ok(raw) = std::env::var("XTERVO_FALLBACK_FONTS") {
         for entry in raw.split(':') {
             let entry = entry.trim();

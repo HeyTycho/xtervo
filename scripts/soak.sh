@@ -314,7 +314,7 @@ with open(os.path.join(out, "ansi.txt"), "w", encoding="utf-8") as f:
 
 with open(os.path.join(out, "emoji.txt"), "w", encoding="utf-8") as f:
     line = (
-        "emoji 👨‍👩‍👧‍👦 🇨🇳 👍🏽 🧑‍💻 ❤️ ✨ 漢字 "
+        "emoji 😀 😁 😂 😃 😄 👨‍👩‍👧‍👦 🇨🇳 👍🏽 🧑‍💻 ❤️ ✨ 漢字 "
         "Z̸̧̛̪̎a̶̢̛l̷̢̛g̸̡̛ơ̶̧ 1️⃣ 🏳️‍🌈 👩🏾‍🚀\n"
     )
     for i in range(120):
