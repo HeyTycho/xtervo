@@ -10992,6 +10992,8 @@ fn capture_tabs_layout_and_handles_opt(
                     .map(|rt| scrollback_capture::LeafExportHandle {
                         pane_id: id,
                         handle: rt.handle.export_handle(),
+                        cols: rt.grid.0,
+                        rows: rt.grid.1,
                     })
             })
             .collect();

@@ -67,8 +67,8 @@ use crate::osc::OscScanner;
 use crate::palette::Palette;
 use crate::recording::{Recorder, RecorderHandle, RecordingExport, RecordingStatus};
 use crate::scrollback::{
-    capture_scrollback, capture_scrollback_with_cells, restore_scrollback, RestoreError,
-    RestoreReport, ScrollbackSnapshot, SnapshotError,
+    capture_scrollback, restore_scrollback, RestoreError, RestoreReport, ScrollbackSnapshot,
+    SnapshotError,
 };
 use crate::sixel::{rewrite_da1, SixelEvent, SixelFilter, SixelImage};
 
@@ -677,7 +677,6 @@ enum Ctrl {
     /// 导出有界回滚/屏幕快照（session v3 恢复用；不经过 UI 帧）。
     ExportScrollback {
         history_limit: usize,
-        max_cells: usize,
         reply: Sender<ScrollbackSnapshot>,
     },
     /// 把快照恢复到**空 Term**；必须在真实输出之前投递。
@@ -868,22 +867,12 @@ impl ScrollbackExportHandle {
         &self,
         history_limit: usize,
     ) -> Result<ScrollbackSnapshot, SnapshotError> {
-        self.export_scrollback_with_cells(history_limit, crate::scrollback::MAX_SNAPSHOT_CELLS)
-    }
-
-    /// 同 [`export_scrollback`]，但历史只使用不超过 `max_cells` 的总单元格预算。
-    pub fn export_scrollback_with_cells(
-        &self,
-        history_limit: usize,
-        max_cells: usize,
-    ) -> Result<ScrollbackSnapshot, SnapshotError> {
         let (tx, rx) = bounded(1);
         if !send_ctrl_channel(
             &self.ctrl_tx,
             &self.stats,
             Ctrl::ExportScrollback {
                 history_limit,
-                max_cells,
                 reply: tx,
             },
         ) {
@@ -4593,15 +4582,10 @@ impl Actor {
             }
             Ctrl::ExportScrollback {
                 history_limit,
-                max_cells,
                 reply,
             } => {
                 // 纯读 grid，不消费 damage；导出本身不改变任何终端状态。
-                let _ = reply.send(capture_scrollback_with_cells(
-                    &self.term,
-                    history_limit,
-                    max_cells,
-                ));
+                let _ = reply.send(capture_scrollback(&self.term, history_limit));
                 true
             }
             Ctrl::RestoreScrollback { snapshot, reply } => {

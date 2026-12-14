@@ -233,29 +233,17 @@ pub fn capture_scrollback<T: EventListener>(
     term: &Term<T>,
     history_limit: usize,
 ) -> ScrollbackSnapshot {
-    capture_scrollback_with_cells(term, history_limit, MAX_SNAPSHOT_CELLS)
-}
-
-/// 同 [`capture_scrollback`]，但历史行只使用不超过 `max_cells` 的总单元格
-/// 预算（可见屏始终完整导出；超过硬上限时夹回 [`MAX_SNAPSHOT_CELLS`]）。
-/// 供后台捕获按 session 剩余预算逐个 pane 请求历史，避免先分配整份快照再裁剪。
-pub fn capture_scrollback_with_cells<T: EventListener>(
-    term: &Term<T>,
-    history_limit: usize,
-    max_cells: usize,
-) -> ScrollbackSnapshot {
     let cols = term.columns();
     let rows = term.screen_lines();
     let grid = term.grid();
 
     // 预算：可见屏优先，剩余单元格预算才分给历史行。
     let visible_cells = cols.saturating_mul(rows);
-    let cells_cap = max_cells.clamp(1, MAX_SNAPSHOT_CELLS);
     let mut effective_limit = history_limit.min(MAX_SNAPSHOT_HISTORY_LIMIT);
     let cell_budget_lines = if cols == 0 {
         0
     } else {
-        cells_cap.saturating_sub(visible_cells) / cols
+        MAX_SNAPSHOT_CELLS.saturating_sub(visible_cells) / cols
     };
     effective_limit = effective_limit.min(cell_budget_lines);
 
@@ -866,24 +854,6 @@ mod tests {
         assert!(clamped.history_limit <= MAX_SNAPSHOT_HISTORY_LIMIT);
         assert_eq!(clamped.truncated_history, 0);
         assert_eq!(clamped.history.len(), history_size);
-    }
-
-    #[test]
-    fn capture_with_cells_caps_history_below_hard_limit() {
-        let mut source = test_term(20, 5, 100);
-        for i in 0..80 {
-            feed(&mut source, format!("L{i}\r\n").as_bytes());
-        }
-        let full = capture_scrollback(&source, 1000);
-        assert!(full.history.len() > 4);
-        let capped = capture_scrollback_with_cells(&source, 1000, 100);
-        assert_eq!(capped.visible.len(), 5);
-        assert!(capped.history.is_empty(), "visible 20*5 already exceeds 100 cells");
-        let capped2 = capture_scrollback_with_cells(&source, 1000, 200);
-        assert_eq!(capped2.visible.len(), 5);
-        assert!(capped2.history.len() <= 5, "100 extra cells / 20 cols = 5 rows");
-        assert_eq!(capped2.history.len(), 5);
-        assert!(capped2.truncated_history > 0);
     }
 
     #[test]

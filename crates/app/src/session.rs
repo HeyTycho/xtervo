@@ -211,8 +211,9 @@ impl ScrollbackDecodeBudget {
         Ok(())
     }
 
-    /// 失败路径也要按实际解压出的字节扣账，避免后续 leaf 重复消耗同一余额。
-    fn charge_actual(&mut self, bytes: usize) {
+    /// 记入已经实际解出的字节数；失败路径（损坏 gzip/超限探测）也必须扣账，
+    /// 避免后续 leaf 反复复用同一份 32 MiB 解压余额。只扣到 0，不让余额回绕。
+    fn charge_consumed(&mut self, bytes: usize) {
         self.remaining_bytes = self.remaining_bytes.saturating_sub(bytes);
     }
 }
@@ -337,17 +338,17 @@ impl ScrollbackBlob {
         while json.len() < stream_limit {
             let want = (stream_limit - json.len()).min(buf.len());
             let n = match decoder.read(&mut buf[..want]) {
+                Ok(0) => {
+                    reached_eof = true;
+                    break;
+                }
                 Ok(n) => n,
                 Err(error) => {
-                    // 已经解压出的字节同样计入整次恢复的工作上限。
-                    budget.charge_actual(json.len());
+                    // 已解出的字节同样计入整次恢复的工作上限（失败也不能白解）。
+                    budget.charge_consumed(json.len());
                     return Err(ScrollbackCodecError::Corrupt(format!("gzip: {error}")));
                 }
             };
-            if n == 0 {
-                reached_eof = true;
-                break;
-            }
             json.extend_from_slice(&buf[..n]);
         }
         if !reached_eof {
@@ -356,30 +357,29 @@ impl ScrollbackBlob {
             let n = match decoder.read(&mut probe) {
                 Ok(n) => n,
                 Err(error) => {
-                    budget.charge_actual(json.len());
+                    budget.charge_consumed(json.len());
                     return Err(ScrollbackCodecError::Corrupt(format!("gzip: {error}")));
                 }
             };
             if n > 0 {
-                let actual = json.len().saturating_add(n);
-                budget.charge_actual(actual);
+                let produced = json.len().saturating_add(n);
+                // 超限/余额不足同样已实际解出这些字节：先扣账（截到 0）再报错，
+                // 后续 leaf 不能重复使用同一份余额。
+                budget.charge_consumed(produced);
                 if stream_limit == MAX_SCROLLBACK_DECOMPRESSED_BYTES {
                     return Err(ScrollbackCodecError::TooLarge {
                         stage: "解压后",
                         limit: MAX_SCROLLBACK_DECOMPRESSED_BYTES,
-                        actual,
+                        actual: produced,
                     });
                 }
                 return Err(ScrollbackCodecError::SessionBudgetExceeded {
                     limit: remaining,
-                    requested: actual,
+                    requested: produced,
                 });
             }
         }
-        if let Err(error) = budget.consume(json.len()) {
-            budget.charge_actual(json.len());
-            return Err(error);
-        }
+        budget.consume(json.len())?;
         let snapshot: ScrollbackSnapshot = serde_json::from_slice(&json)
             .map_err(|error| ScrollbackCodecError::Corrupt(format!("json: {error}")))?;
         if snapshot.cols != self.cols || snapshot.rows != self.rows {
@@ -1090,25 +1090,28 @@ fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
-/// 把 src 复制到新的仅所有者可读写目标文件（不继承源文件较宽的权限），
-/// 并在复制前/复制中强制 `limit` 字节上限，避免被拒绝的超大主文件在轮转时
-/// 被完整复制成 `.bak` 临时文件。
-fn copy_private_file(src: &Path, dst: &Path, limit: u64) -> io::Result<u64> {
-    let input = std::fs::File::open(src)?;
-    if input.metadata()?.len() > limit {
+/// 把 src 复制到新的仅所有者可读写目标文件（不继承源文件较宽的权限）。
+///
+/// 备份轮转也必须受 [`MAX_SESSION_FILE_BYTES`] 硬上限约束：先用打开后的
+/// metadata 拒绝超大文件（不创建临时文件/不复制），再用有界读取防止检查后
+/// 文件继续增长导致无界 I/O/临时空间。
+fn copy_private_file(src: &Path, dst: &Path, limit: usize) -> io::Result<u64> {
+    let mut input = std::fs::File::open(src)?;
+    let metadata = input.metadata()?;
+    let len = metadata.len();
+    if len > limit as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("backup source exceeds {limit} bytes"),
+            format!("备份源文件大小 {len}B 超过上限 {limit}B"),
         ));
     }
-    let mut input = input;
-    let mut limited = std::io::Read::take(&mut input, limit.saturating_add(1));
     let mut output = create_private_file(dst)?;
+    let mut limited = (&mut input).take(limit as u64 + 1);
     let copied = io::copy(&mut limited, &mut output)?;
-    if copied > limit {
+    if copied > limit as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("backup copy exceeded {limit} bytes"),
+            format!("备份复制大小 {copied}B 超过上限 {limit}B"),
         ));
     }
     Ok(copied)
@@ -1194,7 +1197,7 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
             backup.file_name().unwrap_or_default().to_string_lossy(),
             std::process::id()
         ));
-        let copied = copy_private_file(path, &backup_tmp, MAX_SESSION_FILE_BYTES as u64).is_ok();
+        let copied = copy_private_file(path, &backup_tmp, MAX_SESSION_FILE_BYTES).is_ok();
         let valid = copied && parse_snapshot(&backup_tmp).is_some();
         if valid {
             let synced = std::fs::File::open(&backup_tmp)
@@ -2131,41 +2134,6 @@ mod tests {
             good_backup,
             "坏主文件不能覆盖好备份"
         );
-    }
-
-    #[test]
-    fn oversized_primary_is_not_copied_into_backup_on_save() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("session.json");
-        let snap = v2(vec![window(
-            1,
-            geometry(0, 0, 800, 600),
-            false,
-            0,
-            vec![tab("t", 0, false, leaf(Some("/t"), None))],
-        )]);
-        save_v2_to(&path, &snap).unwrap();
-        // 先制造一份好备份。
-        save_v2_to(&path, &snap).unwrap();
-        let good_backup = std::fs::read(backup_path(&path)).unwrap();
-        // 用一个超大（稀疏）主文件模拟被加载器拒绝的文件。
-        {
-            let file = std::fs::File::create(&path).unwrap();
-            file.set_len((MAX_SESSION_FILE_BYTES as u64) + 1024).unwrap();
-        }
-        save_v2_to(&path, &snap).unwrap();
-        assert_eq!(
-            std::fs::read(backup_path(&path)).unwrap(),
-            good_backup,
-            "oversized primary must not replace the existing good backup"
-        );
-        // 临时备份文件不能残留成 32MiB 级副本。
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
     }
 
     #[test]
@@ -3142,16 +3110,8 @@ mod tests {
         assert_eq!(
             shared.remaining_bytes(),
             0,
-            "failed over-budget decode must charge the bytes actually decompressed"
+            "failed over-budget decode must charge bytes actually decompressed (clamped at 0)"
         );
-        // 后续 leaf 在 0 余额下直接拒绝，不会再次解压。
-        let third = decode_leaf_scrollbacks(
-            &multi.windows[0].tabs[0].tree,
-            true,
-            &mut shared,
-        );
-        assert_eq!(third, vec![None]);
-        assert_eq!(shared.remaining_bytes(), 0);
         assert_eq!(multi.windows[1].tabs[0].tree.leaf_cwds().len(), 1);
         assert_eq!(multi.windows[1].tabs[0].tree.leaf_scrollbacks().len(), 1);
 
@@ -3173,6 +3133,140 @@ mod tests {
             &mut exhausted,
         );
         assert_eq!(later, vec![None]);
+    }
+
+    #[test]
+    fn repeated_hostile_leaf_decodes_charge_and_exhaust_shared_budget() {
+        let huge = vec![b' '; MAX_SCROLLBACK_DECOMPRESSED_BYTES + 1];
+        let hostile = ScrollbackBlob {
+            codec: SCROLLBACK_CODEC.into(),
+            cols: 1,
+            rows: 1,
+            truncated_history: false,
+            data: base64::engine::general_purpose::STANDARD.encode(gzip(&huge).unwrap()),
+        };
+        let mut budget = ScrollbackDecodeBudget::new();
+        let initial = budget.remaining_bytes();
+        let mut previous = initial;
+        for attempt in 0..4 {
+            let error = hostile.decode(&mut budget).unwrap_err();
+            let remaining = budget.remaining_bytes();
+            assert!(
+                remaining < previous,
+                "attempt {attempt} must charge decompressed bytes: {previous} -> {remaining}"
+            );
+            previous = remaining;
+            if attempt < 3 {
+                assert!(
+                    matches!(error, ScrollbackCodecError::TooLarge { .. }),
+                    "attempt {attempt}: expected TooLarge, got {error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(error, ScrollbackCodecError::SessionBudgetExceeded { .. }),
+                    "attempt {attempt}: expected budget error, got {error:?}"
+                );
+                assert_eq!(remaining, 0, "hostile leaves must exhaust shared budget");
+            }
+        }
+        // 耗尽后后续 leaf 直接拒绝，不再启动解压。
+        let snapshot = codec_snapshot(8, 1, 1);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let valid = ScrollbackBlob::encode(&snapshot, &mut encode_budget).unwrap();
+        assert!(matches!(
+            valid.decode(&mut budget),
+            Err(ScrollbackCodecError::SessionBudgetExceeded {
+                limit: 0,
+                requested: 1
+            })
+        ));
+        assert_eq!(budget.remaining_bytes(), 0);
+
+        // 解压中途损坏/截断：已经解出的前缀也必须计入预算，不能报错后白解。
+        let payload = vec![b'A'; 1024 * 1024];
+        let mut compressed = gzip(&payload).unwrap();
+        compressed.truncate(compressed.len().saturating_sub(4));
+        let broken = ScrollbackBlob {
+            codec: SCROLLBACK_CODEC.into(),
+            cols: 1,
+            rows: 1,
+            truncated_history: false,
+            data: base64::engine::general_purpose::STANDARD.encode(&compressed),
+        };
+        let mut broken_budget = ScrollbackDecodeBudget::new();
+        let before = broken_budget.remaining_bytes();
+        assert!(broken.decode(&mut broken_budget).is_err());
+        assert!(
+            broken_budget.remaining_bytes() < before,
+            "failed incomplete decompress must still charge produced bytes"
+        );
+    }
+
+    #[test]
+    fn oversized_primary_is_not_copied_to_backup_and_good_backup_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let first = v2(vec![window(
+            1,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("first", 0, false, leaf(None, None))],
+        )]);
+        let second = v2(vec![window(
+            2,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("second", 0, false, leaf(None, None))],
+        )]);
+        let third = v2(vec![window(
+            3,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("third", 0, false, leaf(None, None))],
+        )]);
+        save_v2_to(&path, &first).unwrap();
+        save_v2_to(&path, &second).unwrap();
+        assert_eq!(load_v2_from(&path), Some(second.clone()));
+        let good_backup = std::fs::read(backup_path(&path)).unwrap();
+        assert_eq!(parse_snapshot(&backup_path(&path)), Some(first.clone()));
+
+        // 稀疏超大主文件：metadata 检查必须在创建/复制备份前拒绝。
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SESSION_FILE_BYTES as u64 + 1024 * 1024)
+            .unwrap();
+        drop(file);
+        assert_eq!(
+            load_v2_from(&path),
+            Some(first.clone()),
+            "oversized primary falls back to existing good .bak"
+        );
+        let direct_dst = dir.path().join("direct.copy");
+        let err = copy_private_file(&path, &direct_dst, MAX_SESSION_FILE_BYTES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            !direct_dst.exists(),
+            "oversized source must be rejected before creating/copying backup temp"
+        );
+
+        // 保存新快照：超大主文件不会被完整复制成新 .bak，已有好 .bak 保留；
+        // 主文件仍以 tmp+fsync+rename 原子更新。
+        save_v2_to(&path, &third).unwrap();
+        assert_eq!(load_v2_from(&path), Some(third));
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), good_backup);
+        assert_eq!(parse_snapshot(&backup_path(&path)), Some(first));
+        assert!(!tmp_path(&path).exists());
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".bak.") && name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no backup temp left behind: {leftovers:?}"
+        );
     }
 
     #[test]
