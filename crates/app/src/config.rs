@@ -339,6 +339,17 @@ pub struct Config {
     /// 启动时自动按上次退出快照恢复 Tab/分屏/cwd（默认 false = 只保留手动
     /// Restart Session）。只在正常退出时写快照；崩溃不保证恢复。
     pub restore_session_on_startup: bool,
+    /// 退出/手动保存时把屏幕 + 有界滚动历史写进 session v3（默认 false）。
+    ///
+    /// 终端输出可能含 token/密码/私钥；开启后 session.json（含 `.bak`）会保存
+    /// 明文文本。只在 `restore_session_on_startup` 或手动 Restart Session 的
+    /// 快照链路上生效；autosave 仍只写布局。
+    pub restore_scrollback: bool,
+    /// 每个 pane 保存/恢复的历史行数（0..=2000，默认 500）；0 = 只恢复可见屏。
+    ///
+    /// 可见屏始终保存；历史行按最旧优先丢弃。session 还有总单元格预算
+    /// （[`crate::session::MAX_SCROLLBACK_CELLS_PER_SESSION`]）和解压上限。
+    pub restore_scrollback_lines: usize,
     /// 断线自动重连的最大次数（SESS-007；默认 3，0 = 关闭）。仍要求 Profile
     /// 打开 `auto_reconnect`；策略适用于所有连接类型，不只 SSH。
     pub reconnect_max_attempts: u32,
@@ -522,6 +533,8 @@ impl Default for Config {
             rows: 32,
             confirm_close: true,
             restore_session_on_startup: false,
+            restore_scrollback: false,
+            restore_scrollback_lines: crate::session::DEFAULT_RESTORE_SCROLLBACK_LINES,
             reconnect_max_attempts: crate::connection::DEFAULT_MAX_ATTEMPTS,
             reconnect_backoff_ms: default_reconnect_backoff_ms(),
             labs_persistent_reconnect: false,
@@ -740,6 +753,9 @@ impl Config {
             self.render_scale = 1.0;
         }
         self.render_scale = self.render_scale.clamp(0.5, 3.0);
+        // session v3：手写配置/旧版本的恢复行数越界时夹回 0..=2000。
+        self.restore_scrollback_lines =
+            crate::session::clamp_restore_scrollback_lines(self.restore_scrollback_lines);
     }
 
     /// 实际下发给新 pane 的 scrollback 行数：开启无限滚动时使用安全上限。
@@ -749,6 +765,11 @@ impl Config {
         } else {
             self.scrollback
         }
+    }
+
+    /// 实际保存/恢复的滚动历史行数（夹到 0..=2000；0 = 只恢复可见屏）。
+    pub fn effective_restore_scrollback_lines(&self) -> usize {
+        crate::session::clamp_restore_scrollback_lines(self.restore_scrollback_lines)
     }
 
     /// 解析后的滚动条策略；未知值按 `auto`。
@@ -1204,6 +1225,45 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("restore_session_on_startup = true"), "{text}");
         assert!(Config::load_from(&path).restore_session_on_startup);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_scrollback_is_opt_in_bounded_and_roundtrips() {
+        let default = Config::default();
+        assert!(
+            !default.restore_scrollback,
+            "滚动历史恢复必须默认关闭（隐私优先）"
+        );
+        assert_eq!(
+            default.effective_restore_scrollback_lines(),
+            crate::session::DEFAULT_RESTORE_SCROLLBACK_LINES
+        );
+
+        // 手写配置越界：parse_text 统一夹到 0..=2000，不拒绝整份配置。
+        let high = Config::parse_text("restore_scrollback = true\nrestore_scrollback_lines = 99999\n")
+            .unwrap();
+        assert!(high.restore_scrollback);
+        assert_eq!(high.restore_scrollback_lines, 2000);
+        assert_eq!(high.effective_restore_scrollback_lines(), 2000);
+        let low = Config::parse_text("restore_scrollback_lines = 0\n").unwrap();
+        assert_eq!(low.effective_restore_scrollback_lines(), 0);
+
+        let dir = tmpdir("restore-scrollback");
+        let path = dir.join("config.toml");
+        let cfg = Config {
+            restore_session_on_startup: true,
+            restore_scrollback: true,
+            restore_scrollback_lines: 700,
+            ..Config::default()
+        };
+        cfg.save_to(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("restore_scrollback = true"), "{text}");
+        assert!(text.contains("restore_scrollback_lines = 700"), "{text}");
+        let back = Config::load_from(&path);
+        assert!(back.restore_scrollback);
+        assert_eq!(back.effective_restore_scrollback_lines(), 700);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

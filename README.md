@@ -270,8 +270,8 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 ## 已知限制
 
-> 截至 2026-12-14：原 7 项剩余限制中 **2 项已完成**（设置控件级焦点、多页
-> atlas），**5 个未完成大项**：滚动历史/屏幕恢复、连字 shaping + COLR/SVG、
+> 截至 2026-12-14：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
+> atlas、滚动历史/屏幕恢复 v3），**4 个未完成大项**：连字 shaping + COLR/SVG、
 > 原生 Wayland 跨窗口 DnD、IME 矩阵、发布分发。其余条目是平台边界或已实现
 > 行为说明，不是待办。
 
@@ -297,9 +297,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
   进入；只读路径/只读 socket 行会高亮并滚动而不是抢键盘焦点。
-- 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned，不恢复滚动历史和
-  屏幕内容。`restore_session_on_startup=true` 时每 2s autosave；异常退出通过
-  running marker 检测并恢复。
+- 会话快照恢复布局/几何/标题/cwd/Profile 关联和 Tab pinned。屏幕/滚动历史默认
+  不恢复；设置页开启「恢复滚动历史与屏幕内容」（`restore_scrollback=true`）后，
+  正常退出时会把每个 pane 的可见屏 + 有界历史（0–2000 行，默认 500）写入
+  session v3 的 gzip+base64 字段，恢复在 PTY 输出之前完成。快照与 `.bak` 都是
+  磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
+  `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
+  UI）；异常退出通过 running marker 检测并恢复。
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；发布包支持可选 GPG 分离签名
   （`SHA256SUMS.asc`，默认未启用；安装器可用固定公钥+指纹验签），Flatpak

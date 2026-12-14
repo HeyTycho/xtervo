@@ -1,45 +1,378 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! 会话快照：把窗口几何 / tabs / 分屏树 / 每个 pane 的工作目录存盘，重启后原样拉起。
 //!
-//! 当前落盘格式是 **v2 多窗口**（[`SnapshotV2`]）。v1 单窗口文件（[`Snapshot`]）
-//! 仍可读：加载时包装成单窗口 v2，供 WindowRegistry 后续接入。
+//! 当前落盘格式是 **v3 多窗口**（[`SnapshotV2`]）：布局与 v2 相同，每个 leaf
+//! 可选带一份有界屏幕/滚动历史（[`ScrollbackBlob`]，默认关闭）。v1 单窗口文件
+//! （[`Snapshot`]）和 v2 文件仍可读：v1 加载时包装成单窗口，v2 的
+//! `scrollback=None`，都会按 v3 内存模型处理。
 //!
-//! 只存**布局与 cwd**，不存屏幕内容 / scrollback / 运行中的进程 / 凭据：历史由
-//! shell / TUI 自己恢复，这也让快照体积极小（一个窗口几百字节）。
+//! 默认只存**布局与 cwd**；只有 opt-in `restore_scrollback` 时才写屏幕/历史。
+//! 运行中的进程与凭据永远不写入快照。
 //!
 //! 纯数据 + 纯函数，不碰 Slint，便于单测；落盘用「临时文件 + fsync + rename」
 //! 保证原子性，半截文件永远不会被当成有效快照读进来（版本号也会兜底），
 //! 并保留上一代 `.bak` 供损坏/未知版本时回退。
 
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use serde::{Deserialize, Serialize};
+use xtervo_core::ScrollbackSnapshot;
 
 use crate::workspace::{Dir, Node, PaneId};
 
-/// 当前落盘格式版本：v2 多窗口。
+/// 当前落盘格式版本：v3 多窗口 + 可选 per-leaf scrollback。
 ///
-/// 结构变化就递增；未知版本按“损坏快照”处理（回退 `.bak` 或返回 `None`），
-/// 不会拿旧/新结构硬拼布局。
-pub const VERSION: u32 = 2;
+/// v3 相对 v2 只增加 [`Tree::Leaf::scrollback`]（`None` 时不写键），布局结构与
+/// v2 完全相同；v2 文件仍可读，读入后按 v3 内存模型处理（`scrollback=None`）。
+pub const VERSION: u32 = 3;
+
+/// 仍可读取的上一代格式：v2 多窗口（无 scrollback）。写盘一律写 [`VERSION`]。
+pub const PREVIOUS_VERSION: u32 = 2;
 
 /// 旧版（v1）单窗口格式版本，只用于读取兼容。
 ///
 /// v1 没有像素窗口几何；迁移时单窗口的 `geometry` 为
-/// [`WindowGeometry::UNKNOWN`]。v1 的 `cols/rows` 是字符网格，v2 没有对应
-/// 字段，因此旧 [`load`] 适配层返回 0（恢复端回退默认窗口尺寸）。
+/// [`WindowGeometry::UNKNOWN`]。v1 的 `cols/rows` 是字符网格，多窗口格式没有
+/// 对应字段，因此旧 [`load`] 适配层返回 0（恢复端回退默认窗口尺寸）。
 pub const LEGACY_VERSION: u32 = 1;
 
-/// v1 单窗口迁移到 v2 时使用的窗口 id。
+/// v1 单窗口迁移到多窗口格式时使用的窗口 id。
 ///
 /// 与 WindowRegistry 的首个窗口一致（`WindowId` 从 1 开始单调递增）。
 pub const LEGACY_WINDOW_ID: u64 = 1;
 
+// ---------------------------------------------------------------- 滚动历史 codec
+
+/// session v3 leaf `scrollback.codec` 的当前编码：base64(gzip(JSON(snapshot)))。
+pub const SCROLLBACK_CODEC: &str = "gzip+base64";
+
+/// 压缩后（gzip 字节）单 leaf 上限；超过则丢弃该 leaf 历史，不影响布局。
+pub const MAX_SCROLLBACK_COMPRESSED_BYTES: usize = 512 * 1024;
+
+/// 解压后（JSON 字节）单 leaf 上限。
+pub const MAX_SCROLLBACK_DECOMPRESSED_BYTES: usize = 8 * 1024 * 1024;
+
+/// 一次恢复会话允许解压的总字节数（所有 leaf 合计）；超出后剩余 leaf 历史丢弃。
+pub const MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION: usize = 32 * 1024 * 1024;
+
+/// 一次写盘允许的 scrollback 单元格总数（约 16 MiB 解压前）。
+pub const MAX_SCROLLBACK_CELLS_PER_SESSION: usize = 1_000_000;
+
+/// 默认每 pane 恢复多少行历史；设置项范围 0..=2000。
+pub const DEFAULT_RESTORE_SCROLLBACK_LINES: usize = 500;
+
+/// 设置项允许的最大历史行数。
+pub const MAX_RESTORE_SCROLLBACK_LINES: usize = 2000;
+
+/// 把配置/手写文件里的行数夹到 0..=2000。
+pub fn clamp_restore_scrollback_lines(lines: usize) -> usize {
+    lines.min(MAX_RESTORE_SCROLLBACK_LINES)
+}
+
+fn default_scrollback_codec() -> String {
+    SCROLLBACK_CODEC.to_string()
+}
+
+/// 单个 leaf 的滚动历史 blob；v3 additive 字段，`None` 时不写出。
+///
+/// `data` 是 `base64(gzip(JSON(ScrollbackSnapshot)))`。恢复时先校验压缩/解压
+/// 上限与 `cols/rows`，再交给 core 的空 `Term` 恢复；任何一步失败都只丢这个
+/// leaf 的历史。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrollbackBlob {
+    /// 编码标识；缺省按 [`SCROLLBACK_CODEC`]（向前兼容手写/旧数据）。
+    #[serde(default = "default_scrollback_codec")]
+    pub codec: String,
+    /// 导出时 Term 的字符网格尺寸；恢复端 Term 不同则放弃该 leaf 历史。
+    pub cols: u16,
+    pub rows: u16,
+    /// 写盘裁剪后是否丢弃过最旧历史（仅信息/诊断用）。
+    #[serde(default)]
+    pub truncated_history: bool,
+    /// base64(gzip(JSON(ScrollbackSnapshot))).
+    pub data: String,
+}
+
+/// codec 失败原因：全部是“丢弃该 leaf 历史”的可恢复错误。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScrollbackCodecError {
+    UnsupportedCodec(String),
+    TooLarge {
+        stage: &'static str,
+        limit: usize,
+        actual: usize,
+    },
+    SessionBudgetExceeded {
+        limit: usize,
+        requested: usize,
+    },
+    Corrupt(String),
+    Io(String),
+}
+
+impl std::fmt::Display for ScrollbackCodecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedCodec(codec) => write!(f, "不支持的 scrollback codec: {codec}"),
+            Self::TooLarge {
+                stage,
+                limit,
+                actual,
+            } => write!(f, "scrollback {stage} 超限: {actual}B > {limit}B"),
+            Self::SessionBudgetExceeded { limit, requested } => write!(
+                f,
+                "scrollback 会话解压预算不足: 需要 {requested}B，剩余上限 {limit}B"
+            ),
+            Self::Corrupt(reason) => write!(f, "scrollback 数据损坏: {reason}"),
+            Self::Io(reason) => write!(f, "scrollback 编解码 IO 失败: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ScrollbackCodecError {}
+
+/// 写盘时的跨 pane 单元格预算；每个 leaf 先保证可见屏、再按剩余预算保留历史。
+#[derive(Clone, Debug)]
+pub struct ScrollbackEncodeBudget {
+    remaining_cells: usize,
+}
+
+impl Default for ScrollbackEncodeBudget {
+    fn default() -> Self {
+        Self {
+            remaining_cells: MAX_SCROLLBACK_CELLS_PER_SESSION,
+        }
+    }
+}
+
+impl ScrollbackEncodeBudget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn remaining_cells(&self) -> usize {
+        self.remaining_cells
+    }
+
+    /// 已计入的单元格数（可见屏 + 保留的历史；诊断用）。
+    pub fn consumed(&self) -> usize {
+        MAX_SCROLLBACK_CELLS_PER_SESSION.saturating_sub(self.remaining_cells)
+    }
+}
+
+/// 恢复时的跨 leaf 解压预算；超出后只丢弃后续历史，不拒绝布局。
+#[derive(Clone, Debug)]
+pub struct ScrollbackDecodeBudget {
+    remaining_bytes: usize,
+}
+
+impl Default for ScrollbackDecodeBudget {
+    fn default() -> Self {
+        Self {
+            remaining_bytes: MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION,
+        }
+    }
+}
+
+impl ScrollbackDecodeBudget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn remaining_bytes(&self) -> usize {
+        self.remaining_bytes
+    }
+
+    fn consume(&mut self, bytes: usize) -> Result<(), ScrollbackCodecError> {
+        if bytes > self.remaining_bytes {
+            return Err(ScrollbackCodecError::SessionBudgetExceeded {
+                limit: self.remaining_bytes,
+                requested: bytes,
+            });
+        }
+        self.remaining_bytes -= bytes;
+        Ok(())
+    }
+}
+
+impl ScrollbackBlob {
+    /// 序列化 + gzip + base64。会按 leaf 压缩/解压上限和会话单元格预算裁剪
+    /// **最旧的历史行**；可见屏始终保留（单 leaf 仍受 8 MiB 解压上限约束）。
+    pub fn encode(
+        snapshot: &ScrollbackSnapshot,
+        budget: &mut ScrollbackEncodeBudget,
+    ) -> Result<Self, ScrollbackCodecError> {
+        if snapshot.cols == 0 || snapshot.rows == 0 {
+            return Err(ScrollbackCodecError::Corrupt("snapshot 尺寸为 0".into()));
+        }
+        let cols = snapshot.cols as usize;
+        let visible_cells = snapshot.visible.len().saturating_mul(cols);
+        // 可见屏永远保留；历史行只能用剩余单元格预算。预算不足时不写历史。
+        let allowed_history = budget.remaining_cells.saturating_sub(visible_cells) / cols;
+        let mut keep = snapshot.history.len().min(allowed_history);
+        let mut trimmed = snapshot.history.len().saturating_sub(keep);
+
+        let compressed = loop {
+            let mut candidate = snapshot.clone();
+            candidate.history.truncate(keep);
+            candidate.truncated_history = snapshot.truncated_history.saturating_add(trimmed);
+            let json = serde_json::to_vec(&candidate)
+                .map_err(|error| ScrollbackCodecError::Corrupt(error.to_string()))?;
+            if json.len() > MAX_SCROLLBACK_DECOMPRESSED_BYTES {
+                if keep == 0 {
+                    return Err(ScrollbackCodecError::TooLarge {
+                        stage: "解压后",
+                        limit: MAX_SCROLLBACK_DECOMPRESSED_BYTES,
+                        actual: json.len(),
+                    });
+                }
+                let next = keep / 2;
+                trimmed += keep - next;
+                keep = next;
+                continue;
+            }
+            let compressed = gzip(&json)?;
+            if compressed.len() > MAX_SCROLLBACK_COMPRESSED_BYTES {
+                if keep == 0 {
+                    return Err(ScrollbackCodecError::TooLarge {
+                        stage: "压缩后",
+                        limit: MAX_SCROLLBACK_COMPRESSED_BYTES,
+                        actual: compressed.len(),
+                    });
+                }
+                let next = keep / 2;
+                trimmed += keep - next;
+                keep = next;
+                continue;
+            }
+            break compressed;
+        };
+        let consumed = visible_cells.saturating_add(keep.saturating_mul(cols));
+        budget.remaining_cells = budget.remaining_cells.saturating_sub(consumed);
+        Ok(Self {
+            codec: SCROLLBACK_CODEC.to_string(),
+            cols: snapshot.cols,
+            rows: snapshot.rows,
+            truncated_history: snapshot.truncated_history.saturating_add(trimmed) > 0,
+            data: base64::engine::general_purpose::STANDARD.encode(&compressed),
+        })
+    }
+
+    /// 解码并消耗会话解压预算。失败时调用方丢弃该 leaf 的历史。
+    pub fn decode(
+        &self,
+        budget: &mut ScrollbackDecodeBudget,
+    ) -> Result<ScrollbackSnapshot, ScrollbackCodecError> {
+        if self.codec != SCROLLBACK_CODEC {
+            return Err(ScrollbackCodecError::UnsupportedCodec(self.codec.clone()));
+        }
+        // 先按 base64 长度上限拒绝，避免为超大数据分配解码缓冲。
+        let max_encoded = MAX_SCROLLBACK_COMPRESSED_BYTES.div_ceil(3) * 4;
+        if self.data.len() > max_encoded {
+            return Err(ScrollbackCodecError::TooLarge {
+                stage: "base64",
+                limit: max_encoded,
+                actual: self.data.len(),
+            });
+        }
+        let compressed = base64::engine::general_purpose::STANDARD
+            .decode(self.data.as_bytes())
+            .map_err(|error| ScrollbackCodecError::Corrupt(format!("base64: {error}")))?;
+        if compressed.len() > MAX_SCROLLBACK_COMPRESSED_BYTES {
+            return Err(ScrollbackCodecError::TooLarge {
+                stage: "压缩后",
+                limit: MAX_SCROLLBACK_COMPRESSED_BYTES,
+                actual: compressed.len(),
+            });
+        }
+        let decoder = GzDecoder::new(compressed.as_slice());
+        let mut json = Vec::new();
+        decoder
+            .take(MAX_SCROLLBACK_DECOMPRESSED_BYTES as u64 + 1)
+            .read_to_end(&mut json)
+            .map_err(|error| ScrollbackCodecError::Corrupt(format!("gzip: {error}")))?;
+        if json.len() > MAX_SCROLLBACK_DECOMPRESSED_BYTES {
+            return Err(ScrollbackCodecError::TooLarge {
+                stage: "解压后",
+                limit: MAX_SCROLLBACK_DECOMPRESSED_BYTES,
+                actual: json.len(),
+            });
+        }
+        budget.consume(json.len())?;
+        let snapshot: ScrollbackSnapshot = serde_json::from_slice(&json)
+            .map_err(|error| ScrollbackCodecError::Corrupt(format!("json: {error}")))?;
+        if snapshot.cols != self.cols || snapshot.rows != self.rows {
+            return Err(ScrollbackCodecError::Corrupt(format!(
+                "尺寸标记不一致: blob={}x{} snapshot={}x{}",
+                self.cols, self.rows, snapshot.cols, snapshot.rows
+            )));
+        }
+        Ok(snapshot)
+    }
+}
+
+/// 解码一个 Tab 的所有 leaf 历史，按前序返回。
+///
+/// - `enabled=false`（默认 opt-in 关闭）：完全不读 blob，返回全 None；
+/// - 单 leaf 损坏/超限：只丢该 leaf，记日志，布局继续；
+/// - `budget` 由一次会话恢复的所有 Tab/窗口共享，超预算后的 leaf 历史丢弃。
+pub fn decode_leaf_scrollbacks(
+    tree: &Tree,
+    enabled: bool,
+    budget: &mut ScrollbackDecodeBudget,
+) -> Vec<Option<ScrollbackSnapshot>> {
+    let blobs = tree.leaf_scrollbacks();
+    if !enabled {
+        let present = blobs.iter().filter(|blob| blob.is_some()).count();
+        if present > 0 {
+            eprintln!(
+                "[session] 快照含 {present} 个 pane 历史，但 restore_scrollback=false，跳过（隐私开关）"
+            );
+        }
+        return vec![None; blobs.len()];
+    }
+    blobs
+        .into_iter()
+        .map(|blob| {
+            let blob = blob?;
+            match blob.decode(budget) {
+                Ok(snapshot) => {
+                    eprintln!(
+                        "[session] 解码 scrollback: history={} visible={} truncated={}",
+                        snapshot.history.len(),
+                        snapshot.visible.len(),
+                        blob.truncated_history
+                    );
+                    Some(snapshot)
+                }
+                Err(error) => {
+                    eprintln!("[session] scrollback 丢弃（解码失败，布局继续）: {error}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+fn gzip(json: &[u8]) -> Result<Vec<u8>, ScrollbackCodecError> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(json)
+        .map_err(|error| ScrollbackCodecError::Io(error.to_string()))?;
+    encoder
+        .finish()
+        .map_err(|error| ScrollbackCodecError::Io(error.to_string()))
+}
+
 /// 旧版（v1）单窗口快照。
 ///
-/// 磁盘上的 v1 文件仍可读：加载时由 [`SnapshotV2`] 包装成单窗口。新代码
+/// 磁盘上的 v1 文件仍可读：加载时由 [`SnapshotV2`] 包装成单窗口 v3。新代码
 /// 应直接使用 [`SnapshotV2`]；本类型只作为现有调用方（未接入 WindowRegistry
 /// 的 main）的兼容 DTO。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,7 +468,7 @@ impl WindowSnapshot {
     }
 }
 
-/// v2 多窗口快照。
+/// 多窗口快照（结构名 [`SnapshotV2`] 保留；实际写盘版本由 [`VERSION`] 决定）。
 ///
 /// 窗口在写盘和读入时都按 [`WindowSnapshot::id`] 升序稳定排序。重复的窗口
 /// id 视为损坏快照：保存拒绝，读取返回 `None`（有 `.bak` 时回退上一代）。
@@ -155,7 +488,7 @@ impl Default for SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    /// 构造 v2 快照，并把窗口按 id 稳定排序（窗口顺序与 HashMap 遍历顺序解耦）。
+    /// 构造当前版本快照，并把窗口按 id 稳定排序（窗口顺序与 HashMap 遍历顺序解耦）。
     pub fn new(mut windows: Vec<WindowSnapshot>) -> Self {
         windows.sort_by_key(|window| window.id);
         Self {
@@ -172,8 +505,8 @@ impl SnapshotV2 {
     /// 兼容旧单窗口调用方：仅当恰好一个窗口时转换为 v1 DTO。
     ///
     /// 多窗口返回 `None`，避免旧启动路径只恢复第一个窗口后调用 [`clear`]，
-    /// 把其余窗口从磁盘上删掉。v1 的 `cols/rows` 在 v2 没有对应字段，故为 0。
-    #[allow(dead_code)] // 启动路径已改读 v2；兼容旧调用方/测试保留
+    /// 把其余窗口从磁盘上删掉。v1 的 `cols/rows` 在多窗口格式没有对应字段，故为 0。
+    #[allow(dead_code)] // 启动路径已改读多窗口快照；兼容旧调用方/测试保留
     pub fn to_legacy_single_window(&self) -> Option<Snapshot> {
         if self.windows.len() != 1 {
             return None;
@@ -213,7 +546,7 @@ impl SnapshotV2 {
 }
 
 impl Snapshot {
-    /// 旧单窗口 DTO → v2。
+    /// 旧单窗口 DTO → 多窗口快照。
     ///
     /// v1 没有像素几何，迁移窗口的 `geometry` 为 [`WindowGeometry::UNKNOWN`]；
     /// 恢复端应使用平台默认尺寸，随后由 autosave 写入真实几何。
@@ -256,6 +589,12 @@ pub enum Tree {
         /// 只存关联，不存凭据/连接状态；恢复失败时调用方回退普通 shell。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile_id: Option<u64>,
+        /// session v3：退出/手动保存时导出的屏幕 + 有界滚动历史。
+        ///
+        /// 默认关闭（`restore_scrollback=false`）时始终为 None 且不写出键，
+        /// 保持 v2 体积；v2 文件读入同样得到 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scrollback: Option<ScrollbackBlob>,
     },
     Split {
         dir: SplitDir,
@@ -310,6 +649,7 @@ impl Tree {
             Node::Leaf(id) => Tree::Leaf {
                 cwd: cwds.get(id).cloned().flatten(),
                 profile_id: profiles.get(id).copied().flatten(),
+                scrollback: None,
             },
             Node::Split { dir, ratio, a, b } => Tree::Split {
                 dir: (*dir).into(),
@@ -354,6 +694,53 @@ impl Tree {
         }
     }
 
+    /// 叶子滚动历史，前序排列（与 [`Tree::leaf_cwds`] 一一对应）。
+    pub fn leaf_scrollbacks(&self) -> Vec<Option<ScrollbackBlob>> {
+        let mut out = Vec::new();
+        self.collect_scrollbacks(&mut out);
+        out
+    }
+
+    fn collect_scrollbacks(&self, out: &mut Vec<Option<ScrollbackBlob>>) {
+        match self {
+            Tree::Leaf { scrollback, .. } => out.push(scrollback.clone()),
+            Tree::Split { a, b, .. } => {
+                a.collect_scrollbacks(out);
+                b.collect_scrollbacks(out);
+            }
+        }
+    }
+
+    /// 按前序把滚动历史绑到叶子上；数量不符返回 false（布局保持不变）。
+    ///
+    /// 布局树本身不新增并行数组：scrollback 直接挂在 leaf 上，因此 leaf 顺序
+    /// 与 cwd/profile 的遍历顺序一致，不会因列表重排而错位。
+    pub fn attach_scrollbacks(&mut self, scrollbacks: &[Option<ScrollbackBlob>]) -> bool {
+        if scrollbacks.len() != self.leaf_count() {
+            return false;
+        }
+        let mut cursor = 0;
+        self.attach_scrollbacks_at(scrollbacks, &mut cursor);
+        true
+    }
+
+    fn attach_scrollbacks_at(
+        &mut self,
+        scrollbacks: &[Option<ScrollbackBlob>],
+        cursor: &mut usize,
+    ) {
+        match self {
+            Tree::Leaf { scrollback, .. } => {
+                *scrollback = scrollbacks.get(*cursor).cloned().flatten();
+                *cursor += 1;
+            }
+            Tree::Split { a, b, .. } => {
+                a.attach_scrollbacks_at(scrollbacks, cursor);
+                b.attach_scrollbacks_at(scrollbacks, cursor);
+            }
+        }
+    }
+
     pub fn leaf_count(&self) -> usize {
         match self {
             Tree::Leaf { .. } => 1,
@@ -390,7 +777,9 @@ impl Tree {
 /// 会话恢复能做什么、不能做什么（SESS-006）。
 ///
 /// “恢复会话”恢复的是**布局 + cwd + 本地 Profile 的启动配置**；重启后每个 pane
-/// 都是新的 shell 进程，不恢复运行中的进程/历史，也不自动连 SSH/Serial/Telnet。
+/// 都是新的 shell 进程，不恢复运行中的进程，也不自动连 SSH/Serial/Telnet。
+/// 屏幕/滚动历史默认不恢复；只有显式开启 `restore_scrollback`（opt-in，
+/// 明文写 session 文件）时，才恢复正常退出时保存的有界文本快照。
 /// UI 用它生成明确标注，避免把“布局恢复”误解成“进程续跑”。
 pub struct RestoreBoundaries {
     /// 会恢复的内容（面向用户的一句话）。
@@ -410,7 +799,7 @@ pub fn restore_boundaries(zh: bool) -> RestoreBoundaries {
             ],
             not_restored: [
                 "运行中的进程：重启后是新的 shell",
-                "滚动历史与屏幕内容",
+                "滚动历史与屏幕内容（默认不恢复；需显式开启「恢复滚动历史」）",
                 "SSH/Serial/Telnet 连接：不自动建连",
             ],
         }
@@ -423,7 +812,7 @@ pub fn restore_boundaries(zh: bool) -> RestoreBoundaries {
             ],
             not_restored: [
                 "Running processes: a restart starts a new shell",
-                "Scrollback and screen contents",
+                "Scrollback and screen contents (off by default; requires the opt-in restore setting)",
                 "SSH/Serial/Telnet connections: never auto-connect",
             ],
         }
@@ -460,7 +849,7 @@ pub fn snapshot_path() -> PathBuf {
     base.join("xtervo").join("session.json")
 }
 
-/// 保存旧单窗口 DTO：兼容包装，实际写 v2（单窗口）。
+/// 保存旧单窗口 DTO：兼容包装，实际写当前版本（单窗口 v3）。
 ///
 /// 这样未接入 WindowRegistry 的调用方不用改签名，也不会再写出 v1。
 pub fn save(snap: &Snapshot) -> io::Result<PathBuf> {
@@ -469,7 +858,7 @@ pub fn save(snap: &Snapshot) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// 读取 v1/v2 快照并适配成旧单窗口 DTO。
+/// 读取 v1/v2/v3 快照并适配成旧单窗口 DTO。
 ///
 /// 多窗口 v2 返回 `None`（见 [`SnapshotV2::to_legacy_single_window`]），避免
 /// 旧启动路径 `clear()` 掉其它窗口；文件保持不动。
@@ -521,7 +910,7 @@ fn unique_window_ids(windows: &[WindowSnapshot]) -> bool {
     ids.windows(2).all(|pair| pair[0] != pair[1])
 }
 
-/// 保存 v2 多窗口快照（主路径）。
+/// 保存多窗口快照（当前 v3，主路径）。
 #[allow(dead_code)] // WindowRegistry 接入后由 main 使用；当前由单测覆盖
 pub fn save_v2(snap: &SnapshotV2) -> io::Result<PathBuf> {
     let path = snapshot_path();
@@ -529,18 +918,18 @@ pub fn save_v2(snap: &SnapshotV2) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// 读取 v2 多窗口快照；v1 文件会自动迁移成单窗口 v2。
+/// 读取多窗口快照（v2/v3）；v1 文件会自动迁移成单窗口 v3。函数名沿用 `load_v2`。
 #[allow(dead_code)] // WindowRegistry 接入后由 main 使用；当前由单测覆盖
 pub fn load_v2() -> Option<SnapshotV2> {
     load_v2_from(&snapshot_path())
 }
 
-/// 旧 API 的路径版包装：单窗口 DTO 转成 v2 后原子落盘。
+/// 旧 API 的路径版包装：单窗口 DTO 转成当前版本后原子落盘。
 pub fn save_to(path: &Path, snap: &Snapshot) -> io::Result<()> {
     save_v2_to(path, &snap.to_v2())
 }
 
-/// 原子写 v2：临时文件 + fsync，rename 前把当前文件复制为上一代 `.bak`，
+/// 原子写当前版本(v3)：临时文件 + fsync，rename 前把当前文件复制为上一代 `.bak`，
 /// 最后 fsync 父目录。保存前校验版本与窗口 id 唯一性，拒绝写坏快照。
 pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
     if snap.version != VERSION {
@@ -623,15 +1012,17 @@ fn parse_snapshot(path: &Path) -> Option<SnapshotV2> {
 fn parse_snapshot_bytes(bytes: &[u8]) -> Option<SnapshotV2> {
     let probe: VersionProbe = serde_json::from_slice(bytes).ok()?;
     match probe.version {
-        // 旧单窗口文件：结构校验交给 Snapshot，再包装成单窗口 v2。
+        // 旧单窗口文件：结构校验交给 Snapshot，再包装成单窗口 v3。
         LEGACY_VERSION => {
             let legacy: Snapshot = serde_json::from_slice(bytes).ok()?;
-            eprintln!("[session] v1 单窗口快照已迁移为 v2 内存模型");
+            eprintln!("[session] v1 单窗口快照已迁移为 v3 内存模型");
             Some(legacy.to_v2())
         }
-        VERSION => {
+        PREVIOUS_VERSION | VERSION => {
             let mut snap: SnapshotV2 = serde_json::from_slice(bytes).ok()?;
-            if snap.version != VERSION || !unique_window_ids(&snap.windows) {
+            // v2 没有 scrollback 字段：serde default -> None；内存统一按 v3 模型。
+            snap.version = VERSION;
+            if !unique_window_ids(&snap.windows) {
                 return None;
             }
             snap.sort_windows();
@@ -642,7 +1033,7 @@ fn parse_snapshot_bytes(bytes: &[u8]) -> Option<SnapshotV2> {
     }
 }
 
-/// 读取 v1（迁移为单窗口 v2）或 v2；主文件损坏/版本不符时回退上一代 `.bak`。
+/// 读取 v1（迁移为单窗口 v3）或 v2/v3；主文件损坏/版本不符时回退上一代 `.bak`。
 pub fn load_v2_from(path: &Path) -> Option<SnapshotV2> {
     parse_snapshot(path).or_else(|| {
         // A torn/corrupt primary must not make the user lose the session when a
@@ -656,7 +1047,7 @@ pub fn load_v2_from(path: &Path) -> Option<SnapshotV2> {
     })
 }
 
-/// 旧 API 的路径版包装：v1/v2 → 单窗口 DTO；多窗口 v2 返回 `None`。
+/// 旧 API 的路径版包装：v1/v2/v3 → 单窗口 DTO；多窗口返回 `None`。
 pub fn load_from(path: &Path) -> Option<Snapshot> {
     legacy_from_v2(load_v2_from(path)?)
 }
@@ -801,6 +1192,7 @@ mod tests {
         Tree::Leaf {
             cwd: cwd.map(str::to_string),
             profile_id,
+            scrollback: None,
         }
     }
 
@@ -837,6 +1229,7 @@ mod tests {
         let leaf = Tree::Leaf {
             cwd: None,
             profile_id: None,
+            scrollback: None,
         };
         let mut t = tab("x", 0, false, leaf.clone());
         assert!(!t.title_locked);
@@ -988,6 +1381,7 @@ mod tests {
         let tree = Tree::Leaf {
             cwd: Some("/tmp".into()),
             profile_id: Some(9),
+            scrollback: None,
         };
         let text = serde_json::to_string(&tree).unwrap();
         assert!(text.contains("\"profile_id\":9"), "{text}");
@@ -996,6 +1390,7 @@ mod tests {
         let empty = Tree::Leaf {
             cwd: None,
             profile_id: None,
+            scrollback: None,
         };
         let text = serde_json::to_string(&empty).unwrap();
         assert!(!text.contains("profile_id"), "{text}");
@@ -1351,7 +1746,7 @@ mod tests {
         assert!(load_v2_from(&path).is_none(), "missing file");
         std::fs::write(&path, b"{oops").unwrap();
         assert!(load_v2_from(&path).is_none(), "torn JSON");
-        std::fs::write(&path, br#"{"version":3,"windows":[]}"#).unwrap();
+        std::fs::write(&path, br#"{"version":4,"windows":[]}"#).unwrap();
         assert!(load_v2_from(&path).is_none(), "future version");
         std::fs::write(&path, br#"{"version":2}"#).unwrap();
         assert!(load_v2_from(&path).is_none(), "missing windows");
@@ -1783,5 +2178,324 @@ mod tests {
         }
         // 文案本身不得暗示“恢复进程”。
         assert!(!restore_boundaries_text(true).contains("恢复进程"));
+    }
+
+    // ------------------------------------------------------- v3 scrollback codec
+
+    fn codec_snapshot(cols: u16, rows: u16, history: usize) -> ScrollbackSnapshot {
+        use xtervo_core::{CellSnapshot, CursorSnapshot, LineSnapshot};
+        let line = |text: &str| LineSnapshot {
+            cells: (0..cols as usize)
+                .map(|index| {
+                    let mut cell = CellSnapshot::default();
+                    cell.ch = text.chars().nth(index).unwrap_or(' ');
+                    cell
+                })
+                .collect(),
+            zerowidth: Vec::new(),
+        };
+        ScrollbackSnapshot {
+            version: xtervo_core::SNAPSHOT_VERSION,
+            cols,
+            rows,
+            history_limit: history,
+            truncated_history: 0,
+            history: (0..history)
+                .map(|index| line(&format!("history-{index}")))
+                .collect(),
+            visible: (0..rows as usize)
+                .map(|index| line(&format!("visible-{index}")))
+                .collect(),
+            cursor: CursorSnapshot {
+                row: 0,
+                col: 3,
+                pending_wrap: false,
+            },
+        }
+    }
+
+    #[test]
+    fn scrollback_codec_roundtrip_and_cell_budget() {
+        let snapshot = codec_snapshot(20, 3, 10);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let blob = ScrollbackBlob::encode(&snapshot, &mut encode_budget).expect("encode");
+        assert_eq!(blob.codec, SCROLLBACK_CODEC);
+        assert_eq!((blob.cols, blob.rows), (20, 3));
+        assert!(!blob.truncated_history);
+        // 13 行 × 20 列全部计入会话单元格预算。
+        assert_eq!(encode_budget.consumed(), (10 + 3) * 20);
+
+        let mut decode_budget = ScrollbackDecodeBudget::new();
+        let decoded = blob.decode(&mut decode_budget).expect("decode");
+        assert_eq!(decoded, snapshot);
+        assert!(decode_budget.remaining_bytes() < MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION);
+    }
+
+    #[test]
+    fn scrollback_codec_corruption_is_rejected_without_panic() {
+        let snapshot = codec_snapshot(12, 2, 2);
+        let mut budget = ScrollbackEncodeBudget::new();
+        let valid = ScrollbackBlob::encode(&snapshot, &mut budget).expect("encode");
+
+        let mut unknown = valid.clone();
+        unknown.codec = "zstd+hex".into();
+        assert!(matches!(
+            unknown.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::UnsupportedCodec(_))
+        ));
+
+        let mut bad_base64 = valid.clone();
+        bad_base64.data = "!!!not-base64!!!".into();
+        assert!(matches!(
+            bad_base64.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::Corrupt(_))
+        ));
+
+        let mut not_gzip = valid.clone();
+        not_gzip.data = base64::engine::general_purpose::STANDARD.encode(b"this is not gzip data");
+        assert!(matches!(
+            not_gzip.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::Corrupt(_))
+        ));
+
+        // 合法 gzip 但 JSON 不是 ScrollbackSnapshot。
+        let mut bad_json = valid.clone();
+        bad_json.data = base64::engine::general_purpose::STANDARD.encode(gzip(b"{}").unwrap());
+        assert!(matches!(
+            bad_json.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::Corrupt(_))
+        ));
+
+        // 截断的 gzip 末尾：read_to_end 失败，同样只丢该 leaf。
+        let mut truncated = valid.clone();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(valid.data.as_bytes())
+            .unwrap();
+        truncated.data =
+            base64::engine::general_purpose::STANDARD.encode(&bytes[..bytes.len() / 2]);
+        assert!(truncated
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .is_err());
+
+        // 尺寸标记与 JSON 内快照不一致：损坏，不交给 core。
+        let mut mismatch = valid;
+        mismatch.cols += 1;
+        assert!(matches!(
+            mismatch.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn scrollback_codec_enforces_leaf_and_session_limits() {
+        // 压缩后上限：base64 长度先被拒绝，不分配/解压超限数据。
+        let oversized = vec![0u8; MAX_SCROLLBACK_COMPRESSED_BYTES + 1];
+        let mut over_compressed = ScrollbackBlob {
+            codec: SCROLLBACK_CODEC.into(),
+            cols: 1,
+            rows: 1,
+            truncated_history: false,
+            data: base64::engine::general_purpose::STANDARD.encode(oversized),
+        };
+        assert!(matches!(
+            over_compressed.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::TooLarge { .. })
+        ));
+
+        // 解压后上限：合法 gzip 但解压内容超过 8 MiB。
+        let huge = vec![b' '; MAX_SCROLLBACK_DECOMPRESSED_BYTES + 1];
+        over_compressed.data =
+            base64::engine::general_purpose::STANDARD.encode(gzip(&huge).unwrap());
+        assert!(matches!(
+            over_compressed.decode(&mut ScrollbackDecodeBudget::new()),
+            Err(ScrollbackCodecError::TooLarge {
+                stage: "解压后",
+                ..
+            })
+        ));
+
+        // 会话总预算：剩余不足时拒绝该 leaf；布局不受影响。
+        let snapshot = codec_snapshot(8, 1, 1);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let blob = ScrollbackBlob::encode(&snapshot, &mut encode_budget).unwrap();
+        let mut decode_budget = ScrollbackDecodeBudget::new();
+        decode_budget.remaining_bytes = 1;
+        assert!(matches!(
+            blob.decode(&mut decode_budget),
+            Err(ScrollbackCodecError::SessionBudgetExceeded { .. })
+        ));
+
+        // 写盘预算不足：可见屏保留，历史行从最旧开始丢弃并标记 truncated。
+        let mut tight = ScrollbackEncodeBudget::new();
+        tight.remaining_cells = 8; // 正好等于可见屏（8 列 × 1 行）
+        let trimmed = ScrollbackBlob::encode(&snapshot, &mut tight).expect("visible only");
+        assert!(trimmed.truncated_history);
+        assert_eq!(tight.remaining_cells(), 0);
+        let decoded = trimmed
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .expect("decode visible only");
+        assert!(decoded.history.is_empty());
+        assert_eq!(decoded.visible, snapshot.visible);
+        assert_eq!(decoded.truncated_history, snapshot.history.len());
+    }
+
+    #[test]
+    fn v2_snapshot_without_scrollback_is_readable_and_v3_is_additive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        // 手写 v2：没有 scrollback 键，布局必须照旧可读。
+        let v2_json = r#"{
+            "version": 2,
+            "windows": [{
+                "id": 1,
+                "geometry": {"x": 1, "y": 2, "w": 800, "h": 600, "position_known": true},
+                "maximized": false,
+                "active_tab": 0,
+                "tabs": [{
+                    "title": "old",
+                    "focused": 0,
+                    "tree": {"kind": "leaf", "cwd": "/tmp"}
+                }]
+            }]
+        }"#;
+        std::fs::write(&path, v2_json).unwrap();
+        let loaded = load_v2_from(&path).expect("v2 must load");
+        assert_eq!(loaded.version, VERSION);
+        assert_eq!(
+            loaded.windows[0].tabs[0].tree.leaf_scrollbacks(),
+            vec![None]
+        );
+
+        // v3 写盘：scrollback 只在 Some 时出现，v2 字段/布局保持原样。
+        let snapshot = codec_snapshot(20, 2, 3);
+        let mut budget = ScrollbackEncodeBudget::new();
+        let blob = ScrollbackBlob::encode(&snapshot, &mut budget).unwrap();
+        let mut tree = leaf(Some("/tmp"), Some(7));
+        assert!(tree.attach_scrollbacks(&[Some(blob.clone())]));
+        assert_eq!(tree.leaf_scrollbacks(), vec![Some(blob.clone())]);
+        assert!(!tree.attach_scrollbacks(&[]), "数量不符不能改树");
+        let v3 = v2(vec![window(
+            1,
+            geometry(1, 2, 800, 600),
+            false,
+            0,
+            vec![tab("T", 0, false, tree)],
+        )]);
+        save_v2_to(&path, &v3).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["version"].as_u64(), Some(VERSION as u64));
+        let leaf_json = &raw["windows"][0]["tabs"][0]["tree"];
+        assert_eq!(leaf_json["scrollback"]["codec"], SCROLLBACK_CODEC);
+        assert_eq!(leaf_json["scrollback"]["cols"].as_u64(), Some(20));
+        assert_eq!(leaf_json["cwd"], "/tmp");
+        assert_eq!(leaf_json["profile_id"].as_u64(), Some(7));
+        assert_eq!(load_v2_from(&path), Some(v3));
+
+        // 布局-only 保存（opt-in 关闭）：仍是 v3，但不含 scrollback 键/文本。
+        let layout_only = v2(vec![window(
+            1,
+            geometry(1, 2, 800, 600),
+            false,
+            0,
+            vec![tab("T", 0, false, leaf(Some("/tmp"), None))],
+        )]);
+        save_v2_to(&path, &layout_only).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("scrollback"), "{text}");
+        assert_eq!(
+            load_v2_from(&path).unwrap().windows[0].tabs[0]
+                .tree
+                .leaf_scrollbacks(),
+            vec![None]
+        );
+    }
+
+    #[test]
+    fn session_v3_roundtrips_100_history_lines_through_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let snapshot = codec_snapshot(80, 24, 100);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let blob = ScrollbackBlob::encode(&snapshot, &mut encode_budget).unwrap();
+        let mut tree = leaf(Some("/tmp"), None);
+        assert!(tree.attach_scrollbacks(&[Some(blob)]));
+        let saved = v2(vec![window(
+            1,
+            geometry(0, 0, 1200, 800),
+            false,
+            0,
+            vec![tab("100 lines", 0, false, tree)],
+        )]);
+        save_v2_to(&path, &saved).unwrap();
+
+        let loaded = load_v2_from(&path).expect("v3 readback");
+        let blob = loaded.windows[0].tabs[0].tree.leaf_scrollbacks()[0]
+            .clone()
+            .expect("scrollback blob");
+        let decoded = blob
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .expect("decode 100 lines");
+        assert_eq!(decoded.history.len(), 100);
+        assert_eq!(decoded.visible.len(), 24);
+        let first: String = decoded.history[0].cells.iter().map(|c| c.ch).collect();
+        let last: String = decoded.history[99].cells.iter().map(|c| c.ch).collect();
+        assert!(first.trim_end().starts_with("history-0"));
+        assert!(last.trim_end().starts_with("history-99"));
+        // core 侧的 100 行恢复由 crates/core/tests/scrollback.rs 覆盖；这里
+        // 锁定 session 文件里的 100 行经 encode/decode 后逐行仍在。
+        assert!(decoded
+            .history
+            .iter()
+            .all(|line| line.cells.iter().any(|cell| cell.ch != ' ')));
+    }
+
+    #[test]
+    fn decode_leaf_scrollbacks_respects_opt_out_and_isolates_bad_leaf() {
+        fn leaf_with(blob: Option<ScrollbackBlob>) -> Tree {
+            Tree::Leaf {
+                cwd: None,
+                profile_id: None,
+                scrollback: blob,
+            }
+        }
+        let snapshot = codec_snapshot(24, 2, 5);
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let good = ScrollbackBlob::encode(&snapshot, &mut encode_budget).unwrap();
+        let mut bad = good.clone();
+        bad.data = "!!!".into();
+        let tree = Tree::Split {
+            dir: SplitDir::Row,
+            ratio: 0.5,
+            a: Box::new(Tree::Split {
+                dir: SplitDir::Col,
+                ratio: 0.5,
+                a: Box::new(leaf_with(Some(good))),
+                b: Box::new(leaf_with(None)),
+            }),
+            b: Box::new(leaf_with(Some(bad))),
+        };
+
+        // opt-out（默认）：一个 blob 都不解码，预算不消耗。
+        let mut budget = ScrollbackDecodeBudget::new();
+        let before = budget.remaining_bytes();
+        let disabled = decode_leaf_scrollbacks(&tree, false, &mut budget);
+        assert_eq!(disabled, vec![None, None, None]);
+        assert_eq!(budget.remaining_bytes(), before);
+
+        // opt-in：好 leaf 恢复，坏 leaf 与 None 都只丢自己，不拖垮同 Tab 其它 leaf。
+        let enabled = decode_leaf_scrollbacks(&tree, true, &mut budget);
+        assert_eq!(enabled[0].as_ref().map(|s| s.history.len()), Some(5));
+        assert!(enabled[1].is_none());
+        assert!(enabled[2].is_none());
+        assert!(budget.remaining_bytes() < before);
+    }
+
+    #[test]
+    fn future_session_version_is_still_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, br#"{"version":4,"windows":[]}"#).unwrap();
+        assert!(load_v2_from(&path).is_none());
     }
 }

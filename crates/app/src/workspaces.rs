@@ -36,6 +36,7 @@ impl Default for Workspace {
             tree: Tree::Leaf {
                 cwd: None,
                 profile_id: None,
+                scrollback: None,
             },
             created_at: 0,
         }
@@ -326,6 +327,7 @@ mod tests {
         Tree::Leaf {
             cwd: Some(cwd.to_string()),
             profile_id: None,
+            scrollback: None,
         }
     }
 

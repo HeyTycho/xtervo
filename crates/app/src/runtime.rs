@@ -332,14 +332,36 @@ impl WindowRuntime {
         }
     }
 
-    /// 收集该窗口的 session 快照纯数据部分。
+    /// 收集该窗口的 session 快照纯数据部分（只布局，不含滚动历史）。
     pub fn snapshot(&self, state: &AppState) -> WindowSnapshot {
+        self.snapshot_with_scrollback(
+            state,
+            None,
+            &mut session::ScrollbackEncodeBudget::new(),
+        )
+    }
+
+    /// 会话快照：`scrollback_lines=Some(n)` 时额外导出屏幕 + 有界历史。
+    ///
+    /// `budget` 在一次多窗口捕获里共享；只有退出/手动保存会传 Some，
+    /// autosave 始终走 None，避免每 2s 同步等待所有 pane 的 actor。
+    pub fn snapshot_with_scrollback(
+        &self,
+        state: &AppState,
+        scrollback_lines: Option<usize>,
+        budget: &mut session::ScrollbackEncodeBudget,
+    ) -> WindowSnapshot {
         WindowSnapshot {
             id: self.id.get(),
             geometry: self.geometry(),
             maximized: state.window_maximized,
             active_tab: state.ws.active,
-            tabs: crate::capture_tabs_snapshot(state),
+            tabs: match scrollback_lines {
+                Some(lines) => {
+                    crate::capture_tabs_snapshot_with_scrollback(state, lines, budget)
+                }
+                None => crate::capture_tabs_snapshot(state),
+            },
         }
     }
 }
@@ -633,14 +655,25 @@ pub fn all_pane_ids() -> Vec<u64> {
 /// AppState` 借用中（timer / 事件循环回调之外），否则该窗口会被 `try_borrow`
 /// 跳过。窗口关闭/新建后的保存都通过 `invoke_from_event_loop` 延迟到借用之外。
 pub fn capture_snapshot_v2() -> SnapshotV2 {
+    capture_snapshot_v2_with_scrollback(None)
+}
+
+/// [`capture_snapshot_v2`] 的可选滚动历史版本。
+///
+/// `scrollback_lines=Some(n)` 只在退出/手动保存时使用；一个 budget 跨所有
+/// 窗口共享。autosave 传 None，仍是纯布局、零 actor 同步等待。
+pub fn capture_snapshot_v2_with_scrollback(scrollback_lines: Option<usize>) -> SnapshotV2 {
     let mut windows = Vec::new();
     let Some(registry) = registry() else {
         return SnapshotV2::default();
     };
+    let mut budget = session::ScrollbackEncodeBudget::new();
     for runtime in registry.borrow().runtimes() {
         let state = runtime.state.clone();
         match state.try_borrow() {
-            Ok(st) => windows.push(runtime.snapshot(&st)),
+            Ok(st) => {
+                windows.push(runtime.snapshot_with_scrollback(&st, scrollback_lines, &mut budget))
+            }
             Err(_) => eprintln!("[session] capture 跳过 {}（AppState 正被借用）", runtime.id),
         };
     }
@@ -652,6 +685,13 @@ pub fn capture_restorable_snapshot_v2() -> SnapshotV2 {
     restorable_snapshot(capture_snapshot_v2())
 }
 
+/// 可恢复快照的滚动历史版本（退出/手动保存专用）。
+pub fn capture_restorable_snapshot_v2_with_scrollback(
+    scrollback_lines: Option<usize>,
+) -> SnapshotV2 {
+    restorable_snapshot(capture_snapshot_v2_with_scrollback(scrollback_lines))
+}
+
 /// 在某个窗口的 `with_app` 借用内捕获全量快照。
 ///
 /// 当前窗口的 `AppState` 已经被可变借用，不能再 `try_borrow`；调用方把 `st`
@@ -661,18 +701,32 @@ pub fn capture_restorable_snapshot_v2_with_window(
     current_id: WindowId,
     current: &AppState,
 ) -> SnapshotV2 {
+    capture_restorable_snapshot_v2_with_window_and_scrollback(current_id, current, None)
+}
+
+/// [`capture_restorable_snapshot_v2_with_window`] 的可选滚动历史版本。
+///
+/// Restart Session 在开启 opt-in 时用它；budget 跨窗口共享。
+pub fn capture_restorable_snapshot_v2_with_window_and_scrollback(
+    current_id: WindowId,
+    current: &AppState,
+    scrollback_lines: Option<usize>,
+) -> SnapshotV2 {
     let mut windows = Vec::new();
     let Some(registry) = registry() else {
         return SnapshotV2::default();
     };
+    let mut budget = session::ScrollbackEncodeBudget::new();
     for runtime in registry.borrow().runtimes() {
         if runtime.id == current_id {
-            windows.push(runtime.snapshot(current));
+            windows.push(runtime.snapshot_with_scrollback(current, scrollback_lines, &mut budget));
             continue;
         }
         let state = runtime.state.clone();
         match state.try_borrow() {
-            Ok(st) => windows.push(runtime.snapshot(&st)),
+            Ok(st) => {
+                windows.push(runtime.snapshot_with_scrollback(&st, scrollback_lines, &mut budget))
+            }
             Err(_) => eprintln!("[session] capture 跳过 {}（AppState 正被借用）", runtime.id),
         };
     }
@@ -700,6 +754,18 @@ fn session_save_allowed(shared: &SharedServices) -> bool {
 /// primary 关闭后剩余窗口仍能继续保存。写盘走 `session::save_v2`，保留
 /// tmp+fsync+rename 与上一代 `.bak`。
 pub fn save_session_snapshot(reason: &str, force: bool) -> bool {
+    save_session_snapshot_with_scrollback(reason, force, None)
+}
+
+/// [`save_session_snapshot`] 的滚动历史版本。
+///
+/// `scrollback_lines=Some(n)` 只由退出/手动保存传入；autosave 必须保持 None，
+/// 否则每 2s 会为所有 pane 同步等待 actor。
+pub fn save_session_snapshot_with_scrollback(
+    reason: &str,
+    force: bool,
+    scrollback_lines: Option<usize>,
+) -> bool {
     let Some(registry) = registry() else {
         return false;
     };
@@ -707,7 +773,7 @@ pub fn save_session_snapshot(reason: &str, force: bool) -> bool {
     if !session_save_allowed(&shared) {
         return false;
     }
-    let snapshot = capture_restorable_snapshot_v2();
+    let snapshot = capture_restorable_snapshot_v2_with_scrollback(scrollback_lines);
     if snapshot.windows.is_empty() {
         if reason == "exit" {
             session::clear();
@@ -784,8 +850,26 @@ fn autosave_session_tick() {
 }
 
 /// 正常退出/最后一个窗口关闭时调用：强制写一次，没有窗口则清旧快照。
+///
+/// opt-in `restore_scrollback=true` 时在这里导出屏幕/历史（v3）；否则与旧版
+/// 完全相同，只写布局。`restore_scrollback_lines=0` 表示只保存可见屏。
 pub fn save_session_on_exit() {
-    let _ = save_session_snapshot("exit", true);
+    let Some(registry) = registry() else {
+        return;
+    };
+    let scrollback_lines = {
+        let shared = registry.borrow().shared();
+        configured_scrollback_lines(&shared)
+    };
+    let _ = save_session_snapshot_with_scrollback("exit", true, scrollback_lines);
+}
+
+/// 当前配置下退出捕获要包含多少历史行；`None` = 保持旧的布局-only 行为。
+fn configured_scrollback_lines(shared: &SharedServices) -> Option<usize> {
+    shared.cfg.with(|cfg| {
+        cfg.restore_scrollback
+            .then(|| cfg.effective_restore_scrollback_lines())
+    })
 }
 
 #[cfg(test)]

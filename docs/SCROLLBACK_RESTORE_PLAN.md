@@ -1,8 +1,14 @@
 # 滚动历史/屏幕恢复：session v3 接线方案
 
-状态：**设计完成，未接线**。core 的 snapshot/restore API 已在 `6188614` 落地；
-本文件定义 session v3、启动顺序、体积/隐私边界和验收，避免把“能导出”误当成
-“能恢复”。
+状态：**session v3 codec + 退出捕获/恢复已接线**（autosave 仍是布局-only）。
+core 的 snapshot/restore API 在 `6188614` 落地；v3 实现见
+`crates/app/src/session.rs`（codec/预算/v2 兼容）与 `crates/app/src/main.rs`
+（退出/手动捕获、按 leaf 矩形恢复）。剩余验收：Xvfb e2e 与 15m 内存 soak。
+
+实现偏差（相对下文设计）：没有引入 `new_empty/start` 两阶段公开 API；PTY/插件
+后端可以先建立，但**读线程在 `restore_scrollback` 之后才启动**，真实输出只会
+停在 PTY/socket 缓冲里，因此同样满足“恢复先于任何 feed”。恢复时按布局树算出
+每个 leaf 的矩形创建 Term（否则拆分 pane 会因尺寸不符丢历史）。
 
 ## 1. 目标与非目标
 

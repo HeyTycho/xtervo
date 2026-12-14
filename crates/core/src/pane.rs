@@ -1517,6 +1517,19 @@ pub fn spawn(config: PaneConfig) -> std::io::Result<PaneHandle> {
     spawn_with_transport(config, Backend::Pty)
 }
 
+/// 启动本地 PTY pane，并在后端输出进入 `Term` **之前**恢复一份滚动快照。
+///
+/// 顺序契约：后端进程/连接可以先建立，但读线程在恢复完成前不启动，因此
+/// shell prompt / 首批输出只会停留在内核 PTY 缓冲里，不可能抢在恢复前写进
+/// `Term`（不会出现 [`RestoreError::TermNotEmpty`]）。恢复失败只记日志并回退
+/// 空屏，pane 仍按普通 shell 启动；session 层据此保证“历史丢了但布局还能用”。
+pub fn spawn_with_scrollback(
+    config: PaneConfig,
+    snapshot: ScrollbackSnapshot,
+) -> std::io::Result<PaneHandle> {
+    spawn_inner(config, Backend::Pty, Some(snapshot))
+}
+
 /// 用指定后端启动 pane。
 ///
 /// `Backend::Pty` 走原来的 openpty/shell 路径；`Backend::Plugin` 只替换字节
@@ -1524,6 +1537,23 @@ pub fn spawn(config: PaneConfig) -> std::io::Result<PaneHandle> {
 /// EOF 统一由 [`pump_reader`] 发 `Ctrl::PtyClosed`；插件通道没有子进程，
 /// [`PaneHandle::try_exit_code`] 返回 `None`（退出状态由连接插件自己上报）。
 pub fn spawn_with_transport(config: PaneConfig, backend: Backend) -> std::io::Result<PaneHandle> {
+    spawn_inner(config, backend, None)
+}
+
+/// [`spawn_with_transport`] 的快照预载版本；集成测试用它验证“恢复先于输出”。
+pub fn spawn_with_transport_and_scrollback(
+    config: PaneConfig,
+    backend: Backend,
+    snapshot: ScrollbackSnapshot,
+) -> std::io::Result<PaneHandle> {
+    spawn_inner(config, backend, Some(snapshot))
+}
+
+fn spawn_inner(
+    config: PaneConfig,
+    backend: Backend,
+    restore: Option<ScrollbackSnapshot>,
+) -> std::io::Result<PaneHandle> {
     let size = GridSize::new(config.cols as usize, config.rows as usize);
 
     // 读端/写端/控制半边在两种后端下类型一致，后面的通道与 actor 代码完全共用。
@@ -1585,10 +1615,63 @@ pub fn spawn_with_transport(config: PaneConfig, backend: Backend) -> std::io::Re
         pending_colors: pending_colors.clone(),
     };
 
+    // ---- Term + 快照恢复：读线程必须等 restore 完成后才能启动 ----
+    let term_config = TermConfig {
+        scrolling_history: config.scrollback,
+        // alacritty 0.26 的 kitty 键盘栈在“set 不 push 后 query / set-push-pop”
+        // 两处不符合 kitty 规范，因此由 core 的 KeyboardScanner 维护状态；
+        // 这里关掉 alacritty 的实现，避免重复回包。
+        kitty_keyboard: false,
+        // OSC 52 由 core 的 OscScanner 统一处理（带 1 MiB 上限并转成 CoreEvent）；
+        // 关掉 alacritty 内建实现，避免同一条序列被写两次。
+        osc52: Osc52::Disabled,
+        ..TermConfig::default()
+    };
+    let mut term = Term::new(term_config.clone(), &size, listener.clone());
+    // session v3：在启动读线程之前恢复屏幕/滚动历史。后端此时可能已经 spawn，
+    // 但没有任何字节被 read/feed 进 Term，因此快照看到的一定是空 Term。
+    // 恢复只影响文本；失败（尺寸变化/版本不符/损坏）按“历史丢失、pane 正常”
+    // 处理，不阻塞启动。
+    if let Some(snapshot) = restore {
+        match restore_scrollback(&mut term, &snapshot) {
+            Ok(report) => eprintln!(
+                "[pty] scrollback preload: history={} visible={} dropped={} skipped_cells={} skipped_zerowidth={}",
+                report.history_lines,
+                report.visible_lines,
+                report.dropped_history,
+                report.skipped_cells,
+                report.skipped_zerowidth
+            ),
+            Err(error) => eprintln!("[pty] scrollback preload 失败，回退空屏: {error}"),
+        }
+    }
+    let palette = shared_palette.clone();
+    let stats_actor = stats.clone();
+    let mode_bits = Arc::new(std::sync::atomic::AtomicU32::new(term.mode().bits()));
+    let keyboard_flags = Arc::new(AtomicU8::new(0));
+    let modify_other_keys = Arc::new(AtomicU8::new(0));
+    let c0 = term.grid().cursor.point;
+    let cursor_bits = Arc::new(std::sync::atomic::AtomicU64::new(
+        ((c0.line.0 as u64) << 32) | (c0.column.0 as u64 & 0xffff),
+    ));
+    let scroll = Arc::new(std::sync::atomic::AtomicU64::new(pack_scroll(
+        term.grid().display_offset(),
+        term.grid().history_size(),
+    )));
+    let read_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 录制 buffer 按需增长（默认关闭）：64 MiB 上限只在真正录制时才会分配。
+    let recorder = Arc::new(Recorder::default());
+    let grid_lines = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut iip = IipFilter::new();
+    iip.set_cell_size(config.cell_width.max(1), config.cell_height.max(1));
+
     // ---- 读线程：PTY 与插件 transport 共用 pump_reader（只 read + 有界 send）----
     // 两种后端共用同一段“有界背压、绝不丢字节”的逻辑；EOF（`Ok(0)`）统一由
     // `pump_reader` 发 `Ctrl::PtyClosed`，actor 侧的收尾路径也完全一致。
     // PTY 额外把 master dup 一份给读线程，用 tcgetpgrp 观察前台命令退出。
+    //
+    // 必须在 `restore` 之后再启动：否则 shell prompt 可能在快照恢复前进入 Term。
+    // 子进程可以在更早的 backend 建立阶段启动，输出只会停在 PTY/socket 缓冲里。
     let fg_fd = match &control {
         BackendControl::Pty { master } => master.as_raw_fd().and_then(|fd| {
             let dup = unsafe { libc::dup(fd) };
@@ -1629,38 +1712,6 @@ pub fn spawn_with_transport(config: PaneConfig, backend: Backend) -> std::io::Re
         })?;
 
     // ---- actor 线程 ----
-    let term_config = TermConfig {
-        scrolling_history: config.scrollback,
-        // alacritty 0.26 的 kitty 键盘栈在“set 不 push 后 query / set-push-pop”
-        // 两处不符合 kitty 规范，因此由 core 的 KeyboardScanner 维护状态；
-        // 这里关掉 alacritty 的实现，避免重复回包。
-        kitty_keyboard: false,
-        // OSC 52 由 core 的 OscScanner 统一处理（带 1 MiB 上限并转成 CoreEvent）；
-        // 关掉 alacritty 内建实现，避免同一条序列被写两次。
-        osc52: Osc52::Disabled,
-        ..TermConfig::default()
-    };
-    let term = Term::new(term_config.clone(), &size, listener.clone());
-    let palette = shared_palette.clone();
-    let stats_actor = stats.clone();
-    let mode_bits = Arc::new(std::sync::atomic::AtomicU32::new(term.mode().bits()));
-    let keyboard_flags = Arc::new(AtomicU8::new(0));
-    let modify_other_keys = Arc::new(AtomicU8::new(0));
-    let c0 = term.grid().cursor.point;
-    let cursor_bits = Arc::new(std::sync::atomic::AtomicU64::new(
-        ((c0.line.0 as u64) << 32) | (c0.column.0 as u64 & 0xffff),
-    ));
-    let scroll = Arc::new(std::sync::atomic::AtomicU64::new(pack_scroll(
-        term.grid().display_offset(),
-        term.grid().history_size(),
-    )));
-    let read_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // 录制 buffer 按需增长（默认关闭）：64 MiB 上限只在真正录制时才会分配。
-    let recorder = Arc::new(Recorder::default());
-    let grid_lines = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let mut iip = IipFilter::new();
-    iip.set_cell_size(config.cell_width.max(1), config.cell_height.max(1));
-
     let actor = Actor {
         term,
         term_config,
