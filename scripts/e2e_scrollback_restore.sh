@@ -325,6 +325,18 @@ wait_frame_contains "$OUT/frame_B.txt" "XTERVO_OLD_MARKER" 60 || {
 }
 cp "$OUT/frame_B.txt" "$OUT/frame_B_pane1_scrolled.txt"
 shot B_first_pane_history
+if [ "${XTERVO_SCROLL_SOAK_SECONDS:-0}" -gt 0 ]; then
+    echo "== app B keep-alive soak: ${XTERVO_SCROLL_SOAK_SECONDS}s (restore -> input -> clean capture)"
+    soak_end=$(( $(date +%s) + XTERVO_SCROLL_SOAK_SECONDS ))
+    tick=0
+    while [ "$(date +%s)" -lt "$soak_end" ]; do
+        tick=$((tick + 1))
+        type_text "echo soak_tick_${tick}"
+        enter
+        sleep 10
+    done
+    echo "  soak ticks: $tick"
+fi
 close_app
 grep -q '\[session\] exit: 已保存' "$OUT/app_B.log" || {
     echo "恢复后退出快照未写入：$OUT/app_B.log" >&2
