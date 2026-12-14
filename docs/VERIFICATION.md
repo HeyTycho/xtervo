@@ -139,6 +139,18 @@ input-method-v2，未绕过 IME），不等同于 evdev/uinput/物理键盘；�
 因此焦点边界记 SKIP；证据见 `evidence/ime-matrix-2026-12-14/sway-fcitx5*` 与
 [`IME_MATRIX.md`](IME_MATRIX.md) 第 15–17 行。
 
+2026-12-14 另在 Fedora 42 Cloud KVM guest（`xtervo-fedora`，SSH port 2224）尝试
+KDE/KWin：`kwin 6.6.4` 可 headless `--virtual` 启动，私有 `fcitx5 5.1.17` + pinyin
+加载 waylandim/pinyin 并绑定 KWin `--inputmethod` 专用连接上的
+`zwp_input_method_v1`，应用 `xtervo 0.6.1`（commit `485028a3ac31`）到达 READY、
+`ui_backend=wayland ... xwayland=false`、`[ime] spot ... x11=false`。但 KWin 主 socket
+不广播 `zwp_input_method_manager_v2`（只实现 input-method-v1），虚拟后端无输入设备且
+无 `zwp_virtual_keyboard_manager_v1`；回退嵌套到 headless sway 1.10.1 + wtype 时
+keymap/keycode 不匹配，fcitx5 只收到 Escape/1..5（`result:0`），PTY 只收到
+`[27],[49]..[53]`，没有 `[ime] "你好"`。因此 KDE 行如实记 **SKIP**（
+[`IME_MATRIX.md`](IME_MATRIX.md) 第 18 行，证据
+`evidence/ime-matrix-2026-12-14/kde-skip.txt`），不计入 Wayland IME 验收。
+
 可先用 headless X11 抓“点击不改变 spot / 侧栏开合会重发”的回归：
 
 ```bash

@@ -16,6 +16,13 @@ Wayland fcitx5、Wayland ibus、X11 XIM 是三条不同的输入链路，不能�
   `dist/xtervo-sliced`：`xtervo 0.6.1`，commit `485028a3ac31`，
   sha256 `6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e`；
   本轮只改 harness/证据/文档，未改产品代码。
+- Fedora 42 KDE/KWin 行由 `agent/ime-kde`（基于 `3a10cb1`）在 Fedora 42 Cloud KVM guest
+  （端口 2224）尝试；被测二进制为复制到 guest `/tmp/xtervo-kde` 的
+  `dist/xtervo-sliced`：`xtervo 0.6.1`，commit `485028a3ac31`，
+  sha256 `6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e`。
+  standalone `kwin_wayland --virtual` + fcitx5 只验证到协议/上下文建立，未取得可用
+  输入注入路径，如实记 SKIP（第 18 行）；本轮只安装 guest 包并新增证据/文档，未改
+  产品代码；guest 真实 `~/.config/fcitx5` 不存在且未创建（全部使用 /tmp 私有 profile）。
 
 ## 1. 环境
 
@@ -54,6 +61,28 @@ dpkg-query -W -f='${Package} ${Version}\n' \
 sha256sum /tmp/xtervo-sway
 ```
 
+### Fedora 42 KDE/KWin 子环境（第 18 行）
+
+| 项 | 值 |
+|---|---|
+| Guest | Fedora Linux 42 (Cloud Edition) KVM guest `xtervo-fedora`（SSH port 2224），kernel `6.14.0-63.fc42.x86_64` |
+| 合成器 | `kwin 6.6.4`（`kwin-6.6.4-2.fc42` + `kwin-common`/`kwin-libs 6.6.4-2.fc42`；`plasma-workspace` 未装）。standalone `kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities --socket wayland-kde --inputmethod <wrapper> --width 1280 --height 800`；无 XWayland |
+| 广播协议 | 主 socket 58 globals：`zwp_text_input_manager_v1/v2/v3` v1、`wl_seat` v10（`seat0`）、`wl_output`（`Virtual-0` 1280x800）；**无** `zwp_input_method_manager_v2`、`zwp_virtual_keyboard_manager_v1`、`org_kde_kwin_fake_input`、`zwp_input_method_v1`。`--inputmethod` 专用连接 67 globals：`zwp_input_method_v1` v1（name 35）、`org_kde_kwin_fake_input` v6（56）、`zwp_input_panel_v1` v1（57）、`zwp_text_input_manager_v3` v1（66）；仍无 `zwp_input_method_manager_v2`/`zwp_virtual_keyboard_manager_v1` |
+| fcitx5 | `fcitx5 5.1.17-1.fc42` + `fcitx5-chinese-addons 5.1.11-1.fc42`；私有 profile `DefaultIM=pinyin`；加载 waylandim + pinyin，绑定 `zwp_input_method_v1` 并收到 context activate；`fcitx5-remote -n = pinyin` |
+| 注入尝试 | guest 有 `/dev/uinput` 但 KWin `--virtual` 无输入设备（`/proc/<kwin>/fd` 无 `/dev/input`、`/dev/dri`）；`wtype 0.4-9` 无法连 KWin（无 `zwp_virtual_keyboard_manager_v1`）。回退到 headless `sway 1.10.1`（`wlroots0.18 0.18.3`）父合成器 + `wtype` 注入嵌套 KWin；设置 `KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none` 后按键经 `input-method-v1` 到 fcitx5，但 wtype 临时 keymap/顺序 keycode 被 KWin 按标准 evdev/us keymap 解释成 Escape/1..5，fcitx5 `KeyEvent result:0`，无提交 |
+| 二进制 | `/tmp/xtervo-kde`（收尾已清理），`xtervo 0.6.1` commit `485028a3ac31` built `2026-12-14T13:36:52Z`，sha256 `6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e` |
+
+Fedora KDE 子环境版本复核命令（Fedora guest）：
+
+```bash
+uname -r; . /etc/os-release; echo "$PRETTY_NAME"
+kwin_wayland --version
+rpm -q kwin kwin-common kwin-libs fcitx5 fcitx5-chinese-addons fcitx5-libs \
+  wayland-utils grim wtype dbus-daemon sway wlroots0.18 python3-pywayland
+/tmp/xtervo-kde --version
+sha256sum /tmp/xtervo-kde
+```
+
 Ubuntu guest 版本复核命令（第 1–14 行）：
 
 ```bash
@@ -89,10 +118,12 @@ sha256sum /tmp/xtervo
 | 15 | Debian 12 KVM + sway 1.7（wlroots 0.15.1）+ fcitx5 pinyin，text-input-v3 提交 | **PASS** | `scripts/e2e_wayland_sway.sh`；`PASS=24 FAIL=0 SKIP=0`；headless sway 广播 `zwp_text_input_manager_v3` + `zwp_input_method_manager_v2`；私有 profile `DefaultIM=pinyin`；fcitx5 `zwp_input_method_keyboard_grab_v2` 收键并 `zwp_input_method_v2.commit_string("你好")`；应用 `zwp_text_input_v3.preedit_string("ni hao")` → `commit_string("你好")`；`[ime] "你好"`；PTY `bytes=[228, 189, 160, 229, 165, 189]`；`x11=false`；证据 `sway-fcitx5*` |
 | 16 | Debian 12 sway 焦点边界（失焦/回焦后继续提交） | **SKIP** | 完成一次 IME 提交后切工作区（`workspace 2`/`workspace 1`）或新开 foot 窗口，sway 1.7/wlroots 0.15.1 在 `libwlroots.so.10` segfault（dmesg `sway[4291]: segfault at fc ... in libwlroots.so.10`；`wtype: Wayland connection failed`；应用 `Io error: Broken pipe`）；回焦后未取得提交证据，见 `sway-fcitx5-focus.txt` |
 | 17 | Debian 12 sway 真实 evdev/uinput 注入 / 物理键盘 | **SKIP** | guest 无 `/dev/uinput`、内核无 `CONFIG_INPUT_UINPUT`（`modprobe uinput` 失败，`ydotool` `failed to open uinput device` exit 134）；headless sway 只有 headless 后端。第 15 行 PASS 仅基于 wtype 虚拟键盘（已由 fcitx5/应用协议日志证明经过 input-method-v2 + text-input-v3，未绕过 IME），不等同于 evdev/uinput/物理键盘验收 |
+| 18 | Fedora 42 KVM + KWin 6.6.4（standalone `kwin_wayland --virtual`／nested on sway）+ fcitx5 pinyin，text-input-v3 + input-method-v1 | **SKIP** | KWin 6.6.4 主 socket 广播 `zwp_text_input_manager_v3` v1，但**无** `zwp_input_method_manager_v2`（只在 `--inputmethod` 专用连接提供 `zwp_input_method_v1` v1），也**无** `zwp_virtual_keyboard_manager_v1`；`--virtual` 后端无输入设备，wtype 无法注入。私有 fcitx5 5.1.17 + pinyin profile 加载 waylandim/pinyin 并激活 context，xtervo READY/focused、`ui_backend=wayland ... xwayland=false`、`[ime] spot ... x11=false`，但无输入路径。回退到 headless sway 1.10.1 嵌套 KWin + wtype：设 `KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none` 后按键进入 fcitx5 input-method-v1 grab，但 wtype 临时 keymap/顺序 keycode 被 KWin 按自身 evdev/us keymap 解释成 Escape/1..5，fcitx5 `KeyEvent ... result:0`，PTY 仅收到 `bytes=[27],[49]..[53]`；无 `[ime] "你好"`、无 UTF-8 提交字节。详见 `docs/evidence/ime-matrix-2026-12-14/kde-skip.txt`、`kde-im-connection-wayland-info.txt`、`kde-nested-injection-excerpts.txt` |
 
 说明：第 9 行原“真实 GNOME 用户会话 / 物理键盘 / 其他合成器”仍保持 **UNVERIFIED**；
 其中其他合成器部分由第 15–17 行补充了 Debian 12 sway 1.7（仅 headless + wtype 虚拟
-键盘）；weston/KDE、真实 GNOME 用户会话、物理/uinput 注入与第 16 行的焦点边界仍未验证。
+键盘），第 18 行补充了 Fedora 42 KDE/KWin 6.6.4 尝试但协议/注入路径不足如实记 SKIP；
+weston、真实 GNOME/KDE 用户会话、物理/uinput 注入与第 16 行的焦点边界仍未验证。
 
 ## 3. 精确命令
 
@@ -238,6 +269,26 @@ XTERVO_E2E_WAYLAND_DEBUG=1 XTERVO_BIN=/tmp/xtervo-sway \
 （exit 2）；fcitx5/input-method 日志必须显示键盘抓取 + `commit_string("你好")`，
 应用必须出现 `[ime] "你好"` 与 UTF-8 字节；若 wtype 裸键绕过 IME（fcitx5 无按键/
 提交）则 SKIP（exit 2）不伪 PASS。脚本不含焦点边界步骤（见第 16 行与 4.9）。
+
+### 3.10 Fedora 42 KVM + KWin 6.6.4 + fcitx5 pinyin（尝试，SKIP）
+
+```bash
+# guest（Fedora 42，一次性安装；plasma-workspace 未装）
+sudo dnf install -y --setopt=install_weak_deps=False \
+  kwin-wayland fcitx5 fcitx5-chinese-addons wayland-utils grim wtype dbus-daemon \
+  dejavu-sans-mono-fonts wqy-microhei-fonts
+# host：复制当前构建二进制进 guest
+scp -i .tmp/kvm/vm-fedora/id_ed25519 -P 2224 \
+  dist/xtervo-sliced tester@127.0.0.1:/tmp/xtervo-kde
+```
+
+本轮用私有 dbus/HOME/XDG 启动 `kwin_wayland --virtual --socket wayland-kde
+--inputmethod <fcitx5-wrapper> ...`，在专用 input-method 连接上验证
+`zwp_input_method_v1` 与 fcitx5 pinyin 上下文，但主 socket 无
+`zwp_input_method_manager_v2`/`zwp_virtual_keyboard_manager_v1`，virtual 后端又无输入
+设备；回退到 headless sway 1.10.1 父合成器 + wtype 注入嵌套 KWin 时，keymap/keycode
+不匹配，未得到 `[ime] "你好"`。本轮没有可复用的 `e2e_wayland_kde.sh`（无可用端到端
+输入路径，不提交未复跑脚本）；复现步骤与日志见 4.10 和 `kde-skip.txt`。
 
 ## 4. 逐行细节
 
@@ -502,6 +553,101 @@ wlroots 0.15.1 在 `libwlroots.so.10` segfault，dmesg 记录
 切换也存活。该崩溃位于 libwlroots，未定位到可做最小修复的产品代码问题，故本轮
 不改产品代码并把焦点边界记为 SKIP。详见 `sway-fcitx5-focus.txt`。
 
+### 4.10 Fedora 42 KDE/KWin 6.6.4 + fcitx5 pinyin（SKIP，未取得提交）
+
+**版本**：Fedora Linux 42 (Cloud Edition)，kernel `6.14.0-63.fc42.x86_64`；
+`kwin 6.6.4`（`kwin`/`kwin-common`/`kwin-libs 6.6.4-2.fc42`；`plasma-workspace`
+未安装）；`fcitx5 5.1.17-1.fc42` + `fcitx5-chinese-addons 5.1.11-1.fc42`；
+`wayland-utils 1.2.0-6.fc42`、`sway 1.10.1-1.fc42`、`wlroots0.18 0.18.3-1.fc42`、
+`wtype 0.4-9.fc42`、`python3-pywayland 0.4.17-4.fc42`。被测二进制 `/tmp/xtervo-kde`：
+`xtervo 0.6.1` commit `485028a3ac31`，sha256
+`6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e`。
+注：Fedora 字体目录与 xtervo 内置扫描路径不同，guest 临时建立
+`/usr/share/fonts/truetype/dejavu` 与 `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc`
+符号链接后才可启动（未改产品代码）。
+
+**协议可用性（精确）**：
+
+```text
+KWin --virtual 主 socket（58 globals）:
+  interface: 'zwp_text_input_manager_v1', version: 1, name: 64
+  interface: 'zwp_text_input_manager_v2', version: 1, name: 65
+  interface: 'zwp_text_input_manager_v3', version: 1, name: 66
+  interface: 'wl_seat',                   version: 10, name: 10 (seat0)
+  -> 无 zwp_input_method_manager_v2；无 zwp_virtual_keyboard_manager_v1；
+     无 org_kde_kwin_fake_input；主 socket 上也无 zwp_input_method_v1
+KWin --inputmethod <cmd> 专用连接（继承 WAYLAND_SOCKET，67 globals）:
+  interface: 'zwp_input_method_v1',       version: 1, name: 35
+  interface: 'org_kde_kwin_fake_input',   version: 6, name: 56
+  interface: 'zwp_input_panel_v1',        version: 1, name: 57
+  interface: 'zwp_text_input_manager_v3', version: 1, name: 66
+  -> 仍无 zwp_input_method_manager_v2 / zwp_virtual_keyboard_manager_v1
+```
+
+KWin 6.6.4 只实现 input-method-v1；fcitx5 5.1.17 的 libwaylandim 同时支持 v1 与
+input-method-v2，作为 `--inputmethod` 启动时绑定 `zwp_input_method_v1` 成功。
+
+**KWin `--virtual` 建立会议（只到上下文，不能提交）**：
+
+```text
+fcitx5.log:
+  12:  Loaded addon waylandim
+  73:  -> wl_registry#2.bind(35, "zwp_input_method_v1", 1, new id [unknown]#13)
+  140: Loaded addon pinyin
+  158: zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080)
+  fcitx5-remote -n: pinyin ; Controller1.CurrentInputMethod: s "pinyin"
+app.log (winit-software):
+  28: READY TIMING font_us=45085 show_us=61541 total_us=61541 cell=9x19
+  33: [focus] window-1 focused=true
+  37: [platform] ui_backend=wayland (winit raw handle confirmed) ... xwayland=false
+  [ime] spot pane=1 cell=0,0 ... x11=false
+```
+
+但 KWin `--virtual` 无输入设备（`/proc/<kwin>/fd` 无 `/dev/input/*` 或 `/dev/dri/*`），
+主 socket 又不广播 `zwp_virtual_keyboard_manager_v1`，wtype 无法注入；因此没有
+`[ime] "你好"`，本设置只能证明协议/上下文建立，不能算 PASS。
+
+**嵌套 KWin on headless sway 回退尝试**：
+
+- 父 sway 1.10.1：`xwayland disable`、`output HEADLESS-1 resolution 1280x800`、
+  `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+  WLR_HEADLESS_OUTPUTS=1 WLR_NO_HARDWARE_CURSORS=1`；嵌套 KWin 窗口在 sway 中聚焦
+  （`KDE Wayland Compositor WL-0 — Press right control key to grab pointer`），
+  xtervo READY/focus。
+- **首发尝试**（未设 `KWIN_DEVICE_SKIPS_INPUT_METHOD`）：wtype 注入后 fcitx5 无任何
+  按键事件，xtervo 直接收到裸键 `"1"`..`"5"` 并写入 PTY
+  `[send] pane=1 flags=0 modify=0 bytes=[49]`..`[53]`。KWin 嵌套 Wayland 输入设备名
+  为空，`InputEventFilter::passToInputMethod` 与默认
+  `KWIN_DEVICE_SKIPS_INPUT_METHOD.split(',')`（含空串）匹配而跳过 IME；这不是
+  xtervo bug。
+- **加 `KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none` 后**：KWin 经 input-method-v1
+  grab 把键送给 fcitx5，但 wtype 0.4-9 使用临时自定义 keymap + 顺序 keycode
+  （`WAYLAND_DEBUG`: `keymap(1, fd 5, 368)`、`key(0, 1..6, 1)`），KWin 嵌套后端按
+  自身标准 evdev/us keymap 解释成 Escape/1..5：
+
+```text
+fcitx5.log:
+  158: zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080)
+  159:  -> zwp_input_method_context_v1#4278190080.grab_keyboard(new id wl_keyboard#19)
+  220: wl_keyboard#19.key(10, 0, 1, 1)
+  221: KeyEvent: Key(Escape states=0) ... keycode: 9 program: xtervo
+  222: KeyEvent handling time: 0ms result:0
+  ... Key(1)..Key(5) 均 result:0；fcitx5 通过 -> context.key(...) 回传未处理键
+app.log:
+  573: [platform] ui_backend=wayland (winit raw handle confirmed) ... xwayland=false
+  782: [key] "\u{1b}" ... 784: [send] bytes=[27]
+  826: [key] "1" ... 827: [send] bytes=[49] ... 963-964: "5" / bytes=[53]
+  grep commit_string/preedit_string/[ime] " -> 空
+```
+
+没有 `[ime] "你好"`，没有 UTF-8 字节 `[228, 189, 160, 229, 165, 189]`；fcitx5 未进入
+拼音组合，PTY 只收到 ESC/1..5。未实现/验证标准 evdev keycode 注入器，未测试真实
+KDE Plasma 桌面会话、物理/uinput 或 EIS/libei 注入。故第 18 行记 SKIP；未新增 harness
+脚本，未改产品代码；guest 真实 `~/.config/fcitx5` 保持不存在，临时 probe 目录
+`/tmp/kde-*`、`/tmp/wtype-*`、`/tmp/xtervo-kde` 已清理，无残留进程。完整证据见
+`kde-skip.txt`、`kde-im-connection-wayland-info.txt`、
+`kde-nested-injection-excerpts.txt`。
+
 ## 5. 证据路径
 
 ### 5.1 提交进仓库的副本
@@ -524,6 +670,9 @@ wlroots 0.15.1 在 `libwlroots.so.10` segfault，dmesg 记录
 | `post-rime-baseline.txt`, `post-rime-fcitx5-run.txt`, `post-rime-ibus-run.txt`, `post-rime-x11-pinyin-run.txt` | 安装 RIME 后基线复跑 |
 | `sway-fcitx5.txt`, `sway-fcitx5-run.txt`, `sway-fcitx5-commit.png` | Debian 12 sway 1.7 + fcitx5 pinyin text-input-v3 提交（PASS）、协议/日志/uinput 限制 |
 | `sway-fcitx5-focus.txt` | sway 焦点边界尝试证据（libwlroots segfault，SKIP 第 16 行） |
+| `kde-skip.txt` | Fedora 42 KDE/KWin 6.6.4 + fcitx5 尝试的版本、协议可用性、虚拟/嵌套注入日志、精确 SKIP 原因与清理记录（SKIP 第 18 行） |
+| `kde-im-connection-wayland-info.txt` | KWin `--inputmethod` 专用 Wayland 连接原始 `wayland-info`（67 globals，含 `zwp_input_method_v1`/`org_kde_kwin_fake_input`，无 input-method-v2/virtual-keyboard） |
+| `kde-nested-injection-excerpts.txt` | 嵌套 KWin on sway 的原始日志摘录：未设/设置 `KWIN_DEVICE_SKIPS_INPUT_METHOD` 两种情况下 fcitx5 KeyEvent 与 xtervo PTY 字节（无 `[ime] "你好"`） |
 
 ### 5.2 Host 原始副本（gitignored）
 
@@ -546,6 +695,9 @@ e2e-x11-rime3/ e2e-x11-rime2/ app.log, fcitx5.log, rime-state*.txt, shots/
 e2e-wl-postrime-pinyin/ e2e-wl-postrime-ibus/ e2e-x11-postrime-pinyin/
 postrime-*-run.txt, rime4-run.txt, x11-rime3-run.txt
 ```
+
+KDE 轮（`agent/ime-kde`）无 host `.logs` 原始副本：探针脚本直接输出到 guest
+`/tmp/kde-probe*`、`/tmp/kde-nested-probe*`，收尾已清理；仓库内保留 `kde-*` 证据摘录。
 
 Sway 轮（`agent/ime-sway`）host 原始副本
 `.logs/kvm-ime/2026-12-14-ime-sway/`：
@@ -574,6 +726,10 @@ guest-state.txt      guest 版本、dmesg segfault、残留进程/真实配置�
 /tmp/e2e-wl-sway-ws/       焦点边界失败尝试证据（SKIP）
 ```
 
+Fedora 42 KDE guest（port 2224）：临时探针目录 `/tmp/kde-*`、`/tmp/wtype-*` 与二进制
+`/tmp/xtervo-kde` 已全部清理；证据见仓库 `kde-skip.txt` 等。guest 已安装的 KWin/
+fcitx5/sway 包及字体符号链接保留（见 3.10）；真实 `~/.config/fcitx5` 未创建/未修改。
+
 ## 6. 明确未验证 / 非声明
 
 以下项目在本轮**没有** PASS 证据，不要从上面的结果外推：
@@ -584,9 +740,13 @@ guest-state.txt      guest 版本、dmesg segfault、残留进程/真实配置�
 - Settings / 命令面板 / 搜索框覆盖层的 IME 焦点边界；
 - 真实 GNOME 用户会话（非 headless）、物理键盘、真实 seat；
 - sway/Wayland 上的 Settings / 命令面板覆盖层焦点边界；
-- weston / KDE 等其他合成器；sway 仅验证了 headless 合成器 + wtype 虚拟键盘路径
+- weston 等其他合成器；sway 仅验证了 headless 合成器 + wtype 虚拟键盘路径
   （第 15 行 PASS）；sway 焦点边界（第 16 行）、真实 evdev/uinput/物理键盘（第 17 行）
   与 sway 候选窗/preedit 像素可见性未验证；
+- Fedora 42 KDE/KWin 6.6.4 的 standalone `kwin_wayland --virtual`、嵌套 KWin on sway
+  + fcitx5 路径未取得 IME 提交（第 18 行 SKIP）；真实 KDE Plasma 6 桌面会话、
+  `plasma-workspace`、input-method-v2、evdev/uinput/物理键盘、EIS/libei 注入、KDE
+  候选窗/preedit 与焦点边界均未验证；
 - ibus、fcitx5（pinyin/RIME luna_pinyin）以外的 Wayland IME；RIME 其他 schema、
   用户词典/同步、候选词顺序定制未测；
 - X11 + ibus；X11 + RIME 只能算 X11 XIM 回归，不能作为 Wayland 验收；
@@ -613,6 +773,8 @@ guest-state.txt      guest 版本、dmesg segfault、残留进程/真实配置�
   `pinyin`，默认断言不变）；`rime` 模式使用私有 fcitx5/RIME 配置，在 F13 建立
   XIM context 后断言 `CurrentInputMethod=rime`/`GetCurrentSchema=luna_pinyin`，
   并检查 RIME 提交、UTF-8 字节、候选点、无裸拼音与状态保持。
+- KDE 轮（`agent/ime-kde`）未新增/修改 harness：仅完成协议与运行环境探针，未取得
+  可靠端到端输入路径，因此不提交未复跑的 `e2e_wayland_kde.sh`；结果记 SKIP（第 18 行）。
 - `scripts/e2e_wayland_rime.sh`（新增，`agent/ime-rime`）：独立 RIME 行，私有
   `dbus-run-session` + 私有 HOME/XDG，私有 fcitx5 profile（`DefaultIM=rime`）与
   RIME `default.custom.yaml`（`luna_pinyin`）；断言 addon 加载、schema 列表、

@@ -1,0 +1,174 @@
+Date: 2026-12-14 (Asia/Shanghai)
+Harness: ad-hoc probes only (no committed e2e_wayland_kde.sh: no working
+         end-to-end input path was obtained; see "Result" below)
+Branch: agent/ime-kde (based on main 3a10cb1)
+Guest: Fedora Linux 42 (Cloud Edition), kernel 6.14.0-63.fc42.x86_64,
+       KVM guest xtervo-fedora (SSH 127.0.0.1:2224)
+Binary: /tmp/xtervo-kde (scp from host dist/xtervo-sliced)
+  xtervo 0.6.1, commit 485028a3ac31, built 2026-12-14T13:36:52Z
+  sha256 6c9d58de5621d0e687d84d910923ee86dfac473dcd3e87f8d98ae4c63a220c4e
+Result: SKIP (honest; no [ime] "你好", no UTF-8 commit bytes on KDE/KWin path)
+
+Packages installed in guest (rpm -q):
+  kwin-6.6.4-2.fc42.x86_64  (dnf install kwin-wayland resolved to kwin;
+                             kwin-wayland itself reports not installed)
+  kwin-common-6.6.4-2.fc42.x86_64
+  kwin-libs-6.6.4-2.fc42.x86_64
+  plasma-workspace: not installed (standalone kwin_wayland only)
+  fcitx5-5.1.17-1.fc42.x86_64
+  fcitx5-libs-5.1.17-1.fc42.x86_64
+  fcitx5-chinese-addons-5.1.11-1.fc42.x86_64
+  wayland-utils-1.2.0-6.fc42.x86_64
+  grim-1.5.0-1.fc42.x86_64
+  wtype-0.4-9.fc42.x86_64
+  dbus-daemon-1.16.0-3.fc42.x86_64
+  sway-1.10.1-1.fc42.x86_64 + wlroots0.18-0.18.3-1.fc42.x86_64
+    (installed only as a headless parent/injection carrier for nested KWin)
+  python3-pywayland-0.4.17-4.fc42.x86_64
+  libei-1.4.1-1.fc42.x86_64 / libeis-1.4.1-1.fc42.x86_64 / libei-devel-1.4.1-1.fc42
+  dejavu-sans-mono-fonts-2.37-25.fc42 (already installed)
+  wqy-microhei-fonts-0.2.0-0.36.beta.fc42 (installed)
+Guest font-path workaround (environment only; no product code change):
+  xtervo's built-in scan paths are Debian/Ubuntu layout; Fedora puts fonts in
+  /usr/share/fonts/dejavu-sans-mono-fonts and /usr/share/fonts/wqy-microhei-fonts.
+  Created guest symlinks:
+    /usr/share/fonts/truetype/dejavu -> /usr/share/fonts/dejavu-sans-mono-fonts
+    /usr/share/fonts/truetype/wqy/wqy-microhei.ttc -> /usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc
+  Without this xtervo exited with `Error: "找不到等宽字体"`.
+
+Protocol availability (kwin_wayland --version = kwin 6.6.4):
+  1) Main Wayland socket (kwin_wayland --virtual --socket wayland-kde):
+     58 globals; relevant ones:
+       interface: 'wl_seat',                     version: 10, name: 10 (seat0)
+       interface: 'zwp_text_input_manager_v1',   version:  1, name: 64
+       interface: 'zwp_text_input_manager_v2',   version:  1, name: 65
+       interface: 'zwp_text_input_manager_v3',   version:  1, name: 66
+     NOT advertised on main socket:
+       zwp_input_method_manager_v2  (absent)
+       zwp_input_method_v1          (absent on main socket)
+       zwp_virtual_keyboard_manager_v1 (absent)
+       org_kde_kwin_fake_input      (absent on main socket)
+     So text-input-v3 works for apps, but there is no input-method-v2 global
+     and no virtual keyboard global for wtype on the main socket.
+  2) KWin --inputmethod <cmd> dedicated Wayland connection:
+     KWin launches <cmd> with an inherited WAYLAND_SOCKET fd (a private
+     wl_display connection). wayland-info on that fd reports 67 globals
+     (raw copy: kde-im-connection-wayland-info.txt), including:
+       interface: 'zwp_input_method_v1',        version: 1, name: 35
+       interface: 'org_kde_kwin_fake_input',    version: 6, name: 56
+       interface: 'zwp_input_panel_v1',         version: 1, name: 57
+       interface: 'zwp_text_input_manager_v3',  version: 1, name: 66
+     Still NOT advertised there:
+       zwp_input_method_manager_v2 (absent)
+       zwp_virtual_keyboard_manager_v1 (absent)
+     KWin 6.6.4 implements input-method-v1 (not input-method-v2). fcitx5
+     5.1.17 libwaylandim supports both v1 and manager_v2; when started as
+     --inputmethod it successfully bound `zwp_input_method_v1`.
+
+Setup evidence on KWin virtual (isolated private env):
+  - private dbus-run-session, HOME/XDG_RUNTIME_DIR/XDG_CONFIG_HOME/
+    XDG_CACHE_HOME/XDG_DATA_HOME/XDG_STATE_HOME under /tmp/kde-probe7;
+    private fcitx5 profile DefaultIM=pinyin; no XWayland; private socket.
+  - KWin command: kwin_wayland --virtual --no-lockscreen --no-global-shortcuts
+    --no-kactivities --socket wayland-kde --inputmethod <fcitx5 wrapper>
+    --width 1280 --height 800 (QT_QPA_PLATFORM=offscreen); output Virtual-0
+    1280x800. KWin started and stayed alive; no crash.
+  - fcitx5 wrapper ran `WAYLAND_DEBUG=1 fcitx5 --verbose default=4,key_trace=5`.
+    Log shows: Loaded addon waylandim; Loaded addon pinyin;
+    wl_registry#2.bind(35, "zwp_input_method_v1", 1);
+    zwp_input_method_v1#13.activate(new id zwp_input_method_context_v1#4278190080);
+    surrounding_text/content_type/commit_state updates from KWin.
+    fcitx5-remote -n = pinyin; Controller1.CurrentInputMethod = s "pinyin".
+  - xtervo (SLINT_BACKEND=winit-software, WAYLAND_DISPLAY=wayland-kde):
+      3:  [render] requested_backend=winit-software
+      6:  [render] ... actual_renderer=winit-software
+      28: READY TIMING font_us=45085 show_us=61541 total_us=61541 cell=9x19
+      33: [focus] window-1 focused=true
+      37: [platform] ui_backend=wayland (winit raw handle confirmed)
+          session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false
+      and repeated `[ime] spot pane=1 ... x11=false`.
+  - But KWin's virtual backend has no input device: inspecting
+    /proc/<kwin_pid>/fd showed only sockets and memfd keymaps (input capture/eis),
+    no /dev/input/* or /dev/dri/*. wtype cannot bind
+    zwp_virtual_keyboard_manager_v1 (not advertised); org_kde_kwin_fake_input is
+    only on the private input-method connection. Without an injection path, no
+    key events -> no [ime] "你好". No PASS claimed for this setup.
+
+Nested-KWin fallback attempt (only to get key events into KWin):
+  Parent: headless sway 1.10.1 / wlroots 0.18.3 with xwayland disable,
+  WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+  WLR_HEADLESS_OUTPUTS=1 WLR_NO_HARDWARE_CURSORS=1, output 1280x800.
+  KWin: kwin_wayland --wayland-display wayland-1 --socket wayland-kde
+  --inputmethod <fcitx5 wrapper> --no-lockscreen --no-global-shortcuts
+  --no-kactivities --width 1280 --height 800.
+  sway tree showed focused KWin toplevel:
+    name "KDE Wayland Compositor WL-0 — Press right control key to grab pointer"
+  Injection: wtype 0.4-9 `-d 120 "nihao "` into parent sway.
+  (wtype 0.4-9 uploads a temporary custom 368-byte XKB keymap and sends
+   sequential keycodes: WAYLAND_DEBUG `keymap(1, fd 5, 368)` then
+   `key(0, 1..6, 1)`. This detail is why keycodes became wrong below.)
+
+  Attempt A (no KWIN_DEVICE_SKIPS_INPUT_METHOD override; /tmp/kde-nested-probe2):
+    xtervo READY/focused; fcitx5 loaded waylandim+pinyin and got context
+    activate + grab_keyboard(wl_keyboard#20), but fcitx5 log has NO key events.
+    xtervo got raw keys "1","2","3","4","5" and wrote them to PTY:
+      [send] pane=1 flags=0 modify=0 bytes=[49] ... [53]
+    No [ime] "你好", no preedit/commit. KWin nested Wayland backend's keyboard
+    device has empty name; KWin's InputEventFilter::passToInputMethod checks
+    event->device->name() against KWIN_DEVICE_SKIPS_INPUT_METHOD.split(','),
+    which defaults to containing the empty string, so KWin skipped forwarding
+    nested-backend keys to the input method. (Not an xtervo bug.)
+
+  Attempt B (KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none; /tmp/kde-nested-probe3):
+    KWin then forwarded keys to fcitx5's input-method-v1 grab:
+      fcitx5.log:
+        158: zwp_input_method_v1#13.activate(...context_v1#4278190080)
+        159: -> ...grab_keyboard(new id wl_keyboard#19)
+        220: wl_keyboard#19.key(10, 0, 1, 1)
+        221: KeyEvent: Key(Escape states=0) ... keycode: 9 program: xtervo
+        222: KeyEvent handling time: 0ms result:0
+        ... same for Key(1)..Key(5), result:0, keycodes 10..14
+        fcitx5 forwarded unhandled keys back:
+        223: -> zwp_input_method_context_v1#4278190080.key(14, 0, 1, 1)
+        ... no commit_string, no preedit_string
+      app.log:
+        782: [key] "\u{1b}" ...  784: [send] bytes=[27]
+        826: [key] "1" ...      827: [send] bytes=[49]
+        ... through [key] "5" / bytes=[53] (lines 963-964)
+        search for zwp_text_input_v3.*commit_string/preedit_string or
+        `[ime] "` is empty.
+    The keysyms reaching fcitx5 are Escape,1,2,3,4,5, not n,i,h,a,o,space,
+    because KWin's nested Wayland backend interprets the parent raw keycodes
+    with its own standard evdev/us XKB keymap, not wtype's transient custom
+    keymap. fcitx5 returns result:0 and passes them through, so no pinyin
+    preedit/commit, no `[ime] "你好"`, no UTF-8 bytes
+    [228, 189, 160, 229, 165, 189].
+
+Raw excerpts: kde-nested-injection-excerpts.txt
+Raw IM-connection protocol dump: kde-im-connection-wayland-info.txt
+
+Exact SKIP reasons:
+  1. KWin 6.6.4 main socket does not advertise zwp_input_method_manager_v2
+     (KWin implements input-method-v1 on a separate --inputmethod connection),
+     and does not advertise zwp_virtual_keyboard_manager_v1; wtype cannot
+     inject into KWin directly.
+  2. KWin --virtual has no input device backend, so no key events reach
+     fcitx5/app; only a headless virtual output exists.
+  3. Nested-KWin fallback did route keys into fcitx5 via input-method-v1
+     (after KWIN_DEVICE_SKIPS_INPUT_METHOD=skip-none), proving the IME
+     context/grab path, but wtype's transient custom keymap + sequential
+     keycodes were misinterpreted by KWin's nested backend, producing
+     Escape/1..5 (fcitx5 KeyEvent result:0) instead of nihao; no correct
+     evdev-keycode injector was implemented/validated in this round.
+  4. No real KDE Plasma 6 desktop session was tested (plasma-workspace not
+     installed), no physical/uinput input; EIS/libei was not exercised.
+  5. Therefore no [ime] "你好", no UTF-8 commit bytes, no KDE PASS. Row is SKIP.
+     No product code changed; no e2e_wayland_kde.sh committed because no
+     working end-to-end harness path was validated.
+
+Cleanup:
+  Removed guest /tmp/kde-* /tmp/wtype-* /tmp/wtype-correlate /tmp/xtervo-kde.
+  Verified no lingering kwin_wayland/fcitx5/sway/xtervo/dbus-run-session
+  processes. Guest real ~/.config/fcitx5 absent/untouched (all fcitx5
+  configs were private under /tmp probe dirs). Guest packages and font
+  symlinks remain (documented above).
