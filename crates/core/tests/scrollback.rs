@@ -111,3 +111,126 @@ fn actor_restore_then_export_and_new_output() {
     assert_eq!(after.visible[1].cells[6].ch, 'X');
     assert_eq!(after.visible[0].cells[0].ch, 'r');
 }
+
+/// 会话 v3 的顺序契约：快照在读取线程启动前恢复；随后 shell/transport 立刻
+/// 输出 100 行也只能追加在恢复内容之后，不能覆盖或抢在 preload 前面。
+#[test]
+fn preload_then_immediate_100_lines_keeps_history_below_new_output() {
+    let (transport, mut plugin) = SocketPairTransport::pair().expect("socketpair");
+    let config = PaneConfig {
+        cols: COLS as u16,
+        rows: ROWS as u16,
+        scrollback: 512,
+        ..PaneConfig::default()
+    };
+    let handle = xtervo_core::spawn_with_transport_and_scrollback(
+        config,
+        Backend::Plugin(Box::new(transport)),
+        snapshot(),
+    )
+    .expect("spawn preloaded plugin pane");
+
+    // spawn 返回时恢复已完成；立刻灌 100 行真实输出。
+    plugin.write_all(b"\r\n").expect("newline");
+    for index in 0..100 {
+        plugin
+            .write_all(format!("live-{index}\r\n").as_bytes())
+            .expect("write live line");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let exported = loop {
+        let exported = handle.export_scrollback(500).expect("export");
+        let all: Vec<String> = exported
+            .history
+            .iter()
+            .chain(exported.visible.iter())
+            .map(|line| {
+                line.cells
+                    .iter()
+                    .map(|cell| cell.ch)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        if all.iter().any(|line| line == "live-99") {
+            break all;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "100 行输出未在超时内到达: {all:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+
+    let position = |needle: &str| exported.iter().position(|line| line.trim_end() == needle);
+    // preload 的 history/visible 在 live-0 之上；新输出只追加，不覆盖。
+    let history = position("history").expect("preload history still present");
+    let restored = position("restored").expect("preload visible still present");
+    let first_live = position("live-0").expect("first live line");
+    let last_live = position("live-99").expect("last live line");
+    assert!(
+        history < restored,
+        "history 应在 visible 之上: {exported:?}"
+    );
+    assert!(
+        restored < first_live,
+        "preload 必须在 live 输出之前: {exported:?}"
+    );
+    assert!(first_live < last_live);
+    // 最后一行后面只会跟着未写满的可见屏空行，不应再有其它内容。
+    assert!(
+        exported.len() - last_live <= ROWS,
+        "最新一行应在底部可见屏内: {exported:?}"
+    );
+}
+
+/// restore 失败（尺寸不符/版本不符）不能阻止 pane 启动：回退空屏，真实输出
+/// 正常进入 Term。
+#[test]
+fn preload_failure_falls_back_to_empty_pane_and_keeps_working() {
+    for broken in [
+        ScrollbackSnapshot {
+            cols: COLS as u16 + 1,
+            ..snapshot()
+        },
+        ScrollbackSnapshot {
+            version: 0,
+            ..snapshot()
+        },
+    ] {
+        let (transport, mut plugin) = SocketPairTransport::pair().expect("socketpair");
+        let config = PaneConfig {
+            cols: COLS as u16,
+            rows: ROWS as u16,
+            scrollback: 32,
+            ..PaneConfig::default()
+        };
+        let handle = xtervo_core::spawn_with_transport_and_scrollback(
+            config,
+            Backend::Plugin(Box::new(transport)),
+            broken,
+        )
+        .expect("pane must still spawn when restore fails");
+
+        plugin.write_all(b"fallback-ok").expect("write output");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut frame = handle.pull(handle.new_frame());
+        loop {
+            if frame_text(&frame, 0).starts_with("fallback-ok") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "restore 失败后 pane 未接受真实输出: row0={:?}",
+                frame_text(&frame, 0)
+            );
+            thread::sleep(Duration::from_millis(10));
+            frame = handle.pull(handle.new_frame());
+        }
+        // 失败的 preload 不应留下任何恢复内容。
+        assert_ne!(frame_text(&frame, 0), "restored");
+        assert_ne!(frame_text(&frame, 1), "second");
+    }
+}
