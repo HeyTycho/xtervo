@@ -1,0 +1,34 @@
+== case cross (KWin tile) ==
+  [plus_y=207]
+PASS: cross: start
+PASS: cross: enter window-2
+PASS: cross: drop window-2
+PASS: cross: moved
+PASS: cross: finished
+== case roundtrip ==
+  [plus_y=207]
+PASS: roundtrip: enter
+PASS: roundtrip: same-window
+PASS: roundtrip: finished
+PASS: roundtrip: no tearoff
+== case tearoff (native=1) ==
+  [plus_y=207]
+PASS: tearoff: start
+PASS: tearoff: cancelled
+PASS: tearoff: tearoff moved
+PASS: tearoff: cancelled->tearoff
+== case off (native=1) ==
+  [plus_y=207]
+PASS: off: start
+PASS: off: cancelled
+PASS: off: off no tearoff
+PASS: off: no new window
+== case disabled (native=0) ==
+  [plus_y=207]
+PASS: disabled: enabled=false
+PASS: disabled: native off no start
+PASS: disabled: legacy no tearoff
+PASS: disabled: no new window
+
+结果：PASS=21 FAIL=0 SKIP=0
+证据：/tmp/kwin-dnd-e2e

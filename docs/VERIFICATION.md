@@ -195,10 +195,28 @@ GNOME 46（Ubuntu 24.04.5，GNOME Shell 46.0，KVM guest `xtervo-ime` SSH 2222�
 - 证据：`docs/evidence/dnd-matrix-2026-12-15/`（`gnome46-run.log`、
   `gnome46-cross.log`、`mutter42-host-run.log` 等）。
 
-仍未测：KWin / sway 物理矩阵——KVM 中 Debian 12 sway 1.7 guest 无
-`/dev/uinput` 且无 virtual-pointer 指针注入工具（`ydotool` 不可用）；Fedora
-42 KWin 6.6.4 headless `--virtual` 无虚拟指针/键盘协议与输入设备；物理桌面
-输入未覆盖。
+Debian 12 KVM guest：sway 1.7-6 / wlroots 0.15.1-6 headless
+（`WLR_BACKENDS=headless`, HEADLESS-1 1280x800, `default_border none`）：
+- sway 广播 `zwlr_virtual_pointer_manager_v1` v2；guest 安装
+  `build-essential libwayland-dev pkg-config` 后编译
+  `scripts/wayland/wlr_vptr.c`（绝对 motion + button）注入指针；单窗
+  floating 720x420 坐标 Tab1=(385,207)、plus=(465,207)；
+- **21 PASS / 0 FAIL / 0 SKIP**（cross/roundtrip/tearoff/off/disabled，
+  `scripts/e2e_wayland_sway_tab_dnd.sh`，证据
+  `docs/evidence/dnd-matrix-2026-12-15/sway-*`）。
+
+Fedora 42 KVM guest：KWin 6.6.4 headless `--virtual`（1280x800，
+`Placement=Centered`）：
+- 主 socket 无 virtual-pointer/keyboard；改用 `--inputmethod` 私有连接广播的
+  `org_kde_kwin_fake_input` v6；guest 安装 `gcc wayland-devel
+  pkgconf-pkg-config` 编译 `scripts/wayland/kwin_fake_inject.c`（FIFO 注入
+  绝对 motion/button），第二窗用 `org.kde.kglobalaccel` 的
+  `Window Quick Tile Right` 平铺；坐标 Tab1=(385,207)、plus=(465,207)；
+- **21 PASS / 0 FAIL / 0 SKIP**（`scripts/e2e_wayland_kwin_tab_dnd.sh`，
+  证据 `docs/evidence/dnd-matrix-2026-12-15/kwin-*`）。
+
+仍未测：物理输入设备/物理桌面（以上均 headless + 虚拟指针注入）；
+`xdg_toplevel_drag_v1` 跟手未接。
 
 最终代码/证据（2026-12-15，commit `a9f16cd`，`dist/xtervo-dnd-main5`
 sha256 `9be8ba75cd035dadd0b19cb25b3765eefdc13bf2b7df953aa6330f519f12ffd7`）：

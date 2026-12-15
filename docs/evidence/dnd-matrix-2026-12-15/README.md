@@ -33,7 +33,32 @@
   2. GNOME 46 首个窗口首击有时只激活窗口；`ensure_two_tabs` 首击未出现
      `tabs=2` 时等待 0.6s 重试一次。
   - 修正后 host GNOME 42.9 复测仍 **22 PASS / 0 FAIL**。
-- 未覆盖：物理输入设备；合成器矩阵中的 KWin / sway 仍未测（各自 guest
-  缺可用 Wayland 指针注入：Debian 12 sway 1.7 guest 无 `/dev/uinput` 且无
-  virtual-pointer 注入工具；Fedora 42 KWin 6.6.4 headless `--virtual` 无
-  虚拟指针协议/工具）。`xdg_toplevel_drag_v1` 跟手未接。
+## Debian 12 KVM guest：sway 1.7-6 / wlroots 0.15.1-6（headless）
+
+- Guest：Debian GNU/Linux 12，KVM `xtervo-debian` SSH 2223；headless sway
+  （`WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+  WLR_HEADLESS_OUTPUTS=1`，输出 HEADLESS-1 1280x800，`default_border none`）。
+- 注入：sway 广播 `zwlr_virtual_pointer_manager_v1` v2；guest 安装
+  `build-essential libwayland-dev pkg-config`，编译 `scripts/wayland/wlr_vptr.c`
+  （绝对 motion + button press/release），坐标 Tab1=(385,207)、plus=(465,207)
+  （单窗 floating 720x420）。
+- 结果：**21 PASS / 0 FAIL / 0 SKIP**（cross 5、roundtrip 4、tearoff 4、
+  off 4、disabled 4）；原始输出见 `sway-run.log`，各 case 日志见
+  `sway-*.log`。sway 脚本：`scripts/e2e_wayland_sway_tab_dnd.sh`。
+
+## Fedora 42 KVM guest：KWin 6.6.4（headless `--virtual`）
+
+- Guest：Fedora Linux 42，KVM `xtervo-fedora` SSH 2224；KWin 6.6.4
+  `kwin_wayland --virtual --no-lockscreen --no-kactivities --socket wayland-kde
+  --inputmethod <wrapper> --width 1280 --height 800`（`QT_QPA_PLATFORM=offscreen`）；
+  `kwinrc` 固定 `[Windows] Placement=Centered`。
+- 注入：`--inputmethod` 私有连接广播 `org_kde_kwin_fake_input` v6（主 socket
+  无 virtual-pointer/keyboard）；guest 安装 `gcc wayland-devel
+  pkgconf-pkg-config`，编译 `scripts/wayland/kwin_fake_inject.c` +
+  `fake-input.xml`（plasma-wayland-protocols），通过 FIFO 发绝对 motion/button；
+  第二窗口用 `org.kde.kglobalaccel` 的 `Window Quick Tile Right` 平铺。
+- 结果：**21 PASS / 0 FAIL / 0 SKIP**；原始输出见 `kwin-run.log`，各 case 日志见
+  `kwin-*.log`。KWin 脚本：`scripts/e2e_wayland_kwin_tab_dnd.sh`。
+
+- 未覆盖：物理输入设备/物理桌面；`xdg_toplevel_drag_v1` 跟手未接；GNOME 48 /
+  KWin 6+ 的 xdg_toplevel_drag 可选增强未做。

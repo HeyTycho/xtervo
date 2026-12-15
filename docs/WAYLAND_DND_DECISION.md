@@ -42,6 +42,13 @@
      后同一脚本 **22 PASS**；据此修正 e2e 指针归位（避免 GNOME 46 左上 hot
      corner 打开 overview）与首个窗口首击重试，host GNOME 42.9 复测仍 22 PASS；
      证据 `docs/evidence/dnd-matrix-2026-12-15/`；
+   - **sway 1.7-6 / wlroots 0.15.1-6**（Debian 12 guest headless，wlr
+     virtual-pointer 注入器 `scripts/wayland/wlr_vptr.c`）：**21 PASS**
+     （`scripts/e2e_wayland_sway_tab_dnd.sh`）；
+   - **KWin 6.6.4**（Fedora 42 guest headless `--virtual`，
+     `org_kde_kwin_fake_input` v6 注入器 `scripts/wayland/kwin_fake_inject.c` +
+     `Window Quick Tile Right`）：**21 PASS**
+     （`scripts/e2e_wayland_kwin_tab_dnd.sh`）；
    - 旧近似回归（显式关 native）：`scripts/e2e_wayland_tab_drag_out.sh` 4/4 PASS；
    - X11 回归：`scripts/e2e_tab_tearoff.sh` PASS（shell PID 不变，窗口数=2）。
 
@@ -174,7 +181,7 @@ cargo test -p xtervo-app --bin xtervo --offline -- wayland_
 `soak-dnd-main5-15m/report.md`（15m PASS 909s；线程 112→112、FD 120→120；
 RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
 `docs/evidence/dnd-matrix-2026-12-15/`（GNOME 42.9 + GNOME Shell 46.0 各
-22 PASS）。Codex 最新完成复审 #6 为 96/100，
+22 PASS，sway 1.7 + KWin 6.6.4 各 21 PASS）。Codex 最新完成复审 #6 为 96/100，
 唯一剩余 P1（UI seat 快照可能借用后续 serial）已在 `f2efa10` 修复；
 针对 `a9f16cd` 的复审 #7 因 Codex 额度限制（15:02 恢复）尚未生成。
 长测/内存门禁与详细证据见 `docs/VERIFICATION.md`。
@@ -191,12 +198,12 @@ RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
 3. **`xdg_toplevel_drag_v1` 未接入**：tear-off 新窗口位置由合成器决定，不跟手。
    协议在 KWin 6+/sway 1.11+/GNOME 48+ 可用，GNOME 42/46 不支持；后续可作为
    可选增强（不阻塞 core DnD）。
-4. **合成器矩阵**：已在 host headless Mutter 42.9 与 Ubuntu 24.04 KVM guest
-   headless GNOME Shell 46.0 完成完整 e2e（均 22 PASS）。KWin / sway 的物理
-   DnD 仍未测：Debian 12 sway 1.7 guest 无 `/dev/uinput` 且无 virtual-pointer
-   指针注入工具（`ydotool` 不可用）；Fedora 42 KWin 6.6.4 headless `--virtual`
-   无虚拟指针/键盘协议与输入设备；物理桌面输入未覆盖。KDE/KWin 的 IME 行仍为
-   SKIP（与 DnD 无关）。
+4. **合成器矩阵**：已在四家 headless 合成器完成完整 e2e：host Mutter 42.9
+   （22 PASS）、Ubuntu 24.04 GNOME Shell 46.0（22 PASS）、Debian 12 sway 1.7
+   （21 PASS，wlr virtual-pointer 注入）、Fedora 42 KWin 6.6.4
+   （21 PASS，私有 `org_kde_kwin_fake_input` v6 注入）。物理输入设备/物理
+   桌面与 GNOME 48+ 的 `xdg_toplevel_drag_v1` 跟手仍未测。KDE/KWin 的 IME 行
+   仍为 SKIP（与 DnD 无关）。
 5. **不实现文件 DnD / 跨应用传输**：MIME 只服务 xterxo tab（每进程 nonce +
    每拖拽一次性 token，destination 只接受匹配活动本地 source 完整 MIME 的
    offer，Drop 绑定本地 source_drag_id 与一次性事务）；外部应用不会收到

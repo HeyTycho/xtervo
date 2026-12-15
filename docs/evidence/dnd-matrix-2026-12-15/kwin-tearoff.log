@@ -1,0 +1,73 @@
+[log] 日志文件: /tmp/kwin-dnd-e2e/state/xtervo/logs/xtervo-1797316208.log
+[instance] primary lock=/tmp/kwindnd-inst.TxpJdp/instance.lock pid=14604
+[gpu] XTERVO_GPU_NATIVE=1（Frame -> Scene -> WGPU 文字/背景）：请求 Slint WGPU30 显示链路（BackendSelector.require_wgpu_30；失败会自动回退 CPU/Skia，默认路径不受影响）
+[mcp] enabled=true read=true input=false tabs=false destructive=false socket=/tmp/kwin-dnd-e2e/rt/xtervo/mcp.sock token=state-file
+[session] 检测到上次异常退出；restore_session_on_startup=false，保留新启动布局
+[gpu] requested_backend=winit-skia 的 WGPU 显示链路初始化失败：require_wgpu_30/select: WGPU 30.x rendering was required but no GPU-backed WGPU adapter is available for the requested backends. Set SLINT_WGPU_CPU=1 to allow CPU adapters.；exec 重启并 XTERVO_GPU=0 XTERVO_GPU_NATIVE=0 自动回退 CPU/Skia（默认路径）
+[log] 日志文件: /tmp/kwin-dnd-e2e/state/xtervo/logs/xtervo-1797316208.log
+[instance] primary lock=/tmp/kwindnd-inst.TxpJdp/instance.lock pid=14604
+[render] requested_backend=winit-skia（默认 GPU/Skia；可用 SLINT_BACKEND 覆盖）
+[mcp] enabled=true read=true input=false tabs=false destructive=false socket=/tmp/kwin-dnd-e2e/rt/xtervo/mcp.sock token=state-file
+[session] 检测到上次异常退出；restore_session_on_startup=false，保留新启动布局
+[platform] xdg_app_id=xtervo
+[render] requested_backend=winit-skia；notifier=已安装（Skia），等待 GL 上下文自检
+[ui] settings ui=tab
+[session] autosave 已启动（SharedServices，2s）
+[workspace] 列表 rows=0 names=[]
+[instance] primary control server listening socket=/tmp/kwindnd-inst.TxpJdp/control.sock token=/tmp/kwindnd-inst.TxpJdp/instance.token
+[plugin-v3] 已发现 0 个插件（0 unsupported/invalid），启动 0 个已确认插件，0 个等待权限确认
+[ui] window-1 register window callbacks
+[platform] session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false ui_backend=wayland (env hint)
+[quake] 原生 Wayland 不支持全局热键 F12；Quake 仅能从命令面板/菜单触发（合成器未提供 GlobalShortcuts portal）
+[config] inspect path=/tmp/kwin-dnd-e2e/tearoff.toml version=Some(1) current=1 backup=None report=""
+[help] info version=0.6.1 commit=a9f16cdd29a4 built=2026-12-15T04:44:58Z target=x86_64-unknown-linux-gnu config=/tmp/kwin-dnd-e2e logs=/tmp/kwin-dnd-e2e/state/xtervo/logs
+[plugin-v3] 设置页 0 个插件，0 个启用，0 条启用命令，0 unsupported/invalid
+[ui] 启动 tabbar_position=top
+[config] 热更新监听已启动: /tmp/kwin-dnd-e2e/tearoff.toml (500ms 轮询，mtime/hash)
+[connection] pane=1 state=Connected remote=false source=spawn
+[ws] new tab: tabs=1
+[ui] 原生 Wayland：跳过 X11 own_windows/遮挡检测（窗口由合成器管理）
+[theme] 主题目录监听已启动
+[ui] 原生 Wayland 不设置 _NET_WM_ICON：图标由 .desktop + app_id=xtervo 决定
+READY TIMING font_us=33240 show_us=57311 total_us=57315 cell=9x19
+[mcp] live socket ready path=/tmp/kwin-dnd-e2e/rt/xtervo/mcp.sock token=required
+[2026-12-15T06:30:08Z ERROR sctk_adwaita::config] XDG Settings Portal did not return response in time: timeout: 100ms, key: color-scheme
+[2026-12-15T06:30:08Z ERROR sctk_adwaita::config] XDG Settings Portal did not return response in time: timeout: 100ms, key: color-scheme
+[render] actual_renderer=skia-opengl
+[render] GL_VENDOR="Mesa"
+[render] GL_RENDERER="llvmpipe (LLVM 20.1.8, 256 bits)"
+[render] GL_VERSION="OpenGL ES 3.2 Mesa 25.1.9"
+[render] 注意：GL_RENDERER 是 CPU 光栅（llvmpipe/softpipe），这不是 NVIDIA/真 GPU 的性能证据
+[platform] ui_backend=wayland (winit raw handle confirmed) session=tty desktop=- wayland=wayland-kde x11_display=- xwayland=false
+[dnd] handler window=window-1 installed=true enabled=true
+[maximize] 原生 Wayland：跳过 X11 最大化状态机，使用 winit
+[focus] window-1 focused=true
+[runtime] active window=window-1
+[connection] pane=2 state=Connected remote=false source=spawn
+[ws] new tab: tabs=2
+[dnd] start source=window-1 tab_key=1 from=0 bytes=89 drag_id=1
+[dnd] target=window-1 enter x=-30.0 y=356.0
+[dnd] target=window-1 leave
+[dnd] source=window-1 cancelled drag_id=1
+[dnd] source=window-1 cancelled -> tear-off tab_key=1 tabs=2 windows=1 mode=single
+[render] requested_backend=winit-skia；notifier=已安装（Skia），等待 GL 上下文自检
+[workspace] 列表 rows=0 names=[]
+[ui] window-2 register window callbacks
+[config] inspect path=/tmp/kwin-dnd-e2e/tearoff.toml version=Some(1) current=1 backup=None report=""
+[help] info version=0.6.1 commit=a9f16cdd29a4 built=2026-12-15T04:44:58Z target=x86_64-unknown-linux-gnu config=/tmp/kwin-dnd-e2e logs=/tmp/kwin-dnd-e2e/state/xtervo/logs
+[plugin-v3] 设置页 0 个插件，0 个启用，0 条启用命令，0 unsupported/invalid
+[ui] 启动 tabbar_position=top
+[ui] in-process window created id=window-2 restored=false pid=14604 shared_plugins=94790063366976 mcp_socket=/tmp/kwin-dnd-e2e/rt/xtervo/mcp.sock
+[ui] moved tab into window=window-2 panes=1 tabs=[("Terminal 1", 1)]
+[2026-12-15T06:30:11Z ERROR sctk_adwaita::config] XDG Settings Portal did not return response in time: timeout: 100ms, key: color-scheme
+[2026-12-15T06:30:11Z ERROR sctk_adwaita::config] XDG Settings Portal did not return response in time: timeout: 100ms, key: color-scheme
+[render] actual_renderer=skia-opengl
+[render] GL_VENDOR="Mesa"
+[render] GL_RENDERER="llvmpipe (LLVM 20.1.8, 256 bits)"
+[render] GL_VERSION="OpenGL ES 3.2 Mesa 25.1.9"
+[render] 注意：GL_RENDERER 是 CPU 光栅（llvmpipe/softpipe），这不是 NVIDIA/真 GPU 的性能证据
+[dnd] handler window=window-2 installed=true enabled=true
+[maximize] 原生 Wayland：跳过 X11 最大化状态机，使用 winit
+[focus] window-1 focused=false
+[focus] window-2 focused=true
+[runtime] active window=window-2
