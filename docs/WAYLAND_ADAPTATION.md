@@ -74,8 +74,8 @@ x11/xwayland own windows (仅 X11 客户端，不含本进程 Wayland 窗口):
 | 4K / 分数缩放 | GPU-native 按窗口 scale_factor 用物理像素渲染（字号/cell/基线一起缩放） | ✅（scale=1 不变） | CPU/Skia 兜底仍按逻辑分辨率，见下 |
 | IME（text-input-v3 + fcitx5） | ✅ 实测提交“你好”；组合期按键 sink、`Ime::Enabled` 后重发 area、Palette/获焦恢复焦点 | ✅ XIM 原路径 | 保留隐藏 TextInput；不在 enable 前清 dirty |
 | 剪贴板 / PRIMARY（应用内 OSC52/复制） | ⚠️ 仅 `DISPLAY` 存在时 arboard 回退 XWayland；纯 Wayland ❌ | ✅ | 失败时打印一次可读原因，短行日志保持 `[clipboard] 不可用` |
-| 文件拖放 | ❌ winit 0.30.13 Wayland 后端无 DnD | ✅ XDND 原路径 | 不伪造 hover；启动只记录能力 |
-| Tab 跨窗口拖放 | ⚠️ 默认仅 `Move Tab to New Window` 命令；可选 `wayland_tab_drag_out="single"` 单窗口拖出近似（默认 off，**不是**原生 DnD） | ✅ XDND 拖出 tear-off + 拖入已有窗口 | 证据/revisit 见 [`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md) |
+| 文件拖放 | ❌ 未接入文件 DnD（`wl_data_device` 仅用于私有 Tab MIME） | ✅ XDND 原路径 | 不伪造 hover；启动只记录能力 |
+| Tab 跨窗口拖放 | ✅ 原生 `wl_data_device` source/destination（`third_party/winit` 最小补丁，未改 Slint；默认开）；`wayland_tab_drag_out` 控制拖出释放 tear-off | ✅ XDND 拖出 tear-off + 拖入已有窗口 | 证据/边界见 [`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md)；仅同进程，`xdg_toplevel_drag_v1` 跟手未接 |
 | 全局热键 / Quake | ❌ 无协议；XWayland grab 对 Wayland 窗口是假阳性 | ✅ 被动 grab 原路径 | Wayland 不注册；设置里拒绝启用并 toast；菜单触发提示不支持 |
 | 窗口图标 | ❌ 运行时 `_NET_WM_ICON` 无意义 | ✅ `_NET_WM_ICON` 64×64 | Wayland 跳过线程，改由 `.desktop` + app_id |
 | app_id / WM_CLASS | ✅ `app_id=xtervo` | ✅ `WM_CLASS=("xtervo","xtervo")`（保持 winit 默认） | 仅 Wayland 在 show 前 `set_xdg_app_id("xtervo")`；X11 不设置，避免改 WM_CLASS |
@@ -192,10 +192,10 @@ fds     27 恒定
 
 ## 5. 本轮明确不做
 
-- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 依赖；
+- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 直接依赖（Wayland DnD 使用 vendored winit 自带的 sctk）；
 - 不实现原生 Wayland 剪贴板（`wl_data_device` 需要窗口/seat/serial 集成，
   且 GNOME 不提供 data-control）；
-- 不实现 Wayland DnD（winit 0.30.13 无后端实现）；
+- 文件/跨应用 Wayland DnD 仍不做；Tab 跨窗口 DnD 通过 `third_party/winit` 补丁实现（见 `WAYLAND_DND_DECISION.md`）；
 - 不接 `org.freedesktop.portal.GlobalShortcuts`：GNOME 46 的 portal
   （xdg-desktop-portal 1.18.4）没有该接口，无法实现 Quake 全局热键；
 - 不实现 layer-shell/窗口定位：GNOME 不提供 `wlr-layer-shell`；

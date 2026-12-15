@@ -295,8 +295,9 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 > （A/B/C/D 已落地：shaping 默认关闭；COLR v0/v1 与有界 SVG 子集已支持，
 > SVG 文本/内嵌位图与 COLR v1 少数边界见 `docs/FONT_FALLBACK.md`）、IME
 > 矩阵（Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
-> 验签与 Flatpak 本地 Docker 构建/运行已验证，账号发布与 Flathub 发布未做）；原生 Wayland 跨窗口 DnD 仍受
-> winit/Slint 上游限制（有决策文档与默认关闭的同进程近似）。其余条目是平台
+> 验签与 Flatpak 本地 Docker 构建/运行已验证，账号发布与 Flathub 发布未做）；原生 Wayland 跨窗口 Tab DnD
+> 已通过 `third_party/winit` 最小补丁实现（未改 Slint；默认开启，决策/边界见 `docs/WAYLAND_DND_DECISION.md`）。
+> 其余条目是平台
 > 边界或已实现行为说明，不是待办。
 
 - 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
@@ -308,11 +309,15 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口，
   也支持拖到另一个 xtervo 窗口内松手（PTY/runtime 迁移，目标已有 Tab 保留）。
-  原生 Wayland 的跨窗口 DnD 仍未实现（上游 winit/Slint 限制，取证见
-  `docs/WAYLAND_DND_DECISION.md`）；Wayland 可用 Tab 右键「移到新窗口」
-  或命令面板 `Move Tab to New Window`。另有默认关闭的实验配置
-  `wayland_tab_drag_out = "single"`：仅单窗口时拖出释放可新建窗口——这是
-  同进程近似，不是原生 DnD，也不能拖入已有窗口。
+  原生 Wayland 跨窗口 DnD 已实现：`third_party/winit` 最小补丁接入
+  `wl_data_device` source/destination（未改 Slint），默认
+  `wayland_native_tab_drag = true`，同进程 xtervo 窗口间拖 Tab 直接复用
+  Move Tab 事务、PTY 不重启；`wayland_tab_drag_out = "off"（默认）| "single" | "always"`
+  控制拖出窗口外释放是否 tear-off。边界与实测见
+  `docs/WAYLAND_DND_DECISION.md`（仅同进程；Esc 取消与窗口外取消在协议层
+  同源；`xdg_toplevel_drag_v1` 跟手未接）。关闭原生开关回退旧的 Slint
+  拖拽/单窗口近似；Wayland 也可用 Tab 右键「移到新窗口」或命令面板
+  `Move Tab to New Window`。
 - 字体可选本机等宽字体（内置 JetBrains Mono / DejaVu 回退），中文自动回退
   WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）。GPU-native 路径可用
