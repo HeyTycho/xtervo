@@ -807,6 +807,9 @@ impl WindowRequests {
     }
 
     pub(crate) fn dnd_handler(&self) -> Option<DndHandler> {
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
         self.dnd_handler.lock().unwrap().clone()
     }
 

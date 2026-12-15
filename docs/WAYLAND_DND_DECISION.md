@@ -51,8 +51,10 @@
     `wl_data_device`；
   - pointer 按 `(窗口, seat)` 记录左键 press/release 的 seat + serial + down
     + 递增序号，并按窗口记录最近指针活动 seat（Enter/Motion/Leave/Press/
-    Release 更新）；start 优先取最近活动 seat 的仍按下 press，否则取该窗口
-    最近按下的仍按下记录；关闭窗口移除该窗口全部 press/activity；
+    Release 更新）；同时把每个指针 WindowEvent 的 seat 入队，在 winit 事件循环
+    **实际投递给 UI 前**更新 ui_pointer_activity；start 优先取该 UI 事件 seat 的
+    仍按下 press，其次最近原始活动 seat，最后取该窗最近按下记录；关闭窗口移除
+    press/activity/队列；
   - `WinitDndShared::start_drag` 创建 `wl_data_source`，用该窗口当前 left-button
     serial 和 `wl_surface` 调 `start_drag`，分配唯一递增 `drag_id`，保存
     payload/source、发起 `device_id` 与**源窗口 handler**（关窗后仍能投递清理
@@ -69,7 +71,8 @@
     并把 `source_drag_id` 存入 target；`drop` 创建非阻塞 pipe、`receive` 并
     分配独立 `drop_id` 存入 pending（不用 source_drag_id 单键，避免并发覆盖），
     保存目标窗口 id；读线程在 1500ms 内非阻塞读取（≤64 KiB）通过 calloop
-    channel 回传 `ReadDone{drop_id}`；主事件循环只有在**目标窗口仍存在 +
+    channel 回传 `ReadDone{drop_id}`；主事件循环只有在**目标窗口未关闭
+    （检查 WindowRequests.closed，覆盖 Window::drop 到事件循环清扫之间的窗口）+
     源事务仍在 + 读到的字节与 source 原始 payload 逐字节相等**（写失败/零或
     部分 EOF 必然不匹配；空/缺失 source 也不匹配）时才
     `finish()+destroy()+flush()` 并投递 `Drop { data, x, y, source_drag_id }`；

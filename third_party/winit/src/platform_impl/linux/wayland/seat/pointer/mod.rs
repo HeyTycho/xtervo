@@ -126,6 +126,7 @@ impl PointerHandler for WinitState {
                 },
                 // Regular events on the main surface.
                 PointerEventKind::Enter { .. } => {
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink
                         .push_window_event(WindowEvent::CursorEntered { device_id }, window_id);
 
@@ -134,6 +135,7 @@ impl PointerHandler for WinitState {
                     // Set the currently focused surface.
                     pointer.winit_data().inner.lock().unwrap().surface = Some(window_id);
 
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink.push_window_event(
                         WindowEvent::CursorMoved { device_id, position },
                         window_id,
@@ -145,10 +147,12 @@ impl PointerHandler for WinitState {
                     // Remove the active surface.
                     pointer.winit_data().inner.lock().unwrap().surface = None;
 
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink
                         .push_window_event(WindowEvent::CursorLeft { device_id }, window_id);
                 },
                 PointerEventKind::Motion { .. } => {
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink.push_window_event(
                         WindowEvent::CursorMoved { device_id, position },
                         window_id,
@@ -169,6 +173,7 @@ impl PointerHandler for WinitState {
                     } else {
                         ElementState::Released
                     };
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink.push_window_event(
                         WindowEvent::MouseInput { device_id, state, button },
                         window_id,
@@ -214,6 +219,7 @@ impl PointerHandler for WinitState {
                         )
                     };
 
+                    self.dnd.record_ui_pointer_event(window_id, seat);
                     self.events_sink.push_window_event(
                         WindowEvent::MouseWheel { device_id, delta, phase },
                         window_id,
