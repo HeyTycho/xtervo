@@ -161,8 +161,15 @@ cargo test -p xtervo-app --bin xtervo --offline -- wayland_
 ```
 
 证据目录（gitignored `.logs/`）：`e2e-wayland-native-tab-dnd`（22 PASS）、
-`e2e-old-dnd-fallback`（4 PASS）、`tab-tearoff-*`。长测/内存门禁记录见
-`docs/VERIFICATION.md`。
+`e2e-old-dnd-fallback`（4 PASS）、`tab-tearoff-*`、`e2e-main5-final.log`
+（最终 commit `a9f16cd`，二进制 sha256
+`9be8ba75cd035dadd0b19cb25b3765eefdc13bf2b7df953aa6330f519f12ffd7`）、
+`e2e-legacy-main5.log`（4 PASS）、`e2e-x11-main5.log`（PASS）、
+`soak-dnd-main5-15m/report.md`（15m PASS 909s；线程 112→112、FD 120→120；
+RSS/PSS 增长标注 WARN 启发式）。Codex 最新完成复审 #6 为 96/100，
+唯一剩余 P1（UI seat 快照可能借用后续 serial）已在 `f2efa10` 修复；
+针对 `a9f16cd` 的复审 #7 因 Codex 额度限制（15:02 恢复）尚未生成。
+长测/内存门禁与详细证据见 `docs/VERIFICATION.md`。
 
 ## 6. 已知限制与后续
 

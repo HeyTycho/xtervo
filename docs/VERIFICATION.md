@@ -181,6 +181,26 @@ shell PID 未重启、源内容保留。边界：仅同进程；Esc 取消与拖
 `cancelled`（默认 off 安全，显式 single/always 会 tear-off）；合成器
 `xdg_toplevel_drag_v1` 跟手未接；GNOME 46/KWin/sway 物理矩阵待补。
 
+最终代码/证据（2026-12-15，commit `a9f16cd`，`dist/xtervo-dnd-main5`
+sha256 `9be8ba75cd035dadd0b19cb25b3765eefdc13bf2b7df953aa6330f519f12ffd7`）：
+- 原生 e2e **22 PASS / 0 FAIL**（`.logs/e2e-main5-final.log`）；日志顺序
+  `Drop → moved → Finished`，disabled 窗口注册 `enabled=false`；旧近似
+  **4 PASS**（`.logs/e2e-legacy-main5.log`）；X11 tear-off **PASS**
+  （`.logs/e2e-x11-main5.log`）；
+- app 全量单测 **888 passed / 0 failed / 2 ignored**；winit `dnd::tests`
+  **2 passed**（在线 dev-deps 复测：阻塞 FD 强制 `O_NONBLOCK` 超时、空读超时、
+  64KiB 截断、roundtrip）；
+- 15m 内存门禁 **PASS**（`.logs/soak-dnd-main5-15m/report.md`，实际 909s，
+  67 cycles，fatal=0，线程 112→112、FD 120→120、子进程 25→25；RSS
+  518.7→632.2 MiB（+5.09 MiB/min，R²=0.31，启发式 WARN）、PSS 508.8→622.2
+  MiB 峰值 635.9 MiB；heap probe 91 次采样 live 232.7→641.8 MiB，与既有
+  长跑同量级，未见线程/FD 泄漏）；
+- Codex 只读复审：最新完成轮 #6（`baf0068`）**96/100**，唯一剩余 P1
+  （UI 事件 seat 快照仍可能借用同批后续 press serial）已在 `f2efa10`
+  修复（快照 `(seat, serial)`，start 只接受同 serial 仍按下，否则
+  fail closed；e2e 复测 22 PASS）。针对 `a9f16cd` 的复审 #7 因 Codex
+  额度限制（15:02 恢复）未生成输出，**尚无最终签收**。
+
 ### 4.2 UI-TERM-001：候选窗像素位置
 
 **需要**：同上环境 + `grim`（Wayland 截图）。
