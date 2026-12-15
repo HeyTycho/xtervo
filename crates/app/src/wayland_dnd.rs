@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! 原生 Wayland 跨窗口 Tab 拖拽（patched winit `wl_data_device` bridge）。
+//! 原生 Wayland 跨窗口 Tab 拖拽（patched winit `wl_data_device` v3 bridge）。
 //!
-//! 只传同进程的 `source WindowId + tab_key` 小 token；活 PTY 不序列化、不重启。
-//! source 的 `Finished` 表示已有 destination 接收（迁移由目标窗口 Drop 完成）；
-//! `Cancelled`（拖出窗口外释放/取消）继续按 `wayland_tab_drag_out` 策略决定是否
-//! tear-off。`wayland_native_tab_drag = false` 时完全走旧路径。
+//! - 同进程 xterxo 窗口间只传 `source WindowId + tab_key` 小 token；活 PTY
+//!   不序列化、不重启。
+//! - 每进程随机 nonce 进 MIME/payload；每笔拖拽再有一次性 drag token +
+//!   winit drag_id。只有本进程实际发起且尚未消费的活动事务才能触发迁移，
+//!   外部应用伪造 MIME/payload 或迟到的旧拖拽事件都不能移动 Tab。
+//! - source `Finished` 表示已有 destination 接收（迁移由目标窗口 Drop 完成）；
+//!   `Cancelled`（拖出窗外释放/取消）继续按 `wayland_tab_drag_out` 策略决定
+//!   是否 tear-off；`Failed` 只清理事务，不迁移、不 tear-off。
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use slint::winit_030::winit::platform::wayland::dnd::{
     DndEvent, DndHandler, WindowExtWaylandDragAndDrop,
@@ -19,32 +25,31 @@ use crate::platform::{self, UiBackend};
 use crate::runtime::{self, WindowId};
 use crate::AppState;
 
-/// 同进程 xtervo 窗口间的私有 MIME 前缀；实际 MIME 追加每进程随机 nonce，
-/// 防止外部应用伪造拖拽（不提供 text/plain，避免外部应用误接收）。
+/// 同进程 xterxo 窗口间的私有 MIME 前缀；实际 MIME 追加每进程随机 nonce。
 pub const TAB_DRAG_MIME_PREFIX: &str = "application/x-xtervo-tab-drag-v1-";
 const PAYLOAD_HEADER: &str = "xtervo-tab-drag-v1";
 
-/// 每进程随机 128-bit token（hex）。优先 /dev/urandom；不可用时用 pid/time
-/// 兜底（仍有非零熵，且只在同进程窗口间匹配）。
+fn random_hex() -> String {
+    let mut bytes = [0u8; 16];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !ok || bytes.iter().all(|&b| b == 0) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let mixed = nanos ^ ((pid << 64) | pid) ^ 0x9e37_79b9_7f4a_7c15;
+        bytes.copy_from_slice(&mixed.to_le_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 每进程随机 128-bit token（hex），用于 MIME 与 payload 的进程归属校验。
 fn process_token() -> &'static str {
     static TOKEN: OnceLock<String> = OnceLock::new();
-    TOKEN.get_or_init(|| {
-        use std::io::Read;
-        let mut bytes = [0u8; 16];
-        let ok = std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .is_ok();
-        if !ok || bytes.iter().all(|&b| b == 0) {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let pid = std::process::id() as u128;
-            let mixed = nanos ^ ((pid << 64) | pid) ^ 0x9e37_79b9_7f4a_7c15;
-            bytes.copy_from_slice(&mixed.to_le_bytes());
-        }
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    })
+    TOKEN.get_or_init(random_hex)
 }
 
 /// 当前进程注册/发起拖拽使用的 MIME。
@@ -52,17 +57,39 @@ pub fn tab_drag_mime() -> String {
     format!("{TAB_DRAG_MIME_PREFIX}{}", process_token())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabDragPayload {
+    /// 每笔拖拽一次性 token。
+    pub token: String,
     pub source: WindowId,
     pub tab_key: i32,
 }
 
-pub fn encode_payload(source: WindowId, tab_key: i32) -> Vec<u8> {
+#[derive(Debug, Clone)]
+struct ActiveDrag {
+    token: String,
+    source: WindowId,
+    tab_key: i32,
+    finished: bool,
+}
+
+/// key = 一次性 drag token。
+fn active_drags() -> &'static Mutex<HashMap<String, ActiveDrag>> {
+    static ACTIVE: OnceLock<Mutex<HashMap<String, ActiveDrag>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// winit 分配的 drag_id → 一次性 drag token。
+fn win_drag_ids() -> &'static Mutex<HashMap<u64, String>> {
+    static IDS: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
+    IDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn encode_payload(token: &str, source: WindowId, tab_key: i32) -> Vec<u8> {
     format!(
-        "{PAYLOAD_HEADER}\n{}\n{}\n{tab_key}\n",
-        process_token(),
-        source.get()
+        "{PAYLOAD_HEADER}\n{token_outer}\n{token}\n{source_id}\n{tab_key}\n",
+        token_outer = process_token(),
+        source_id = source.get()
     )
     .into_bytes()
 }
@@ -76,18 +103,32 @@ pub fn decode_payload(data: &[u8]) -> Option<TabDragPayload> {
     if lines.next()? != process_token() {
         return None;
     }
+    let token = lines.next()?;
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let source = WindowId::new(lines.next()?.parse::<u64>().ok()?);
     if source.get() == 0 {
         return None;
     }
     let tab_key = lines.next()?.parse::<i32>().ok()?;
-    Some(TabDragPayload { source, tab_key })
+    Some(TabDragPayload { token: token.to_string(), source, tab_key })
 }
 
-/// 每个源窗口当前正在进行的原生拖拽 tab_key（供 Cancelled tear-off 用）。
-fn active_drags() -> &'static Mutex<HashMap<u64, i32>> {
-    static ACTIVE: OnceLock<Mutex<HashMap<u64, i32>>> = OnceLock::new();
-    ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
+fn native_enabled_for_window(window_id: WindowId) -> bool {
+    runtime::with_window(window_id, |st| st.cfg.borrow().wayland_native_tab_drag).unwrap_or(false)
+}
+
+/// 配置保存/热更新后把接收开关同步到当前窗口的 winit WindowRequests。
+pub fn sync_native_dnd_enabled(st: &AppState) {
+    if platform::backend() != UiBackend::Wayland {
+        return;
+    }
+    let enabled = st.cfg.borrow().wayland_native_tab_drag;
+    let _ = st
+        .ui
+        .window()
+        .with_winit_window(|window| window.set_dnd_enabled(enabled));
 }
 
 /// 在 winit 窗口就绪后注册该窗口的 Wayland DnD handler。
@@ -96,6 +137,8 @@ pub fn register_window_handler(ui: &crate::MainWindow, window_id: WindowId) {
     if platform::backend() != UiBackend::Wayland {
         return;
     }
+    let enabled = runtime::with_window(window_id, |st| st.cfg.borrow().wayland_native_tab_drag)
+        .unwrap_or(false);
     let handler: DndHandler = Arc::new(move |event| {
         let _ = slint::invoke_from_event_loop(move || {
             handle_event(window_id, event);
@@ -106,9 +149,10 @@ pub fn register_window_handler(ui: &crate::MainWindow, window_id: WindowId) {
         .window()
         .with_winit_window(|window| {
             window.set_dnd_handler(&mime, Some(handler));
+            window.set_dnd_enabled(enabled);
         })
         .is_some();
-    eprintln!("[dnd] handler window={window_id} installed={installed}");
+    eprintln!("[dnd] handler window={window_id} installed={installed} enabled={enabled}");
 }
 
 /// Slint UI 在拖拽指针离开源窗口时调用；返回 true 表示原生 DnD 已接管。
@@ -125,19 +169,22 @@ pub fn start_native_tab_drag(st: &mut AppState, from: i32) -> bool {
         return false;
     }
     let tab_key = st.ws.tabs[from as usize].tab_key;
-    let payload = encode_payload(source, tab_key);
+    let token = random_hex();
+    let payload = encode_payload(&token, source, tab_key);
     let mime = tab_drag_mime();
-    let started = st.ui.window().with_winit_window(|window| {
-        window.start_tab_drag(&mime, &payload)
-    });
+    let started = st
+        .ui
+        .window()
+        .with_winit_window(|window| window.start_tab_drag(&mime, &payload));
     match started {
-        Some(Ok(())) => {
-            active_drags()
-                .lock()
-                .unwrap()
-                .insert(source.get(), tab_key);
+        Some(Ok(drag_id)) => {
+            active_drags().lock().unwrap().insert(
+                token.clone(),
+                ActiveDrag { token: token.clone(), source, tab_key, finished: false },
+            );
+            win_drag_ids().lock().unwrap().insert(drag_id, token);
             eprintln!(
-                "[dnd] start source={source} tab_key={tab_key} from={from} bytes={}",
+                "[dnd] start source={source} tab_key={tab_key} from={from} bytes={} drag_id={drag_id}",
                 payload.len()
             );
             true
@@ -165,18 +212,67 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
         DndEvent::Drop { data, x, y } => {
             handle_drop(window_id, &data, x, y);
         }
-        DndEvent::Cancelled => {
-            eprintln!("[dnd] source={window_id} cancelled");
-            let tab_key = active_drags().lock().unwrap().remove(&window_id.get());
-            if let Some(tab_key) = tab_key {
-                handle_source_cancelled(window_id, tab_key);
+        DndEvent::Failed { drag_id } => {
+            if let Some(drag_id) = drag_id {
+                let token = win_drag_ids().lock().unwrap().remove(&drag_id);
+                let active = token.and_then(|t| active_drags().lock().unwrap().remove(&t));
+                eprintln!(
+                    "[dnd] source={window_id} transfer failed drag_id={drag_id} matched={}",
+                    active.is_some()
+                );
+            } else {
+                eprintln!("[dnd] target={window_id} transfer failed");
             }
         }
-        DndEvent::Finished => {
-            active_drags().lock().unwrap().remove(&window_id.get());
-            eprintln!("[dnd] source={window_id} finished");
+        DndEvent::Cancelled { drag_id } => {
+            let token = win_drag_ids().lock().unwrap().remove(&drag_id);
+            eprintln!("[dnd] source={window_id} cancelled drag_id={drag_id}");
+            if let Some(token) = token {
+                let active = active_drags().lock().unwrap().get(&token).cloned();
+                match active {
+                    Some(active) if active.finished => {
+                        eprintln!("[dnd] late cancelled ignored after finished drag_id={drag_id}");
+                    }
+                    Some(active) => {
+                        active_drags().lock().unwrap().remove(&token);
+                        handle_source_cancelled(active.source, active.tab_key);
+                    }
+                    None => {}
+                }
+            }
+        }
+        DndEvent::Finished { drag_id } => {
+            let token = win_drag_ids().lock().unwrap().remove(&drag_id);
+            if let Some(token) = token {
+                let mut active = active_drags().lock().unwrap();
+                if let Some(drag) = active.get_mut(&token) {
+                    drag.finished = true;
+                } else {
+                    active.remove(&token);
+                }
+                drop(active);
+                // Drop 事件由读线程投递，可能晚于 source Finished；保留事务供一次性
+                // 消费，并在无目标接收时延迟清理。
+                let cleanup_token = token;
+                let _ = slint::Timer::single_shot(Duration::from_secs(5), move || {
+                    active_drags().lock().unwrap().remove(&cleanup_token);
+                });
+            }
+            eprintln!("[dnd] source={window_id} finished drag_id={drag_id}");
         }
     }
+}
+
+fn consume_active_drop(payload: &TabDragPayload) -> bool {
+    let mut active = active_drags().lock().unwrap();
+    let matched = active.get(&payload.token).is_some_and(|drag| {
+        drag.source == payload.source && drag.tab_key == payload.tab_key
+    });
+    if matched {
+        // 一次性消费：Drop 后立即删除；重复/重放 payload 不再命中。
+        active.remove(&payload.token);
+    }
+    matched
 }
 
 fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64) {
@@ -187,6 +283,19 @@ fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64) {
         );
         return;
     };
+    if !native_enabled_for_window(target) {
+        eprintln!(
+            "[dnd] drop target={target} ignored: wayland_native_tab_drag=false"
+        );
+        return;
+    }
+    if !consume_active_drop(&payload) {
+        eprintln!(
+            "[dnd] drop target={target} ignored: no matching local drag transaction (source={} tab_key={})",
+            payload.source, payload.tab_key
+        );
+        return;
+    }
     let source = payload.source;
     if source == target {
         eprintln!("[dnd] drop target={target} same-window tab_key={}", payload.tab_key);
@@ -244,23 +353,32 @@ mod tests {
 
     #[test]
     fn payload_roundtrip_and_rejects_garbage() {
-        let raw = encode_payload(WindowId::new(7), 42);
+        let raw = encode_payload("0123456789abcdef0123456789abcdef", WindowId::new(7), 42);
         assert_eq!(
             decode_payload(&raw),
             Some(TabDragPayload {
+                token: "0123456789abcdef0123456789abcdef".to_string(),
                 source: WindowId::new(7),
-                tab_key: 42
+                tab_key: 42,
             })
         );
         assert!(decode_payload(b"").is_none());
-        assert!(decode_payload(b"xtervo-tab-drag-v1\n00000000000000000000000000000000\n7\n42\n").is_none());
+        assert!(decode_payload(b"xtervo-tab-drag-v1\n00000000000000000000000000000000\n0123456789abcdef0123456789abcdef\n7\n42\n").is_none());
         assert!(decode_payload(b"xtervo-tab-drag-v1\nx\n7\n42\n").is_none());
-        assert!(decode_payload(b"xtervo-tab-drag-v1\n7\nnot-int\n").is_none());
         assert!(decode_payload(&[0xff, 0xfe]).is_none());
-        // 篡改 payload 内 token 必须拒绝（即使 MIME 前缀相同）。
-        let forged = String::from_utf8(raw.clone()).unwrap().replace(process_token(), "ffffffffffffffffffffffffffffffff");
-        assert_ne!(forged.as_bytes(), raw.as_slice());
-        assert!(decode_payload(forged.as_bytes()).is_none());
+        // 篡改进程 token 或每笔 token 都必须拒绝。
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let forged_proc = text.replace(process_token(), "ffffffffffffffffffffffffffffffff");
+        assert_ne!(forged_proc.as_bytes(), raw.as_slice());
+        assert!(decode_payload(forged_proc.as_bytes()).is_none());
+        let forged_drag = text.replace(
+            "0123456789abcdef0123456789abcdef",
+            "ffffffffffffffffffffffffffffffff",
+        );
+        let decoded = decode_payload(forged_drag.as_bytes()).expect("well-formed forged payload");
+        assert_eq!(decoded.token, "ffffffffffffffffffffffffffffffff");
+        // 即使格式合法，也必须匹配本进程活动事务才会被消费。
+        assert!(!consume_active_drop(&decoded));
     }
 
     #[test]
@@ -270,7 +388,35 @@ mod tests {
         assert!(mime.ends_with(process_token()));
         assert_eq!(process_token().len(), 32);
         assert!(!mime.contains("text/"));
-        // 同进程稳定；不同调用同一 MIME。
         assert_eq!(mime, tab_drag_mime());
+    }
+
+    #[test]
+    fn drop_requires_matching_unconsumed_local_transaction() {
+        let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let payload = TabDragPayload {
+            token: token.to_string(),
+            source: WindowId::new(1),
+            tab_key: 7,
+        };
+        assert!(!consume_active_drop(&payload));
+        active_drags().lock().unwrap().insert(
+            token.to_string(),
+            ActiveDrag {
+                token: token.to_string(),
+                source: WindowId::new(1),
+                tab_key: 7,
+                finished: false,
+            },
+        );
+        // 同 token 但 source/tab_key 不匹配时拒绝且不消费。
+        let wrong =
+            TabDragPayload { source: WindowId::new(1), tab_key: 8, ..payload.clone() };
+        assert!(!consume_active_drop(&wrong));
+        assert!(active_drags().lock().unwrap().contains_key(token));
+        // 第一次消费成功、第二次拒绝（一次性）。
+        assert!(consume_active_drop(&payload));
+        assert!(!consume_active_drop(&payload));
+        assert!(!active_drags().lock().unwrap().contains_key(token));
     }
 }
