@@ -452,6 +452,9 @@ mod tests {
         // 同 token 但 source/tab_key 不匹配时拒绝且不消费。
         let wrong = TabDragPayload { source: WindowId::new(1), tab_key: 8, ..payload.clone() };
         assert!(!consume_active_drop(drag_id, &wrong));
+        let wrong_source =
+            TabDragPayload { source: WindowId::new(2), tab_key: 7, ..payload.clone() };
+        assert!(!consume_active_drop(drag_id, &wrong_source));
         assert!(active_drags().lock().unwrap().contains_key(token));
         // 第一次消费成功、第二次拒绝（一次性），映射同时清理。
         assert!(consume_active_drop(drag_id, &payload));

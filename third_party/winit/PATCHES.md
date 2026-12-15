@@ -9,7 +9,8 @@ Wayland-only drag-and-drop bridge added by xtervo:
   `wl_data_device` v3 source + destination bridge (bounded non-blocking pipe
   I/O via helper threads + calloop completion channel, forced O_NONBLOCK on
   destination-provided write FDs, finish only after successful read, per-device
-  target state, per-drag MIME/source-drag binding, no sctk data-device cycles);
+  target state, per-device per-drag MIME/source-drag binding, drop_id-keyed
+  pending reads with write+read double-gate, no sctk data-device cycles);
 - `src/platform_impl/linux/wayland/state.rs`, `window/mod.rs`,
   `seat/pointer/mod.rs`, `mod.rs`: shared state, per-window handler, pointer
   press/release serial capture, and wiring.
