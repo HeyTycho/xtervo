@@ -4,6 +4,15 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
+### Fixed
+
+- Release workflow 的 `Install system dependencies` 补装 `openssh-client`、
+  `fonts-dejavu-core`、`fonts-noto-cjk`（与 CI 对齐），修复 Release gate 在干净
+  runner 上 app 单测因缺少 `ssh-keygen`/CJK/DejaVu 字体失败的问题。v0.7.0 tag
+  的 workflow 因此未产出发布资产；v0.7.1 是 0.7 发布线的首个正式发布。
+
 ## [0.7.0] - 2026-12-15
 
 - **0.7.0 发布门禁**：app 全量单测 **888 passed / 2 ignored**；原生 Wayland DnD
