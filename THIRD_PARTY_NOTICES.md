@@ -16,6 +16,16 @@ royalty-free license from Slint GmbH; this repository cannot grant one.
 All other dependencies are permissive (MIT / Apache-2.0 / Zlib / BSD) and
 compatible with GPL-3.0. Apache-2.0 components remain available under Apache-2.0.
 
+## Vendored source patches
+
+`third_party/winit` vendors winit 0.30.13 (Apache-2.0, see
+`third_party/winit/LICENSE`) with a local Wayland drag-and-drop bridge
+(`src/platform_impl/linux/wayland/dnd.rs` and small wiring in the Wayland
+backend only). It is selected via `.cargo/config.toml` `[patch.crates-io]`;
+the X11 backend is unchanged. The upstream winit copyright/license text is
+preserved in the vendored source; see `third_party/winit/PATCHES.md` for the
+local modification notice.
+
 ## Built-in color schemes
 
 The built-in theme list contains community color palettes (e.g. Tokyo Night,

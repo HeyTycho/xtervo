@@ -392,6 +392,10 @@ pub struct Config {
     /// 详见 `docs/WAYLAND_DND_DECISION.md`。未知值按 `off`。
     #[serde(default = "default_wayland_tab_drag_out")]
     pub wayland_tab_drag_out: String,
+    /// Wayland 原生跨窗口 Tab 拖拽（windowing 补丁：wl_data_device source/destination）。
+    /// 默认开启；关闭后完全回退旧的窗口内重排/近似 tear-off 行为。
+    #[serde(default = "default_wayland_native_tab_drag")]
+    pub wayland_native_tab_drag: bool,
     /// 本地 shell OSC 标题前缀（默认空）。只影响本地 pane；远端标题留给连接插件。
     pub title_prefix: String,
     /// 本地 shell OSC 标题后缀（默认空）。
@@ -522,6 +526,10 @@ fn default_wayland_tab_drag_out() -> String {
     WaylandTabDragOut::Off.as_str().to_string()
 }
 
+fn default_wayland_native_tab_drag() -> bool {
+    true
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -558,6 +566,7 @@ impl Default for Config {
             paste_on_middle_click: true,
             tabbar_position: "top".to_string(),
             wayland_tab_drag_out: default_wayland_tab_drag_out(),
+            wayland_native_tab_drag: default_wayland_native_tab_drag(),
             title_prefix: String::new(),
             title_suffix: String::new(),
             title_filter: String::new(),
@@ -1689,6 +1698,16 @@ mod tests {
             ]
         );
         assert_eq!(pos, TabbarPos::Top);
+    }
+
+    #[test]
+    fn wayland_native_tab_drag_defaults_on_and_roundtrips() {
+        assert!(Config::default().wayland_native_tab_drag);
+        let cfg: Config = toml::from_str("wayland_native_tab_drag = false\n").unwrap();
+        assert!(!cfg.wayland_native_tab_drag);
+        let back = toml::to_string(&cfg).unwrap();
+        let parsed: Config = toml::from_str(&back).unwrap();
+        assert!(!parsed.wayland_native_tab_drag);
     }
 
     #[test]

@@ -149,9 +149,9 @@ launch_app() { # <name> <mode>
     local name=$1 mode=$2
     local cfg="$OUT/$name.toml" log="$OUT/$name.log"
     if [ "$mode" = default ]; then
-        printf 'version = 1\ntheme = "auto"\n' >"$cfg"
+        printf 'version = 1\ntheme = "auto"\nwayland_native_tab_drag = false\n' >"$cfg"
     else
-        printf 'version = 1\nwayland_tab_drag_out = "%s"\ntheme = "auto"\n' "$mode" >"$cfg"
+        printf 'version = 1\nwayland_tab_drag_out = "%s"\nwayland_native_tab_drag = false\ntheme = "auto"\n' "$mode" >"$cfg"
     fi
     : >"$log"
     env -u DISPLAY HOME="$OUT/home" XDG_RUNTIME_DIR="$OUT/rt" \

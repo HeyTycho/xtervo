@@ -34,6 +34,7 @@ mod ssh_native;
 #[cfg(test)]
 mod image_layer_diff_tests;
 mod platform;
+mod wayland_dnd;
 #[allow(dead_code)]
 mod plugin_v3;
 mod plugin_wasm;
@@ -11558,6 +11559,7 @@ fn start_maximize_when_window_ready(ui: &MainWindow, window_id: WindowId, attemp
         }
         // Winit 的 set_maximized 在 Wayland 由 xdg_toplevel 处理；没有
         // _NET_WM_STATE 可读，不需要也不应该启动 X11 状态机。
+        wayland_dnd::register_window_handler(ui, window_id);
         eprintln!("[maximize] 原生 Wayland：跳过 X11 最大化状态机，使用 winit");
         return;
     }
@@ -21778,6 +21780,13 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 );
             }
         });
+    });
+
+    ui.on_tab_drag_native(move |from| {
+        runtime::with_window(window_id, |st| {
+            wayland_dnd::start_native_tab_drag(st, from)
+        })
+        .unwrap_or(false)
     });
 
     ui.on_tab_drag_cancelled(move || {

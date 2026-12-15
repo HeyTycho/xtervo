@@ -158,6 +158,29 @@ keymap/keycode 不匹配，fcitx5 只收到 Escape/1..5（`result:0`），PTY �
 ```
 
 
+### 4.1b Wayland 原生 Tab 跨窗口拖拽（winit 补丁）
+
+**需要**：headless Mutter（`gnome-shell --headless --wayland --no-x11`）+
+`dbus-run-session`、`python3-dbus`。实现/边界见
+[`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md)。
+
+```bash
+cargo build -p xtervo-app --bin xtervo --offline
+./scripts/e2e_wayland_native_tab_dnd.sh              # 原生跨窗口/roundtrip/tear-off/off/disabled
+./scripts/e2e_wayland_tab_drag_out.sh                # 旧近似（脚本内显式关 native）
+./scripts/e2e_tab_tearoff.sh                         # X11 回归
+```
+
+判定（2026-12-15，host headless Mutter 42.9）：原生 e2e **21 PASS / 0 FAIL**：
+`[dnd] start source=window-1` → `[dnd] target=window-2 enter` → `[dnd] drop
+target=window-2 source=window-1 tab_key=K` → `[ui] moved tab into
+window=window-2 panes=2` → `[dnd] source=window-1 finished`；roundtrip 回到
+源窗口释放记录 `same-window` noop、不迁移/不 tear-off；`tearoff`（single）
+与 `off` / `disabled` 断言通过。X11 `e2e_tab_tearoff.sh` 断言窗口数=2、
+shell PID 未重启、源内容保留。边界：仅同进程；Esc 取消与拖出窗口外共享
+`cancelled`（默认 off 安全，显式 single/always 会 tear-off）；合成器
+`xdg_toplevel_drag_v1` 跟手未接；GNOME 46/KWin/sway 物理矩阵待补。
+
 ### 4.2 UI-TERM-001：候选窗像素位置
 
 **需要**：同上环境 + `grim`（Wayland 截图）。

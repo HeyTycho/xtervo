@@ -2473,6 +2473,8 @@ export component MainWindow inherits Window {
     property <length> drag-start: 0px;
     property <length> drag-start-y: 0px;
     property <bool> drag-active: false;
+    /// 一次拖拽只尝试一次原生 Wayland 跨窗口 DnD（失败/非 Wayland 退回旧逻辑）。
+    property <bool> drag-native-tried: false;
     property <length> drag-win-x: 0px;
     property <length> drag-win-y: 0px;
     property <length> drag-w: 0px;
@@ -2487,6 +2489,8 @@ export component MainWindow inherits Window {
     // 第 4 个参数：释放点是否在窗口外（Wayland 近似 tear-off 用；X11 忽略）。
     callback tab-reorder(int, length, length, bool);
     callback tab-drag-move(int, length, length);
+    /// 指针离开窗口时尝试启动原生 Wayland DnD；返回 true 表示已接管拖拽。
+    callback tab-drag-native(int) -> bool;
     callback tab-drag-cancelled();
     // 单个 Tab 的右键菜单（窗口坐标）
     in-out property <bool> tabctx-open: false;
@@ -2711,6 +2715,7 @@ export component MainWindow inherits Window {
         if (root.drag-tab >= 0 || root.drag-active) {
             root.drag-tab = -1;
             root.drag-active = false;
+            root.drag-native-tried = false;
             root.drop-index = -1;
             root.drop-gap = -1;
             root.drop-valid = false;
@@ -3429,6 +3434,7 @@ export component MainWindow inherits Window {
                                     root.drag-title = tab.title;
                                     root.drag-pinned = tab.pinned;
                                     root.drag-active = false;
+                                    root.drag-native-tried = false;
                                     root.drop-index = -1;
                                     root.drop-gap = -1;
                                     root.drop-valid = false;
@@ -3445,6 +3451,21 @@ export component MainWindow inherits Window {
                                         root.drag-active = true;
                                     }
                                     if (root.drag-active) {
+                                        let outside = root.drag-win-x < 0px || root.drag-win-y < 0px
+                                            || root.drag-win-x > root.width || root.drag-win-y > root.height;
+                                        if (outside && !root.drag-native-tried) {
+                                            root.drag-native-tried = true;
+                                            if (root.tab-drag-native(i)) {
+                                                // 原生 DnD 已接管：清掉本窗口拖拽态，后续由
+                                                // Wayland source/destination 事件驱动迁移/tear-off。
+                                                root.drag-tab = -1;
+                                                root.drag-active = false;
+                                                root.drop-index = -1;
+                                                root.drop-gap = -1;
+                                                root.drop-valid = false;
+                                                return EventResult.accept;
+                                            }
+                                        }
                                         // Rust 只算落点并写 3 个标量属性，不重建 Tab 模型。
                                         root.tab-drag-move(i, root.drag-x, root.drag-strip-w);
                                         return EventResult.accept;
@@ -3463,6 +3484,7 @@ export component MainWindow inherits Window {
                                         || up-win-x > root.width || up-win-y > root.height;
                                     root.drag-tab = -1;
                                     root.drag-active = false;
+                                    root.drag-native-tried = false;
                                     root.drop-index = -1;
                                     root.drop-gap = -1;
                                     root.drop-valid = false;

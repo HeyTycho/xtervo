@@ -308,8 +308,9 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 > pinyin/RIME/ibus + Debian X11 verified; other rows unverified), and release
 > (local packaging/container/signature
 > verification done; account publishing and Flatpak build not done). Native
-> Wayland cross-window DnD remains blocked upstream by winit/Slint (decision doc
-> plus an off-by-default same-process approximation). Other bullets below are
+> Wayland cross-window tab DnD is implemented via a minimal vendored winit
+> 0.30.13 patch (`third_party/winit`, no Slint changes; on by default; see
+> `docs/WAYLAND_DND_DECISION.md` for boundaries). Other bullets below are
 > platform boundaries or implemented behavior, not TODOs.
 
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
@@ -327,12 +328,17 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. X11 supports dragging a tab out to
   create a new window and dropping it into another xtervo window (PTY/runtime moves,
-  existing tabs are preserved). Native Wayland cross-window DnD remains unsupported
-  (upstream winit/Slint limitation; see `docs/WAYLAND_DND_DECISION.md`); use the tab
-  context menu / command palette `Move Tab to New Window` instead. There is an
-  opt-in, off-by-default approximation: `wayland_tab_drag_out = "single"` lets a
-  single-window drag-out create a new window. It is not native DnD and cannot drop
-  into an existing window. (Ctrl+Shift+PageUp/PageDown also moves tabs.)
+  existing tabs are preserved). Native Wayland cross-window tab DnD is implemented
+  via a minimal vendored winit 0.30.13 patch (`third_party/winit`, no Slint changes):
+  `wl_data_device` source/destination, `wayland_native_tab_drag = true` by default,
+  and same-process tab drops reuse the Move Tab transaction without restarting PTYs.
+  `wayland_tab_drag_out = "off"` (default) / `"single"` / `"always"` still controls
+  tear-off on drop outside all windows. See `docs/WAYLAND_DND_DECISION.md` for the
+  e2e evidence and boundaries (same-process only; Esc and drop-outside share
+  `cancelled`; `xdg_toplevel_drag_v1` follow-pointer not wired). Set
+  `wayland_native_tab_drag = false` to fall back to the old approximation; the tab
+  context menu / command palette `Move Tab to New Window` remains available.
+  (Ctrl+Shift+PageUp/PageDown also moves tabs.)
 - Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
   winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
   winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
