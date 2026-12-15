@@ -72,6 +72,7 @@ impl PointerHandler for WinitState {
             };
 
             let window_id = wayland::make_wid(parent_surface);
+            self.dnd.note_pointer_activity(window_id, seat);
 
             // Ensure that window exists.
             let mut window = match self.windows.get_mut().get_mut(&window_id) {
