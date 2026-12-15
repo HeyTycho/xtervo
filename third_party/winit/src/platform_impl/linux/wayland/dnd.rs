@@ -16,6 +16,7 @@
 //!   window cannot strand cleanup events; pointer presses are tracked per
 //!   window/seat/origin rather than as one global gesture.
 
+use std::collections::VecDeque;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -107,6 +108,8 @@ pub(crate) struct WinitDndShared {
     offers: Mutex<AHashMap<ObjectId, OfferMeta>>,
     pointer: Mutex<AHashMap<(WindowId, ObjectId), PointerPress>>,
     pointer_activity: Mutex<AHashMap<WindowId, (ObjectId, u64)>>,
+    ui_pointer_activity: Mutex<AHashMap<WindowId, ObjectId>>,
+    ui_pointer_queues: Mutex<AHashMap<WindowId, VecDeque<ObjectId>>>,
     pointer_seq: AtomicU64,
     sources: Mutex<AHashMap<ObjectId, DragState>>,
     pending_drops: Mutex<AHashMap<u64, PendingDrop>>,
@@ -151,6 +154,8 @@ impl WinitDndShared {
             offers: Mutex::new(AHashMap::default()),
             pointer: Mutex::new(AHashMap::default()),
             pointer_activity: Mutex::new(AHashMap::default()),
+            ui_pointer_activity: Mutex::new(AHashMap::default()),
+            ui_pointer_queues: Mutex::new(AHashMap::default()),
             pointer_seq: AtomicU64::new(1),
             sources: Mutex::new(AHashMap::default()),
             pending_drops: Mutex::new(AHashMap::default()),
@@ -185,9 +190,35 @@ impl WinitDndShared {
             .insert(window_id, (seat.id(), seq));
     }
 
+    /// Record the seat for a pointer WindowEvent about to be queued for the UI.
+    pub(crate) fn record_ui_pointer_event(&self, window_id: WindowId, seat: &WlSeat) {
+        self.ui_pointer_queues
+            .lock()
+            .unwrap()
+            .entry(window_id)
+            .or_default()
+            .push_back(seat.id());
+    }
+
+    /// Called by the winit event loop right before a pointer WindowEvent is
+    /// delivered to the application; this is the seat the UI is reacting to.
+    pub(crate) fn note_ui_pointer_event_delivered(&self, window_id: WindowId) {
+        let seat = self
+            .ui_pointer_queues
+            .lock()
+            .unwrap()
+            .get_mut(&window_id)
+            .and_then(|queue| queue.pop_front());
+        if let Some(seat) = seat {
+            self.ui_pointer_activity.lock().unwrap().insert(window_id, seat);
+        }
+    }
+
     pub(crate) fn remove_window(&self, window_id: WindowId) {
         self.pointer.lock().unwrap().retain(|(wid, _), _| *wid != window_id);
         self.pointer_activity.lock().unwrap().remove(&window_id);
+        self.ui_pointer_activity.lock().unwrap().remove(&window_id);
+        self.ui_pointer_queues.lock().unwrap().remove(&window_id);
     }
 
     pub(crate) fn start_drag(
@@ -206,40 +237,31 @@ impl WinitDndShared {
             return Err(StartDragError::PayloadTooLarge);
         }
         let (seat_id, serial) = {
-            let pointer = self.pointer.lock().unwrap();
-            let active_seat = self
+            let ui_seat = self.ui_pointer_activity.lock().unwrap().get(&window_id).cloned();
+            let raw_seat = self
                 .pointer_activity
                 .lock()
                 .unwrap()
                 .get(&window_id)
                 .map(|(seat, _)| seat.clone());
-            let by_activity = active_seat.and_then(|seat| {
-                pointer
-                    .get(&(window_id, seat))
-                    .filter(|press| press.down)
-                    .map(|press| press)
-            });
-            let (seat_id, serial) = match by_activity {
-                Some(press) => {
-                    let seat = self
-                        .pointer_activity
-                        .lock()
-                        .unwrap()
-                        .get(&window_id)
-                        .map(|(seat, _)| seat.clone())
-                        .ok_or(StartDragError::NoPointerButton)?;
-                    (seat, press.serial)
-                }
-                None => {
-                    let (seat_id, press) = pointer
+            let pointer = self.pointer.lock().unwrap();
+            let preferred = ui_seat
+                .or(raw_seat)
+                .and_then(|seat| {
+                    pointer
+                        .get(&(window_id, seat.clone()))
+                        .filter(|press| press.down)
+                        .map(|press| (seat, press.serial))
+                });
+            preferred
+                .or_else(|| {
+                    pointer
                         .iter()
                         .filter(|((wid, _), press)| *wid == window_id && press.down)
                         .max_by_key(|(_, press)| press.seq)
-                        .ok_or(StartDragError::NoPointerButton)?;
-                    (seat_id.1.clone(), press.serial)
-                }
-            };
-            (seat_id, serial)
+                        .map(|((_, seat), press)| (seat.clone(), press.serial))
+                })
+                .ok_or(StartDragError::NoPointerButton)?
         };
         let Some(device_id) = self.seat_devices.get(&seat_id).cloned() else {
             return Err(StartDragError::Unsupported);

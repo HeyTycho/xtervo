@@ -455,6 +455,7 @@ impl<T: 'static> EventLoop<T> {
         });
         for event in buffer_sink.drain() {
             let event = event.map_nonuser_event().unwrap();
+            self.note_pointer_event_delivery(&event);
             callback(event, &self.window_target);
         }
 
@@ -464,6 +465,7 @@ impl<T: 'static> EventLoop<T> {
         });
         for event in buffer_sink.drain() {
             let event = event.map_nonuser_event().unwrap();
+            self.note_pointer_event_delivery(&event);
             callback(event, &self.window_target);
         }
 
@@ -564,6 +566,23 @@ impl<T: 'static> EventLoop<T> {
     #[inline]
     pub fn window_target(&self) -> &RootActiveEventLoop {
         &self.window_target
+    }
+
+    fn note_pointer_event_delivery(&mut self, event: &Event<T>) {
+        let Event::WindowEvent { window_id, event } = event else {
+            return;
+        };
+        if matches!(
+            event,
+            WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorEntered { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            let wid = window_id.0;
+            self.with_state(|state| state.dnd.note_ui_pointer_event_delivered(wid));
+        }
     }
 
     fn with_state<'a, U: 'a, F: FnOnce(&'a mut WinitState) -> U>(&'a mut self, callback: F) -> U {
