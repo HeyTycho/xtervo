@@ -6,8 +6,10 @@ Wayland-only drag-and-drop bridge added by xtervo:
 - `src/platform/wayland.rs`: public `dnd` module (`DndEvent`,
   `WindowExtWaylandDragAndDrop`, `set_dnd_handler`, `start_tab_drag`);
 - `src/platform_impl/linux/wayland/dnd.rs`: raw wayland-client v3
-  `wl_data_device` source + destination bridge (bounded non-blocking pipe I/O,
-  per-device target state, no sctk data-device ownership cycles);
+  `wl_data_device` v3 source + destination bridge (bounded non-blocking pipe
+  I/O via helper threads + calloop completion channel, forced O_NONBLOCK on
+  destination-provided write FDs, finish only after successful read, per-device
+  target state, per-drag MIME/source-drag binding, no sctk data-device cycles);
 - `src/platform_impl/linux/wayland/state.rs`, `window/mod.rs`,
   `seat/pointer/mod.rs`, `mod.rs`: shared state, per-window handler, pointer
   press/release serial capture, and wiring.

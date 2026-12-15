@@ -249,6 +249,11 @@ run_tearoff_case() { # <name> <config-body> <expect_teardown 0|1> <require_nativ
     # 拖到窗口左下方（居中窗口外、且非右半屏目标区域）。
     inject "$log" drag "$TAB_X" "$TAB_Y" 60 750
     sleep 1.2
+    if [ "$require_native" = 0 ]; then
+        grep -qF '[dnd] handler window=window-1 installed=true enabled=false' "$log" \
+            && pass "$name: 关闭开关后目标窗口 DnD 接收 gate=false" \
+            || fail "$name: 关闭开关未禁用目标接收 gate"
+    fi
     if [ "$require_native" = 1 ]; then
         grep -qF '[dnd] start source=window-1 tab_key=' "$log" \
             && pass "$name: 启动原生 drag" || fail "$name: 缺少 [dnd] start"

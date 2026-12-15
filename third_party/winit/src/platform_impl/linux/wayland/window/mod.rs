@@ -266,6 +266,7 @@ impl Window {
             &self.queue_handle,
             mime_type,
             payload,
+            self.window_requests.dnd_handler(),
         )?;
         self.connection.flush().map_err(|_| StartDragError::Wayland)?;
         self.event_loop_awakener.ping();
@@ -757,6 +758,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        self.dnd.remove_window(self.window_id);
         self.window_requests.closed.store(true, Ordering::Relaxed);
         self.event_loop_awakener.ping();
     }

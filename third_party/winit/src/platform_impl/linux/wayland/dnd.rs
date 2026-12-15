@@ -1,9 +1,20 @@
 //! Minimal Wayland drag-and-drop bridge (raw wayland-client, v3 only).
 //!
 //! winit 0.30 has no Wayland DnD. This module binds `wl_data_device_manager`
-//! version 3 directly on winit's existing connection/queue, avoiding sctk's
-//! data-device ownership cycle, and exposes source/destination hooks through
-//! `platform::wayland::dnd`. All pipe I/O is non-blocking and time-bounded.
+//! version 3 directly on winit's existing connection/queue and exposes
+//! source/destination hooks through `platform::wayland::dnd`.
+//!
+//! Safety/lifecycle properties:
+//! - no sctk data-device ownership cycles (raw proxies, user data `()`);
+//! - destination offers are accepted only when their per-drag MIME matches a
+//!   currently active local source drag; the matched local `drag_id` travels
+//!   with the destination event so xterxo can bind a one-shot transaction;
+//! - source pipe writes force `O_NONBLOCK` and run on a helper thread with a
+//!   1500 ms deadline; destination reads are non-blocking, 64 KiB-capped and
+//!   time-bounded; `finish()` is only sent after a successful read;
+//! - source events use a handler captured at drag start, so closing the source
+//!   window cannot strand cleanup events; pointer presses are tracked per
+//!   window/seat/origin rather than as one global gesture.
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ahash::AHashMap;
+use calloop::channel::Sender;
 use rustix::event::{PollFd, PollFlags};
+use rustix::fs::OFlags;
 use rustix::pipe::{self, PipeFlags};
 use sctk::compositor::SurfaceData;
 use sctk::globals::GlobalData;
@@ -26,7 +39,7 @@ use sctk::reexports::client::protocol::wl_data_offer::{self, WlDataOffer};
 use sctk::reexports::client::protocol::wl_data_source::{self, WlDataSource};
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
-use sctk::reexports::client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
+use sctk::reexports::client::{event_created_child, Dispatch, Proxy, QueueHandle};
 
 use crate::platform::wayland::dnd::{DndEvent, DndHandler, StartDragError};
 use crate::platform_impl::wayland::state::WinitState;
@@ -42,17 +55,18 @@ struct PointerPress {
 }
 
 struct DragState {
-    window_id: WindowId,
     drag_id: u64,
+    mime: String,
     payload: Vec<u8>,
     source: WlDataSource,
-    finished: bool,
+    handler: Option<DndHandler>,
 }
 
 #[derive(Clone)]
 struct TargetState {
     window_id: WindowId,
     mime: String,
+    source_drag_id: u64,
 }
 
 struct DeviceRuntime {
@@ -69,13 +83,34 @@ struct OfferMeta {
     mimes: Vec<String>,
 }
 
+pub(crate) enum DndCompletion {
+    ReadDone {
+        drag_id: u64,
+        x: f64,
+        y: f64,
+        source_drag_id: u64,
+        result: Result<Vec<u8>, ()>,
+    },
+    WriteDone {
+        drag_id: u64,
+        ok: bool,
+    },
+}
+
+struct PendingDrop {
+    offer: WlDataOffer,
+    target_handler: Option<DndHandler>,
+}
+
 pub(crate) struct WinitDndShared {
     manager: Option<WlDataDeviceManager>,
     seat_devices: AHashMap<ObjectId, ObjectId>,
     devices: Mutex<AHashMap<ObjectId, DeviceRuntime>>,
     offers: Mutex<AHashMap<ObjectId, OfferMeta>>,
-    pointer: Mutex<Option<PointerPress>>,
+    pointer: Mutex<AHashMap<WindowId, PointerPress>>,
     sources: Mutex<AHashMap<ObjectId, DragState>>,
+    pending_drops: Mutex<AHashMap<u64, PendingDrop>>,
+    completion_tx: Sender<DndCompletion>,
     next_drag_id: AtomicU64,
 }
 
@@ -84,8 +119,9 @@ impl WinitDndShared {
         globals: &GlobalList,
         qh: &QueueHandle<WinitState>,
         seats: &[WlSeat],
+        completion_tx: Sender<DndCompletion>,
     ) -> Arc<Self> {
-        // Only protocol version 3 has dnd_finished/cancelled semantics we rely on.
+        // Version 3 is required for dnd_finished/cancelled semantics.
         let manager: Option<WlDataDeviceManager> = globals.bind(qh, 3..=3, GlobalData).ok();
         let mut seat_devices = AHashMap::default();
         let mut devices = AHashMap::default();
@@ -112,21 +148,36 @@ impl WinitDndShared {
             seat_devices,
             devices: Mutex::new(devices),
             offers: Mutex::new(AHashMap::default()),
-            pointer: Mutex::new(None),
+            pointer: Mutex::new(AHashMap::default()),
             sources: Mutex::new(AHashMap::default()),
+            pending_drops: Mutex::new(AHashMap::default()),
+            completion_tx,
             next_drag_id: AtomicU64::new(1),
         })
     }
 
-    pub(crate) fn set_pointer(&self, seat: &WlSeat, serial: u32, down: bool) {
+    pub(crate) fn set_pointer(
+        &self,
+        window_id: WindowId,
+        seat: &WlSeat,
+        serial: u32,
+        down: bool,
+    ) {
         let mut pointer = self.pointer.lock().unwrap();
         if down {
-            *pointer = Some(PointerPress { seat_id: seat.id(), serial, down: true });
-        } else if let Some(press) = pointer.as_mut() {
+            pointer.insert(
+                window_id,
+                PointerPress { seat_id: seat.id(), serial, down: true },
+            );
+        } else if let Some(press) = pointer.get_mut(&window_id) {
             if press.seat_id == seat.id() {
                 press.down = false;
             }
         }
+    }
+
+    pub(crate) fn remove_window(&self, window_id: WindowId) {
+        self.pointer.lock().unwrap().remove(&window_id);
     }
 
     pub(crate) fn start_drag(
@@ -136,6 +187,7 @@ impl WinitDndShared {
         qh: &QueueHandle<WinitState>,
         mime: &str,
         payload: &[u8],
+        handler: Option<DndHandler>,
     ) -> Result<u64, StartDragError> {
         let Some(manager) = self.manager.as_ref() else {
             return Err(StartDragError::Unsupported);
@@ -145,7 +197,7 @@ impl WinitDndShared {
         }
         let (seat_id, serial) = {
             let pointer = self.pointer.lock().unwrap();
-            let press = pointer.as_ref().ok_or(StartDragError::NoPointerButton)?;
+            let press = pointer.get(&window_id).ok_or(StartDragError::NoPointerButton)?;
             if !press.down {
                 return Err(StartDragError::NoPointerButton);
             }
@@ -154,21 +206,6 @@ impl WinitDndShared {
         let Some(device_id) = self.seat_devices.get(&seat_id).cloned() else {
             return Err(StartDragError::Unsupported);
         };
-        // Prune finished sources from earlier drags (destroy their protocol objects).
-        let stale: Vec<WlDataSource> = {
-            let mut sources = self.sources.lock().unwrap();
-            let keys: Vec<ObjectId> = sources
-                .iter()
-                .filter(|(_, state)| state.finished)
-                .map(|(key, _)| key.clone())
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| sources.remove(&key).map(|state| state.source))
-                .collect()
-        };
-        for source in stale {
-            source.destroy();
-        }
         let drag_id = self.next_drag_id.fetch_add(1, Ordering::Relaxed);
         let source: WlDataSource = manager.create_data_source(qh, ());
         source.offer(mime.to_string());
@@ -185,11 +222,11 @@ impl WinitDndShared {
         self.sources.lock().unwrap().insert(
             key,
             DragState {
-                window_id,
                 drag_id,
+                mime: mime.to_string(),
                 payload: payload.to_vec(),
                 source,
-                finished: false,
+                handler,
             },
         );
         Ok(drag_id)
@@ -213,10 +250,14 @@ pub(crate) fn window_enabled(state: &WinitState, window_id: WindowId) -> bool {
         .is_some_and(|requests| requests.dnd_enabled())
 }
 
-pub(crate) fn emit_dnd(state: &WinitState, window_id: WindowId, event: DndEvent) {
-    if let Some(handler) = window_handler(state, window_id) {
+fn emit_to(handler: Option<DndHandler>, event: DndEvent) {
+    if let Some(handler) = handler {
         handler(event);
     }
+}
+
+fn emit_dnd(state: &WinitState, window_id: WindowId, event: DndEvent) {
+    emit_to(window_handler(state, window_id), event);
 }
 
 fn surface_window_id(surface: &WlSurface) -> WindowId {
@@ -232,11 +273,37 @@ fn destroy_offer(offer: &WlDataOffer, shared: &WinitDndShared) {
     offer.destroy();
 }
 
-fn destroy_source(source: &WlDataSource) {
-    source.destroy();
+fn remove_source(shared: &WinitDndShared, source_id: &ObjectId) -> Option<DragState> {
+    let state = shared.sources.lock().unwrap().remove(source_id)?;
+    state.source.destroy();
+    Some(state)
+}
+
+/// Remove the local source drag matching `drag_id`, destroy its source, and
+/// return its stored handler. Used by transfer-failure paths to terminate the
+/// transaction without relying on a later compositor event.
+fn fail_source_drag(shared: &WinitDndShared, drag_id: u64) -> Option<DndHandler> {
+    let key = {
+        let sources = shared.sources.lock().unwrap();
+        sources
+            .iter()
+            .find(|(_, state)| state.drag_id == drag_id)
+            .map(|(key, _)| key.clone())
+    };
+    let state = key.and_then(|key| remove_source(shared, &key))?;
+    state.handler
 }
 
 fn write_pipe_bounded(fd: &OwnedFd, payload: &[u8]) -> bool {
+    // The FD comes from the destination client; force non-blocking ourselves so
+    // a blocking descriptor can never stall the write helper past the deadline.
+    let flags = match rustix::fs::fcntl_getfl(fd.as_fd()) {
+        Ok(flags) => flags | OFlags::NONBLOCK,
+        Err(_) => return false,
+    };
+    if rustix::fs::fcntl_setfl(fd.as_fd(), flags).is_err() {
+        return false;
+    }
     let deadline = Instant::now() + PIPE_TIMEOUT;
     let mut offset = 0usize;
     while offset < payload.len() {
@@ -303,13 +370,38 @@ fn read_pipe_bounded(fd: &OwnedFd) -> Result<Vec<u8>, ()> {
     }
 }
 
+fn spawn_write_payload(
+    state: &WinitState,
+    source: &WlDataSource,
+    fd: OwnedFd,
+) {
+    let info = {
+        let sources = state.dnd.sources.lock().unwrap();
+        sources.get(&source.id()).map(|drag| (drag.payload.clone(), drag.drag_id))
+    };
+    let Some((payload, drag_id)) = info else {
+        return;
+    };
+    let tx = state.dnd.completion_tx.clone();
+    let tx_for_thread = tx.clone();
+    let spawn = thread::Builder::new()
+        .name("winit-wayland-dnd-write".into())
+        .spawn(move || {
+            let ok = write_pipe_bounded(&fd, &payload);
+            let _ = tx_for_thread.send(DndCompletion::WriteDone { drag_id, ok });
+        });
+    if spawn.is_err() {
+        let _ = tx.send(DndCompletion::WriteDone { drag_id, ok: false });
+    }
+}
+
 impl Dispatch<WlDataDeviceManager, GlobalData, WinitState> for WinitState {
     fn event(
         _state: &mut Self,
         _proxy: &WlDataDeviceManager,
         _event: <WlDataDeviceManager as Proxy>::Event,
         _data: &GlobalData,
-        _conn: &Connection,
+        _conn: &sctk::reexports::client::Connection,
         _qh: &QueueHandle<Self>,
     ) {
     }
@@ -325,7 +417,7 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
         device: &WlDataDevice,
         event: <WlDataDevice as Proxy>::Event,
         _data: &(),
-        _conn: &Connection,
+        conn: &sctk::reexports::client::Connection,
         _qh: &QueueHandle<Self>,
     ) {
         let device_id = device.id();
@@ -353,18 +445,33 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
             }
             wl_data_device::Event::Enter { serial, surface, x, y, id } => {
                 let window_id = surface_window_id(&surface);
-                let accepted_mime = if window_enabled(state, window_id) {
+                let prefix = if window_enabled(state, window_id) {
                     window_mime(state, window_id).filter(|_| window_handler(state, window_id).is_some())
                 } else {
                     None
                 };
-                let meta_mimes = id.as_ref().and_then(|offer| {
-                    state.dnd.offers.lock().unwrap().get(&offer.id()).map(|meta| meta.mimes.clone())
-                });
-                let accepted = accepted_mime.filter(|mime| {
-                    meta_mimes
-                        .as_ref()
-                        .is_some_and(|mimes| mimes.iter().any(|m| m == mime))
+                // Accept only an offer whose per-drag MIME matches a currently
+                // active local source drag. Capturing its drag_id here binds the
+                // eventual Drop to this exact local drag context.
+                let accepted: Option<(String, u64)> = id.as_ref().and_then(|offer| {
+                    let mimes = state
+                        .dnd
+                        .offers
+                        .lock()
+                        .unwrap()
+                        .get(&offer.id())
+                        .map(|meta| meta.mimes.clone())?;
+                    let prefix = prefix.as_ref()?;
+                    let sources = state.dnd.sources.lock().unwrap();
+                    for mime in mimes {
+                        if !mime.starts_with(prefix) {
+                            continue;
+                        }
+                        if let Some(drag) = sources.values().find(|drag| drag.mime == mime) {
+                            return Some((mime, drag.drag_id));
+                        }
+                    }
+                    None
                 });
                 let id_for_old = id.clone();
                 let old_drag = {
@@ -381,10 +488,10 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                             dev.pending_offer = None;
                         }
                         dev.drag_offer = Some(offer.clone());
-                        if let Some(mime) = accepted {
+                        if let Some((mime, source_drag_id)) = accepted {
                             offer.accept(serial, Some(mime.clone()));
                             offer.set_actions(DndAction::Move, DndAction::Move);
-                            dev.target = Some(TargetState { window_id, mime });
+                            dev.target = Some(TargetState { window_id, mime, source_drag_id });
                         }
                     }
                     old.filter(|old| id_for_old.as_ref() != Some(old))
@@ -392,7 +499,15 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                 if let Some(old) = old_drag {
                     destroy_offer(&old, &state.dnd);
                 }
-                if dev_target_has_window(state, &device_id, window_id) {
+                let accepted_here = state
+                    .dnd
+                    .devices
+                    .lock()
+                    .unwrap()
+                    .get(&device_id)
+                    .and_then(|dev| dev.target.as_ref())
+                    .is_some_and(|target| target.window_id == window_id);
+                if accepted_here {
                     emit_dnd(state, window_id, DndEvent::Enter { x, y });
                 }
             }
@@ -438,13 +553,10 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     return;
                 };
                 let Some(offer) = offer else {
-                    if let Some(handler) = window_handler(state, target.window_id) {
-                        handler(DndEvent::Failed { drag_id: None });
-                    }
+                    emit_to(window_handler(state, target.window_id), DndEvent::Failed { drag_id: None });
                     return;
                 };
-                let handler = window_handler(state, target.window_id);
-                let Some(handler) = handler else {
+                let Some(handler) = window_handler(state, target.window_id) else {
                     destroy_offer(&offer, &state.dnd);
                     return;
                 };
@@ -452,25 +564,47 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     Ok(pipe) => pipe,
                     Err(_) => {
                         destroy_offer(&offer, &state.dnd);
-                        handler(DndEvent::Failed { drag_id: None });
+                        let failed_handler = fail_source_drag(&state.dnd, target.source_drag_id);
+                        emit_to(
+                            failed_handler.or(Some(handler)),
+                            DndEvent::Failed { drag_id: Some(target.source_drag_id) },
+                        );
                         return;
                     }
                 };
                 offer.receive(target.mime.clone(), write_fd.as_fd());
                 drop(write_fd);
-                offer.finish();
-                destroy_offer(&offer, &state.dnd);
-                let failure_handler = handler.clone();
+                let source_drag_id = target.source_drag_id;
+                let target_handler_outer = handler.clone();
+                state.dnd.pending_drops.lock().unwrap().insert(
+                    source_drag_id,
+                    PendingDrop {
+                        offer: offer.clone(),
+                        target_handler: Some(handler),
+                    },
+                );
+                let tx = state.dnd.completion_tx.clone();
                 let spawn = thread::Builder::new()
                     .name("winit-wayland-dnd-read".into())
                     .spawn(move || {
-                        match read_pipe_bounded(&read_fd) {
-                            Ok(data) => handler(DndEvent::Drop { x, y, data }),
-                            Err(()) => handler(DndEvent::Failed { drag_id: None }),
-                        }
+                        let result = read_pipe_bounded(&read_fd);
+                        let _ = tx.send(DndCompletion::ReadDone {
+                            drag_id: source_drag_id,
+                            x,
+                            y,
+                            source_drag_id,
+                            result,
+                        });
                     });
                 if spawn.is_err() {
-                    failure_handler(DndEvent::Failed { drag_id: None });
+                    state.dnd.pending_drops.lock().unwrap().remove(&source_drag_id);
+                    destroy_offer(&offer, &state.dnd);
+                    let _ = conn.flush();
+                    let failed_handler = fail_source_drag(&state.dnd, source_drag_id);
+                    emit_to(
+                        failed_handler.or(Some(target_handler_outer)),
+                        DndEvent::Failed { drag_id: Some(source_drag_id) },
+                    );
                 }
             }
             wl_data_device::Event::Selection { id } => {
@@ -505,24 +639,13 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
     }
 }
 
-fn dev_target_has_window(state: &WinitState, device_id: &ObjectId, window_id: WindowId) -> bool {
-    state
-        .dnd
-        .devices
-        .lock()
-        .unwrap()
-        .get(device_id)
-        .and_then(|dev| dev.target.as_ref())
-        .is_some_and(|target| target.window_id == window_id)
-}
-
 impl Dispatch<WlDataOffer, (), WinitState> for WinitState {
     fn event(
         state: &mut Self,
         offer: &WlDataOffer,
         event: <WlDataOffer as Proxy>::Event,
         _data: &(),
-        _conn: &Connection,
+        _conn: &sctk::reexports::client::Connection,
         _qh: &QueueHandle<Self>,
     ) {
         if let wl_data_offer::Event::Offer { mime_type } = event {
@@ -539,59 +662,84 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
         source: &WlDataSource,
         event: <WlDataSource as Proxy>::Event,
         _data: &(),
-        _conn: &Connection,
+        _conn: &sctk::reexports::client::Connection,
         _qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_data_source::Event::Send { mime_type: _, fd } => {
-                let payload = {
-                    let sources = state.dnd.sources.lock().unwrap();
-                    sources.get(&source.id()).map(|state| {
-                        (
-                            state.payload.clone(),
-                            state.window_id,
-                            state.drag_id,
-                        )
-                    })
-                };
-                let Some((payload, window_id, drag_id)) = payload else {
-                    return;
-                };
-                let handler = window_handler(state, window_id);
-                let _ = thread::Builder::new()
-                    .name("winit-wayland-dnd-write".into())
-                    .spawn(move || {
-                        let ok = write_pipe_bounded(&fd, &payload);
-                        if !ok {
-                            if let Some(handler) = handler {
-                                handler(DndEvent::Failed { drag_id: Some(drag_id) });
-                            }
-                        }
-                    });
+                spawn_write_payload(state, source, fd);
             }
             wl_data_source::Event::Cancelled => {
-                let removed = state.dnd.sources.lock().unwrap().remove(&source.id());
-                if let Some(drag) = removed {
-                    destroy_source(&drag.source);
-                    emit_dnd(state, drag.window_id, DndEvent::Cancelled { drag_id: drag.drag_id });
+                if let Some(drag) = remove_source(&state.dnd, &source.id()) {
+                    emit_to(
+                        drag.handler,
+                        DndEvent::Cancelled { drag_id: drag.drag_id },
+                    );
+                }
+            }
+            wl_data_source::Event::DndFinished => {
+                if let Some(drag) = remove_source(&state.dnd, &source.id()) {
+                    emit_to(drag.handler, DndEvent::Finished { drag_id: drag.drag_id });
                 }
             }
             wl_data_source::Event::DndDropPerformed => {}
-            wl_data_source::Event::DndFinished => {
-                let info = {
-                    let mut sources = state.dnd.sources.lock().unwrap();
-                    if let Some(drag) = sources.get_mut(&source.id()) {
-                        drag.finished = true;
-                        Some((drag.window_id, drag.drag_id))
-                    } else {
-                        None
+            wl_data_source::Event::Target { mime_type: _ } => {}
+            wl_data_source::Event::Action { .. } => {}
+            _ => {}
+        }
+    }
+}
+
+impl WinitState {
+    pub(crate) fn handle_dnd_completion(&mut self, completion: DndCompletion) {
+        match completion {
+            DndCompletion::WriteDone { drag_id, ok } => {
+                if !ok {
+                    if let Some(handler) = fail_source_drag(&self.dnd, drag_id) {
+                        handler(DndEvent::Failed { drag_id: Some(drag_id) });
                     }
-                };
-                if let Some((window_id, drag_id)) = info {
-                    emit_dnd(state, window_id, DndEvent::Finished { drag_id });
                 }
             }
-            _ => {}
+            DndCompletion::ReadDone { drag_id, x, y, source_drag_id, result } => {
+                let pending = self.dnd.pending_drops.lock().unwrap().remove(&drag_id);
+                let Some(pending) = pending else {
+                    return;
+                };
+                let offer = pending.offer;
+                let connection = self.connection.clone();
+                match result {
+                    Ok(data) => {
+                        self.dnd.offers.lock().unwrap().remove(&offer.id());
+                        offer.finish();
+                        offer.destroy();
+                        if let Some(connection) = connection.as_ref() {
+                            let _ = connection.flush();
+                        }
+                        emit_to(
+                            pending.target_handler,
+                            DndEvent::Drop { x, y, data, source_drag_id },
+                        );
+                    }
+                    Err(()) => {
+                        let source_handler = fail_source_drag(&self.dnd, source_drag_id);
+                        self.dnd.offers.lock().unwrap().remove(&offer.id());
+                        // No finish on failure: destroying the offer cancels the
+                        // source protocol-side so Move data is not acknowledged.
+                        offer.destroy();
+                        if let Some(connection) = connection.as_ref() {
+                            let _ = connection.flush();
+                        }
+                        if let Some(source_handler) = source_handler {
+                            source_handler(DndEvent::Failed { drag_id: Some(source_drag_id) });
+                        } else {
+                            emit_to(
+                                pending.target_handler,
+                                DndEvent::Failed { drag_id: None },
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -607,13 +755,12 @@ mod tests {
     #[test]
     fn bounded_pipe_roundtrip_and_limit() {
         let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK);
-        let payload = b"xtervo-tab-drag-v1\npayload";
+        let payload: &[u8] = b"xtervo-tab-drag-v1\npayload";
         let writer = thread::spawn(move || write_pipe_bounded(&write_fd, payload));
         let data = read_pipe_bounded(&read_fd).expect("bounded read");
         assert!(writer.join().unwrap());
         assert_eq!(data, payload);
 
-        // 超过 64 KiB 上限必须失败，而不是截断后当成功。
         let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK);
         let big = vec![b'a'; MAX_DND_PAYLOAD + 16];
         let writer = thread::spawn(move || write_pipe_bounded(&write_fd, &big));
@@ -622,17 +769,17 @@ mod tests {
     }
 
     #[test]
-    fn bounded_pipe_times_out_and_does_not_block() {
-        let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK);
-        // No reader consumes -> writer times out and closes its fd.
+    fn blocking_write_fd_is_made_nonblocking_and_times_out() {
+        // Pipe without NONBLOCK: write_pipe_bounded must set O_NONBLOCK itself.
+        let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC);
         let start = Instant::now();
+        // 64 KiB fills the default pipe buffer without a reader; deadline bounds it.
         let ok = write_pipe_bounded(&write_fd, &vec![b'x'; MAX_DND_PAYLOAD]);
         assert!(!ok);
         assert!(start.elapsed() < PIPE_TIMEOUT + Duration::from_secs(1));
-        drop(write_fd);
         drop(read_fd);
+        drop(write_fd);
 
-        // Open write end with no data -> reader times out (no Drop event).
         let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK);
         let start = Instant::now();
         assert!(read_pipe_bounded(&read_fd).is_err());

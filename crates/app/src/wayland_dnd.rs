@@ -52,9 +52,14 @@ fn process_token() -> &'static str {
     TOKEN.get_or_init(random_hex)
 }
 
-/// 当前进程注册/发起拖拽使用的 MIME。
-pub fn tab_drag_mime() -> String {
-    format!("{TAB_DRAG_MIME_PREFIX}{}", process_token())
+/// 当前进程注册的目标 MIME 前缀；每笔拖拽的完整 MIME 在其后追加一次性 token。
+pub fn tab_drag_mime_prefix() -> String {
+    format!("{TAB_DRAG_MIME_PREFIX}{}-", process_token())
+}
+
+/// 某笔拖拽的完整 MIME（前缀 + 一次性 token）。
+pub fn tab_drag_mime(token: &str) -> String {
+    format!("{}{}", tab_drag_mime_prefix(), token)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +73,7 @@ pub struct TabDragPayload {
 #[derive(Debug, Clone)]
 struct ActiveDrag {
     token: String,
+    drag_id: u64,
     source: WindowId,
     tab_key: i32,
     finished: bool,
@@ -144,11 +150,11 @@ pub fn register_window_handler(ui: &crate::MainWindow, window_id: WindowId) {
             handle_event(window_id, event);
         });
     });
-    let mime = tab_drag_mime();
+    let mime_prefix = tab_drag_mime_prefix();
     let installed = ui
         .window()
         .with_winit_window(|window| {
-            window.set_dnd_handler(&mime, Some(handler));
+            window.set_dnd_handler(&mime_prefix, Some(handler));
             window.set_dnd_enabled(enabled);
         })
         .is_some();
@@ -171,7 +177,7 @@ pub fn start_native_tab_drag(st: &mut AppState, from: i32) -> bool {
     let tab_key = st.ws.tabs[from as usize].tab_key;
     let token = random_hex();
     let payload = encode_payload(&token, source, tab_key);
-    let mime = tab_drag_mime();
+    let mime = tab_drag_mime(&token);
     let started = st
         .ui
         .window()
@@ -180,7 +186,13 @@ pub fn start_native_tab_drag(st: &mut AppState, from: i32) -> bool {
         Some(Ok(drag_id)) => {
             active_drags().lock().unwrap().insert(
                 token.clone(),
-                ActiveDrag { token: token.clone(), source, tab_key, finished: false },
+                ActiveDrag {
+                    token: token.clone(),
+                    drag_id,
+                    source,
+                    tab_key,
+                    finished: false,
+                },
             );
             win_drag_ids().lock().unwrap().insert(drag_id, token);
             eprintln!(
@@ -209,15 +221,15 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
         DndEvent::Leave => {
             eprintln!("[dnd] target={window_id} leave");
         }
-        DndEvent::Drop { data, x, y } => {
-            handle_drop(window_id, &data, x, y);
+        DndEvent::Drop { data, x, y, source_drag_id } => {
+            handle_drop(window_id, &data, x, y, source_drag_id);
         }
         DndEvent::Failed { drag_id } => {
             if let Some(drag_id) = drag_id {
                 let token = win_drag_ids().lock().unwrap().remove(&drag_id);
                 let active = token.and_then(|t| active_drags().lock().unwrap().remove(&t));
                 eprintln!(
-                    "[dnd] source={window_id} transfer failed drag_id={drag_id} matched={}",
+                    "[dnd] window={window_id} transfer failed drag_id={drag_id} matched={}",
                     active.is_some()
                 );
             } else {
@@ -225,8 +237,8 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
             }
         }
         DndEvent::Cancelled { drag_id } => {
-            let token = win_drag_ids().lock().unwrap().remove(&drag_id);
             eprintln!("[dnd] source={window_id} cancelled drag_id={drag_id}");
+            let token = win_drag_ids().lock().unwrap().get(&drag_id).cloned();
             if let Some(token) = token {
                 let active = active_drags().lock().unwrap().get(&token).cloned();
                 match active {
@@ -234,48 +246,66 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
                         eprintln!("[dnd] late cancelled ignored after finished drag_id={drag_id}");
                     }
                     Some(active) => {
-                        active_drags().lock().unwrap().remove(&token);
+                        cleanup_transaction(&token, drag_id);
                         handle_source_cancelled(active.source, active.tab_key);
                     }
-                    None => {}
+                    None => cleanup_transaction(&token, drag_id),
                 }
             }
         }
         DndEvent::Finished { drag_id } => {
-            let token = win_drag_ids().lock().unwrap().remove(&drag_id);
+            eprintln!("[dnd] source={window_id} finished drag_id={drag_id}");
+            let token = win_drag_ids().lock().unwrap().get(&drag_id).cloned();
             if let Some(token) = token {
                 let mut active = active_drags().lock().unwrap();
                 if let Some(drag) = active.get_mut(&token) {
                     drag.finished = true;
+                    drop(active);
+                    // Drop 事件由读线程投递，可能晚于 source Finished；保留事务和
+                    // drag_id 映射供一次性消费/迟到 Failed 撤销，5s 后清理。
+                    let cleanup_token = token;
+                    let _ = slint::Timer::single_shot(Duration::from_secs(5), move || {
+                        cleanup_transaction(&cleanup_token, drag_id);
+                    });
                 } else {
-                    active.remove(&token);
+                    drop(active);
+                    cleanup_transaction(&token, drag_id);
                 }
-                drop(active);
-                // Drop 事件由读线程投递，可能晚于 source Finished；保留事务供一次性
-                // 消费，并在无目标接收时延迟清理。
-                let cleanup_token = token;
-                let _ = slint::Timer::single_shot(Duration::from_secs(5), move || {
-                    active_drags().lock().unwrap().remove(&cleanup_token);
-                });
             }
-            eprintln!("[dnd] source={window_id} finished drag_id={drag_id}");
         }
     }
 }
 
-fn consume_active_drop(payload: &TabDragPayload) -> bool {
+fn cleanup_transaction(token: &str, drag_id: u64) {
+    active_drags().lock().unwrap().remove(token);
+    let mut ids = win_drag_ids().lock().unwrap();
+    if ids.get(&drag_id).is_some_and(|mapped| mapped == token) {
+        ids.remove(&drag_id);
+    }
+}
+
+/// 首次消费必须同时绑定本次本地 source drag_id、一次性 token 与
+/// source/tab_key；消费后同时移除活动事务与 drag_id 映射（一次性）。
+fn consume_active_drop(source_drag_id: u64, payload: &TabDragPayload) -> bool {
+    let token = win_drag_ids().lock().unwrap().get(&source_drag_id).cloned();
+    if token.as_deref() != Some(payload.token.as_str()) {
+        return false;
+    }
     let mut active = active_drags().lock().unwrap();
     let matched = active.get(&payload.token).is_some_and(|drag| {
-        drag.source == payload.source && drag.tab_key == payload.tab_key
+        drag.source == payload.source
+            && drag.tab_key == payload.tab_key
+            && drag.drag_id == source_drag_id
     });
     if matched {
-        // 一次性消费：Drop 后立即删除；重复/重放 payload 不再命中。
         active.remove(&payload.token);
+        drop(active);
+        win_drag_ids().lock().unwrap().remove(&source_drag_id);
     }
     matched
 }
 
-fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64) {
+fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64, source_drag_id: u64) {
     let Some(payload) = decode_payload(data) else {
         eprintln!(
             "[dnd] drop target={target} invalid payload bytes={} x={x:.1} y={y:.1}",
@@ -289,9 +319,9 @@ fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64) {
         );
         return;
     }
-    if !consume_active_drop(&payload) {
+    if !consume_active_drop(source_drag_id, &payload) {
         eprintln!(
-            "[dnd] drop target={target} ignored: no matching local drag transaction (source={} tab_key={})",
+            "[dnd] drop target={target} ignored: no matching local drag transaction (source={} tab_key={} drag_id={source_drag_id})",
             payload.source, payload.tab_key
         );
         return;
@@ -377,46 +407,56 @@ mod tests {
         );
         let decoded = decode_payload(forged_drag.as_bytes()).expect("well-formed forged payload");
         assert_eq!(decoded.token, "ffffffffffffffffffffffffffffffff");
-        // 即使格式合法，也必须匹配本进程活动事务才会被消费。
-        assert!(!consume_active_drop(&decoded));
+        // 即使格式合法，也必须匹配本进程活动事务 + 本地 drag_id 才会被消费。
+        assert!(!consume_active_drop(1, &decoded));
     }
 
     #[test]
     fn mime_is_private_authenticated_and_versioned() {
-        let mime = tab_drag_mime();
-        assert!(mime.starts_with("application/x-xtervo-"));
-        assert!(mime.ends_with(process_token()));
+        let prefix = tab_drag_mime_prefix();
+        let token = "0123456789abcdef0123456789abcdef";
+        let mime = tab_drag_mime(token);
+        assert!(prefix.starts_with("application/x-xtervo-tab-drag-v1-"));
+        assert!(prefix.ends_with(&format!("{}-", process_token())));
         assert_eq!(process_token().len(), 32);
+        assert!(mime.starts_with(&prefix));
+        assert_eq!(mime, format!("{prefix}{token}"));
         assert!(!mime.contains("text/"));
-        assert_eq!(mime, tab_drag_mime());
+        assert_eq!(prefix, tab_drag_mime_prefix());
     }
 
     #[test]
-    fn drop_requires_matching_unconsumed_local_transaction() {
+    fn drop_requires_matching_local_drag_and_is_one_shot() {
         let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let drag_id = 9u64;
         let payload = TabDragPayload {
             token: token.to_string(),
             source: WindowId::new(1),
             tab_key: 7,
         };
-        assert!(!consume_active_drop(&payload));
+        // 没有本地 drag_id 映射时拒绝。
+        assert!(!consume_active_drop(drag_id, &payload));
         active_drags().lock().unwrap().insert(
             token.to_string(),
             ActiveDrag {
                 token: token.to_string(),
+                drag_id,
                 source: WindowId::new(1),
                 tab_key: 7,
                 finished: false,
             },
         );
+        win_drag_ids().lock().unwrap().insert(drag_id, token.to_string());
+        // 同 token 但 source_drag_id 不匹配时拒绝且不消费。
+        assert!(!consume_active_drop(drag_id + 1, &payload));
         // 同 token 但 source/tab_key 不匹配时拒绝且不消费。
-        let wrong =
-            TabDragPayload { source: WindowId::new(1), tab_key: 8, ..payload.clone() };
-        assert!(!consume_active_drop(&wrong));
+        let wrong = TabDragPayload { source: WindowId::new(1), tab_key: 8, ..payload.clone() };
+        assert!(!consume_active_drop(drag_id, &wrong));
         assert!(active_drags().lock().unwrap().contains_key(token));
-        // 第一次消费成功、第二次拒绝（一次性）。
-        assert!(consume_active_drop(&payload));
-        assert!(!consume_active_drop(&payload));
+        // 第一次消费成功、第二次拒绝（一次性），映射同时清理。
+        assert!(consume_active_drop(drag_id, &payload));
+        assert!(!consume_active_drop(drag_id, &payload));
         assert!(!active_drags().lock().unwrap().contains_key(token));
+        assert!(!win_drag_ids().lock().unwrap().contains_key(&drag_id));
     }
 }

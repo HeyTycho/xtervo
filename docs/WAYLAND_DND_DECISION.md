@@ -13,10 +13,14 @@
      （不经过 sctk data_device_manager，避开其 offer 引用环）；
    - **未修改 Slint**：xtervo 通过 `WinitWindowAccessor::with_winit_window`
      直接调用补丁暴露的 `WindowExtWaylandDragAndDrop::start_tab_drag`；
-   - 同进程 xtervo 窗口之间使用每进程随机 nonce 的私有 MIME
-     `application/x-xtervo-tab-drag-v1-<32hex>`，payload 内再次校验同一
-     nonce 并携带 `source WindowId + tab_key`；外部应用无法伪造拖拽触发
-     迁移。drop 后复用既有 Move Tab 事务，PTY / PaneId 不重启。
+   - 同进程 xterxo 窗口之间使用每进程随机 nonce + 每拖拽一次性 token 的
+     私有 MIME：`application/x-xtervo-tab-drag-v1-<process32hex>-<drag32hex>`，
+     payload 再次校验 process nonce 并携带 drag token + `source WindowId +
+     tab_key`；winit 在 `enter` 时只接受**当前活动本地 source drag** 的完整
+     per-drag MIME，并把本地 `source_drag_id` 随 Drop 交给应用。destination
+     首次消费必须同时匹配本地 drag_id 映射、一次性 token、source/tab_key 且
+     未消费后才移除；伪造 MIME、重放、跨进程 payload 和交错拖拽都不能迁移
+     Tab。drop 后复用既有 Move Tab 事务，PTY / PaneId 不重启。
 2. **默认开启**：`wayland_native_tab_drag = true`（配置可关闭，关闭后走旧
    窗口内重排/近似路径）。`wayland_tab_drag_out = "off" | "single" | "always"`
    继续控制**拖出所有窗口后释放**是否 tear-off；默认 `off` 时拖到已有窗口
@@ -43,23 +47,29 @@
   - `WinitState::new` 只绑定 **v3** `wl_data_device_manager`（`3..=3`；v1/v2
     返回 `Unsupported`，回退旧 Slint 拖拽路径），为每个 seat 创建独立
     `wl_data_device`；
-  - pointer 处理记录左键 press/release 的 seat + serial + down；
-  - `WinitDndShared::start_drag` 创建 `wl_data_source`，用当前 left-button
-    serial 和窗口 `wl_surface` 调 `start_drag`，分配唯一递增 `drag_id` 并保存
-    payload/source（finished source 在下次启动时清理 destroy）；
-  - source 事件：`send` 在后台线程中用非阻塞 + 1500ms 超时写 pipe（≤64 KiB），
-    失败发 `Failed { drag_id: Some(id) }`；`cancelled`/`dnd_finished` 发
-    `Cancelled { drag_id }` / `Finished { drag_id }`；
+  - pointer 按窗口记录左键 press/release 的 seat + serial + down（不共享单一
+    全局手势）；关闭窗口移除该窗口 press；
+  - `WinitDndShared::start_drag` 创建 `wl_data_source`，用该窗口当前 left-button
+    serial 和 `wl_surface` 调 `start_drag`，分配唯一递增 `drag_id`，保存
+    payload/source 与**源窗口 handler**（关窗后仍能投递清理事件）；
+  - source 事件：`send` 在 helper 线程中先 `fcntl` 强制 `O_NONBLOCK`，poll
+    +1500ms 超时写 pipe（≤64 KiB）；helper 只通过 calloop channel 回传
+    completion，主事件循环处理结果；写失败、线程创建失败发
+    `Failed { drag_id: Some(id) }`；`cancelled`/`dnd_finished` 立即移除并
+    destroy source，发 `Cancelled { drag_id }` / `Finished { drag_id }`；
   - 目标端按 `wl_data_device`（seat）保存各自 target/offer/pending offer，
-    只接受窗口注册且启用的私有 MIME；`enter` accept+set_actions Move；`drop`
-    创建非阻塞 pipe、`receive` + `finish` + destroy offer，后台线程在
-    1500ms 内有界读取（≤64 KiB）成功后发 `Drop { data, x, y }`，超时/超长/读错
-    发 `Failed { drag_id: None }`（不投递 Drop）；`selection` offer 立即
-    destroy，不保留引用环；
+    `enter` 只接受窗口注册前缀（`enabled + handler`）且与**活动本地 source
+    的完整 per-drag MIME** 相同的 offer，accept+set_actions Move 并把
+    `source_drag_id` 存入 target；`drop` 创建非阻塞 pipe 并 `receive`，读
+    线程在 1500ms 内非阻塞读取（≤64 KiB）后通过 calloop channel 回传：
+    成功才在主事件循环 `offer.finish()+destroy()+flush()` 并投递
+    `Drop { data, x, y, source_drag_id }`；失败/超时/超长/线程创建失败
+    **不 finish**，destroy offer+flush 取消 source，清理本地事务并发
+    `Failed`（不投递 Drop）；`selection` offer 立即 destroy，不保留引用环；
   - 事件回调在每窗口 `WindowRequests` 上注册（含 `dnd_enabled` gate），source
     事件发给源窗口，destination 事件发给指针所在窗口；
 - 公开 API（`winit::platform::wayland::dnd`）：
-  - `DndEvent::{Enter, Motion, Leave, Drop, Failed { drag_id: Option<u64> }, Cancelled { drag_id }, Finished { drag_id }}`
+  - `DndEvent::{Enter, Motion, Leave, Drop { x, y, data, source_drag_id }, Failed { drag_id: Option<u64> }, Cancelled { drag_id }, Finished { drag_id }}`
   - `DndHandler = Arc<dyn Fn(DndEvent) + Send + Sync>`
   - `WindowExtWaylandDragAndDrop::{set_dnd_handler, set_dnd_enabled, start_tab_drag -> Result<u64, _>}`
   - `StartDragError::{Unsupported, NoPointerButton, PayloadTooLarge, Wayland}`
@@ -76,12 +86,13 @@
 - 目标窗口 `Drop`：解析 payload；同窗口 → noop；跨窗口 → 调既有
   `move_tab_to_window(source, target, tab_key, false)`；
 - 源窗口 `Cancelled { drag_id }`：通过 winit drag_id 找到本笔事务；若尚未
-  Finished/消费，删除事务并按 `wayland_tab_drop_route(mode, true, tabs, windows)`
-  决定是否 `move_tab_to_new_window`；Finished 之后迟到的 cancelled 只记录、不
+  Finished/消费，清理事务（token + drag_id 映射）并按
+  `wayland_tab_drop_route(mode, true, tabs, windows)` 决定是否
+  `move_tab_to_new_window`；Finished 之后迟到的 cancelled 只记录、不 tear-off；
+- 源窗口 `Finished { drag_id }`：标记事务 finished 但保留 token + drag_id 映射
+  供目标事件循环随后投递的 Drop（携带同一 source_drag_id）一次性消费；5s 无
+  Drop 后清理；`Failed`（写线程/目标读线程失败）清理对应事务、不迁移、不
   tear-off；
-- 源窗口 `Finished { drag_id }`：标记事务 finished 但**保留**供目标读线程稍后
-  投递的 Drop 一次性消费；5s 无 Drop 后延迟清理（迁移由目标 Drop 完成，避免
-  多开窗口）；`Failed` 只清理事务、不迁移、不 tear-off；
 - `wayland_tab_drag_out` 旧近似路径在 `wayland_native_tab_drag=false` 时保持原样。
 
 ## 3. 配置与行为
@@ -153,9 +164,10 @@ cargo test -p xtervo-app --bin xtervo --offline wayland_dnd wayland_native_tab_d
    KWin / sway 的完整物理/Wayland 手测尚未补齐（sway 的 wl_data_device core
    支持，但本机 Debian sway 1.7 无指针注入，需额外虚拟指针工具）。KDE/KWin 的
    IME 行仍为 SKIP（与 DnD 无关）。
-5. **不实现文件 DnD / 跨应用传输**：MIME 只服务 xtervo tab（带每进程随机
-   nonce + payload nonce 校验）；外部应用不会收到 text/plain 或 uri-list，也
-   无法用伪造 MIME/payload 移动 tab。
+5. **不实现文件 DnD / 跨应用传输**：MIME 只服务 xterxo tab（每进程 nonce +
+   每拖拽一次性 token，destination 只接受匹配活动本地 source 完整 MIME 的
+   offer，Drop 绑定本地 source_drag_id 与一次性事务）；外部应用不会收到
+   text/plain 或 uri-list，也不能仅凭伪造 MIME/payload 或重放移动 Tab。
 6. **维护成本**：`third_party/winit` 是 vendored 补丁（Apache-2.0），升级 winit
    或 Slint 时需重新应用/迁移；补丁范围仅 Wayland 后端新增文件/接线，X11 路径
    不变。
