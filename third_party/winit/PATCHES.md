@@ -11,7 +11,7 @@ Wayland-only drag-and-drop bridge added by xtervo:
   destination-provided write FDs, finish only after successful read, per-device
   target state, per-device per-drag MIME/source-drag binding, drop_id-keyed
   pending reads validated against exact source payload + live target window,
-  UI-delivered pointer-event seat selection, closed-window check for pending
+  UI-delivered pointer-event (seat, serial) snapshots, closed-window check for pending
   drops, no sctk data-device cycles);
 - `src/platform_impl/linux/wayland/state.rs`, `window/mod.rs`,
   `seat/pointer/mod.rs`, `mod.rs`: shared state, per-window handler, pointer

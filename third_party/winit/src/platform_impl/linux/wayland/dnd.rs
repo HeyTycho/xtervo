@@ -55,6 +55,14 @@ struct PointerPress {
     seq: u64,
 }
 
+#[derive(Clone)]
+struct UiPointerSnapshot {
+    seat: ObjectId,
+    /// Left-button press serial that was current when this pointer event was
+    /// queued (None when no left press was down at generation time).
+    serial: Option<u32>,
+}
+
 struct DragState {
     drag_id: u64,
     device_id: ObjectId,
@@ -108,8 +116,8 @@ pub(crate) struct WinitDndShared {
     offers: Mutex<AHashMap<ObjectId, OfferMeta>>,
     pointer: Mutex<AHashMap<(WindowId, ObjectId), PointerPress>>,
     pointer_activity: Mutex<AHashMap<WindowId, (ObjectId, u64)>>,
-    ui_pointer_activity: Mutex<AHashMap<WindowId, ObjectId>>,
-    ui_pointer_queues: Mutex<AHashMap<WindowId, VecDeque<ObjectId>>>,
+    ui_pointer_activity: Mutex<AHashMap<WindowId, UiPointerSnapshot>>,
+    ui_pointer_queues: Mutex<AHashMap<WindowId, VecDeque<UiPointerSnapshot>>>,
     pointer_seq: AtomicU64,
     sources: Mutex<AHashMap<ObjectId, DragState>>,
     pending_drops: Mutex<AHashMap<u64, PendingDrop>>,
@@ -190,27 +198,38 @@ impl WinitDndShared {
             .insert(window_id, (seat.id(), seq));
     }
 
-    /// Record the seat for a pointer WindowEvent about to be queued for the UI.
+    /// Record the seat and current left-press serial for a pointer WindowEvent
+    /// about to be queued for the UI. The snapshot cannot be overwritten by a
+    /// later release/re-press arriving in the same Wayland batch.
     pub(crate) fn record_ui_pointer_event(&self, window_id: WindowId, seat: &WlSeat) {
+        let snapshot = {
+            let pointer = self.pointer.lock().unwrap();
+            let serial = pointer
+                .get(&(window_id, seat.id()))
+                .filter(|press| press.down)
+                .map(|press| press.serial);
+            UiPointerSnapshot { seat: seat.id(), serial }
+        };
         self.ui_pointer_queues
             .lock()
             .unwrap()
             .entry(window_id)
             .or_default()
-            .push_back(seat.id());
+            .push_back(snapshot);
     }
 
     /// Called by the winit event loop right before a pointer WindowEvent is
-    /// delivered to the application; this is the seat the UI is reacting to.
+    /// delivered to the application; this is the seat/serial the UI is
+    /// reacting to.
     pub(crate) fn note_ui_pointer_event_delivered(&self, window_id: WindowId) {
-        let seat = self
+        let snapshot = self
             .ui_pointer_queues
             .lock()
             .unwrap()
             .get_mut(&window_id)
             .and_then(|queue| queue.pop_front());
-        if let Some(seat) = seat {
-            self.ui_pointer_activity.lock().unwrap().insert(window_id, seat);
+        if let Some(snapshot) = snapshot {
+            self.ui_pointer_activity.lock().unwrap().insert(window_id, snapshot);
         }
     }
 
@@ -237,7 +256,7 @@ impl WinitDndShared {
             return Err(StartDragError::PayloadTooLarge);
         }
         let (seat_id, serial) = {
-            let ui_seat = self.ui_pointer_activity.lock().unwrap().get(&window_id).cloned();
+            let ui_snapshot = self.ui_pointer_activity.lock().unwrap().get(&window_id).cloned();
             let raw_seat = self
                 .pointer_activity
                 .lock()
@@ -245,23 +264,34 @@ impl WinitDndShared {
                 .get(&window_id)
                 .map(|(seat, _)| seat.clone());
             let pointer = self.pointer.lock().unwrap();
-            let preferred = ui_seat
-                .or(raw_seat)
-                .and_then(|seat| {
+            if let Some(snapshot) = ui_snapshot {
+                // The UI is reacting to a specific pointer event. Only its
+                // snapshotted serial is valid; never borrow a later press.
+                let serial = snapshot.serial.ok_or(StartDragError::NoPointerButton)?;
+                let press = pointer
+                    .get(&(window_id, snapshot.seat.clone()))
+                    .ok_or(StartDragError::NoPointerButton)?;
+                if !press.down || press.serial != serial {
+                    return Err(StartDragError::NoPointerButton);
+                }
+                (snapshot.seat, serial)
+            } else {
+                let preferred = raw_seat.and_then(|seat| {
                     pointer
                         .get(&(window_id, seat.clone()))
                         .filter(|press| press.down)
                         .map(|press| (seat, press.serial))
                 });
-            preferred
-                .or_else(|| {
-                    pointer
-                        .iter()
-                        .filter(|((wid, _), press)| *wid == window_id && press.down)
-                        .max_by_key(|(_, press)| press.seq)
-                        .map(|((_, seat), press)| (seat.clone(), press.serial))
-                })
-                .ok_or(StartDragError::NoPointerButton)?
+                preferred
+                    .or_else(|| {
+                        pointer
+                            .iter()
+                            .filter(|((wid, _), press)| *wid == window_id && press.down)
+                            .max_by_key(|(_, press)| press.seq)
+                            .map(|((_, seat), press)| (seat.clone(), press.serial))
+                    })
+                    .ok_or(StartDragError::NoPointerButton)?
+            }
         };
         let Some(device_id) = self.seat_devices.get(&seat_id).cloned() else {
             return Err(StartDragError::Unsupported);
