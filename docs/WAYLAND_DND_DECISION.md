@@ -26,7 +26,7 @@
    继续控制**拖出所有窗口后释放**是否 tear-off；默认 `off` 时拖到已有窗口
    仍完成迁移，拖到窗口外不新建窗口。
 3. **实测覆盖**（headless Mutter / GNOME 42.9）：
-   - `scripts/e2e_wayland_native_tab_dnd.sh`：**21 PASS / 0 FAIL**
+   - `scripts/e2e_wayland_native_tab_dnd.sh`：**22 PASS / 0 FAIL**
      - 跨窗口：`window-1` 拖到 `window-2`（经真实 `--window` single-instance
        IPC 开第二窗）→ `start` → `target=window-2 enter` → `drop` →
        `moved tab into window=window-2 panes=2` → `source finished`；
@@ -144,7 +144,7 @@ cargo test -p xtervo-app --bin xtervo --offline wayland_dnd wayland_native_tab_d
 ./scripts/e2e_tab_tearoff.sh
 ```
 
-证据目录（gitignored `.logs/`）：`e2e-wayland-native-tab-dnd`（21 PASS）、
+证据目录（gitignored `.logs/`）：`e2e-wayland-native-tab-dnd`（22 PASS）、
 `e2e-old-dnd-fallback`（4 PASS）、`tab-tearoff-*`。长测/内存门禁记录见
 `docs/VERIFICATION.md`。
 

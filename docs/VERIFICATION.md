@@ -171,7 +171,7 @@ cargo build -p xtervo-app --bin xtervo --offline
 ./scripts/e2e_tab_tearoff.sh                         # X11 回归
 ```
 
-判定（2026-12-15，host headless Mutter 42.9）：原生 e2e **21 PASS / 0 FAIL**：
+判定（2026-12-15，host headless Mutter 42.9）：原生 e2e **22 PASS / 0 FAIL**：
 `[dnd] start source=window-1` → `[dnd] target=window-2 enter` → `[dnd] drop
 target=window-2 source=window-1 tab_key=K` → `[ui] moved tab into
 window=window-2 panes=2` → `[dnd] source=window-1 finished`；roundtrip 回到
