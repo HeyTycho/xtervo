@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+- **0.7.0 发布门禁**：app 全量单测 **888 passed / 2 ignored**；原生 Wayland DnD
+  e2e 四家 headless 合成器 **GNOME 42.9 22 PASS、GNOME 46.0 22 PASS、sway 1.7
+  21 PASS、KWin 6.6.4 21 PASS**；15m soak **PASS**（909s，fatal=0，线程
+  112→112 / FD 120→120；RSS/PSS 增长为 WARN 启发式）。证据见
+  `docs/VERIFICATION.md`、`docs/evidence/dnd-matrix-2026-12-15/`。
+
 - 彩色字形 Slice D（分支 `agent/colr-slice-d`）：在共享
   `render-wgpu::color` 光栅器上新增 **COLR v1 paint graph** 与 OpenType
   **`SVG ` 表** 彩色字形；CPU/GPU 共用同一输出并沿用现有惰性 RGBA color
@@ -55,13 +63,21 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   实现（已由上方 Slice D 补齐）；GPU 非 PNG 原始 32-bit CBDT/CBLC、sbix
   JPEG/TIFF 未验证；CPU/GPU 位图解码独立不保证逐字节一致；CPAL 仅 palette 0。
 
-- Wayland Tab 拖出近似 tear-off（实验，默认关）：新增
-  `wayland_tab_drag_out = "off" | "single" | "always"`。默认/多窗口保持
-  `Move Tab to New Window` 命令路径；`single` 仅在单窗口时把窗口外释放
-  复用既有迁移事务新建窗口，`always` 为实验项且不能拖入已有窗口。**不是
-  原生 DnD**：原生跨窗口 DnD 仍受 winit 0.30.13 / Slint 1.18.1 上游限制，
-  取证、合成器矩阵与 revisit 条件见 `docs/WAYLAND_DND_DECISION.md`；
-  新增 `scripts/e2e_wayland_tab_drag_out.sh`（headless Mutter）。
+- **原生 Wayland 跨窗口 Tab DnD**（默认开启 `wayland_native_tab_drag = true`）：
+  通过 vendored `third_party/winit`（winit 0.30.13）最小补丁直接实现
+  `wl_data_device` v3 source + destination（**未修改 Slint**；raw wayland-client，
+  无 sctk data_offer 引用环）。每进程 nonce + 每拖拽一次性 MIME/token；进入目标
+  只匹配同一 device 上的活动本地 source 并绑定 `source_drag_id`，Drop 一次性
+  消费；源写强制 `O_NONBLOCK` 有界（1500ms/64KiB）；目标仅在读到的字节与源
+  payload 逐字节一致、目标窗口未关闭且源事务存在时才 `finish` 并发 Drop；
+  失败/取消/关窗走 `Failed`，不迁移、不误 tear-off。`wayland_tab_drag_out =
+  "off" | "single" | "always"` 控制拖出所有窗口释放是否新建窗口（默认 off）。
+  四家 headless 合成器实测：GNOME 42.9 / GNOME 46.0 各 22 PASS、sway 1.7 /
+  KWin 6.6.4 各 21 PASS（`scripts/e2e_wayland_native_tab_dnd.sh`、
+  `e2e_wayland_sway_tab_dnd.sh`、`e2e_wayland_kwin_tab_dnd.sh`）；关闭开关回退
+  旧近似路径（`scripts/e2e_wayland_tab_drag_out.sh` 4 PASS）。边界：仅同进程、
+  Esc 与窗口外取消共享 `cancelled`、`xdg_toplevel_drag_v1` 跟手未接、物理桌面
+  输入未测；详见 `docs/WAYLAND_DND_DECISION.md`。
 
 - GPU-native 文字新增**可选**主字体 ASCII 连字 shaping（默认关闭，
   `XTERVO_GPU_LIGATURES=1` 开启）。用 HarfBuzz port `harfrust` 按
