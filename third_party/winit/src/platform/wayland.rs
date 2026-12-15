@@ -147,8 +147,11 @@ pub mod dnd {
         Motion { x: f64, y: f64 },
         Leave,
         Drop { x: f64, y: f64, data: Vec<u8> },
-        Cancelled,
-        Finished,
+        /// Transfer/write/read failed for the given source drag (or destination
+        /// when `drag_id` is `None`). No tab migration or tear-off is performed.
+        Failed { drag_id: Option<u64> },
+        Cancelled { drag_id: u64 },
+        Finished { drag_id: u64 },
     }
 
     /// Callback registered per window.
@@ -182,12 +185,15 @@ pub mod dnd {
     pub trait WindowExtWaylandDragAndDrop {
         /// Register or clear the destination handler and the single accepted MIME type.
         fn set_dnd_handler(&self, mime_type: &str, handler: Option<DndHandler>);
-        /// Start a native Wayland drag from this window using its latest left-button serial.
+        /// Enable/disable receiving drag offers on this window.
+        fn set_dnd_enabled(&self, enabled: bool);
+        /// Start a native Wayland drag from this window using its latest left-button
+        /// serial; returns the unique drag id carried by source events.
         fn start_tab_drag(
             &self,
             mime_type: &str,
             payload: &[u8],
-        ) -> Result<(), StartDragError>;
+        ) -> Result<u64, StartDragError>;
     }
 
     impl WindowExtWaylandDragAndDrop for Window {
@@ -200,11 +206,20 @@ pub mod dnd {
             let _ = (mime_type, handler);
         }
 
+        fn set_dnd_enabled(&self, enabled: bool) {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                window.set_dnd_enabled(enabled);
+                return;
+            }
+            let _ = enabled;
+        }
+
         fn start_tab_drag(
             &self,
             mime_type: &str,
             payload: &[u8],
-        ) -> Result<(), StartDragError> {
+        ) -> Result<u64, StartDragError> {
             #[cfg(wayland_platform)]
             if let crate::platform_impl::Window::Wayland(window) = &self.window {
                 return window.start_tab_drag(mime_type, payload);

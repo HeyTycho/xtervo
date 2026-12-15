@@ -2032,6 +2032,7 @@ fn tabby_config_path() -> std::path::PathBuf {
 
 /// 界面文案二选一：`lang == "zh"` 用中文，否则英文（未知语言已在 config 层回退）。
 fn save_config_or_status(st: &mut AppState) -> bool {
+    wayland_dnd::sync_native_dnd_enabled(st);
     let result = st.cfg.borrow().save();
     if let Err(error) = &result {
         eprintln!("[config] 保存失败: {error}");
@@ -4421,6 +4422,7 @@ fn apply_external_config_from(st: &mut AppState, old: Config, new_cfg: Config) {
         || old.mcp_destructive != new_cfg.mcp_destructive;
 
     st.cfg.with_mut(|cfg| *cfg = new_cfg);
+    wayland_dnd::sync_native_dnd_enabled(st);
     // 先换运行期权限，再同步 UI；socket supervisor 会自行创建/移除 listener。
     if mcp_changed {
         mcp::apply_config(&st.cfg.borrow());

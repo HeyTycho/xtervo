@@ -202,6 +202,7 @@ impl Window {
             closed: AtomicBool::new(false),
             dnd_mime: Mutex::new(None),
             dnd_handler: Mutex::new(None),
+            dnd_enabled: AtomicBool::new(false),
         };
         let window_requests = Arc::new(window_requests);
         state.window_requests.get_mut().insert(window_id, window_requests.clone());
@@ -250,12 +251,16 @@ impl Window {
         self.window_requests.set_dnd(mime_type, handler);
     }
 
+    pub(crate) fn set_dnd_enabled(&self, enabled: bool) {
+        self.window_requests.set_dnd_enabled(enabled);
+    }
+
     pub(crate) fn start_tab_drag(
         &self,
         mime_type: &str,
         payload: &[u8],
-    ) -> Result<(), StartDragError> {
-        self.dnd.start_drag(
+    ) -> Result<u64, StartDragError> {
+        let drag_id = self.dnd.start_drag(
             self.window_id,
             self.window.wl_surface(),
             &self.queue_handle,
@@ -264,7 +269,7 @@ impl Window {
         )?;
         self.connection.flush().map_err(|_| StartDragError::Wayland)?;
         self.event_loop_awakener.ping();
-        Ok(())
+        Ok(drag_id)
     }
 
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
@@ -770,6 +775,9 @@ pub struct WindowRequests {
 
     /// Per-window Wayland DnD callback.
     dnd_handler: Mutex<Option<DndHandler>>,
+
+    /// Whether receiving Wayland DnD offers is enabled for this window.
+    dnd_enabled: AtomicBool,
 }
 
 impl std::fmt::Debug for WindowRequests {
@@ -802,6 +810,14 @@ impl WindowRequests {
 
     pub(crate) fn dnd_mime(&self) -> Option<String> {
         self.dnd_mime.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_dnd_enabled(&self, enabled: bool) {
+        self.dnd_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn dnd_enabled(&self) -> bool {
+        self.dnd_enabled.load(Ordering::Relaxed)
     }
 }
 

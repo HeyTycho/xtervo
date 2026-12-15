@@ -5,8 +5,9 @@ Wayland-only drag-and-drop bridge added by xtervo:
 
 - `src/platform/wayland.rs`: public `dnd` module (`DndEvent`,
   `WindowExtWaylandDragAndDrop`, `set_dnd_handler`, `start_tab_drag`);
-- `src/platform_impl/linux/wayland/dnd.rs`: `wl_data_device` source +
-  destination bridge built on smithay-client-toolkit 0.19.2;
+- `src/platform_impl/linux/wayland/dnd.rs`: raw wayland-client v3
+  `wl_data_device` source + destination bridge (bounded non-blocking pipe I/O,
+  per-device target state, no sctk data-device ownership cycles);
 - `src/platform_impl/linux/wayland/state.rs`, `window/mod.rs`,
   `seat/pointer/mod.rs`, `mod.rs`: shared state, per-window handler, pointer
   press/release serial capture, and wiring.

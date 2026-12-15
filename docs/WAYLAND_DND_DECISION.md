@@ -8,9 +8,9 @@
 ## 1. 结论
 
 1. **原生 Wayland 跨窗口 Tab 拖拽已实现**：
-   - `third_party/winit`（基于 0.30.13）新增 Wayland `wl_data_device` bridge，
-     通过 sctk 0.19.2 的 `DataDeviceManagerState` / `DragSource` / `DataOffer`
-     共享 winit 自己的 `wl_display`、seat、queue 和 pointer serial；
+   - `third_party/winit`（基于 0.30.13）新增 Wayland `wl_data_device` v3 bridge，
+     直接使用 winit 自己的 `wayland-client` 连接/queue/seat/pointer serial
+     （不经过 sctk data_device_manager，避开其 offer 引用环）；
    - **未修改 Slint**：xtervo 通过 `WinitWindowAccessor::with_winit_window`
      直接调用补丁暴露的 `WindowExtWaylandDragAndDrop::start_tab_drag`；
    - 同进程 xtervo 窗口之间使用每进程随机 nonce 的私有 MIME
@@ -39,24 +39,29 @@
 
 - `.cargo/config.toml` 用 `[patch.crates-io] winit = { path = "third_party/winit" }`
   同时覆盖 Slint 的 winit 0.30.2 依赖与 xterxo 自身；
-- 新模块 `src/platform_impl/linux/wayland/dnd.rs`：
-  - `WinitState::new` 绑定 `wl_data_device_manager`，为每个 seat 创建
-    `DataDevice`；
+- 新模块 `src/platform_impl/linux/wayland/dnd.rs`（raw wayland-client）：
+  - `WinitState::new` 只绑定 **v3** `wl_data_device_manager`（`3..=3`；v1/v2
+    返回 `Unsupported`，回退旧 Slint 拖拽路径），为每个 seat 创建独立
+    `wl_data_device`；
   - pointer 处理记录左键 press/release 的 seat + serial + down；
-  - `WinitDndShared::start_drag` 创建 `DragSource`，用当前 left-button serial 和
-    窗口 `wl_surface` 调 `start_drag`，把 payload 存在 source map；
-  - `DataSourceHandler::send_request` 写 payload 到 pipe；`cancelled` /
-    `dnd_finished` 向源窗口 handler 发 `Cancelled` / `Finished`；
-  - 目标端 `DataDeviceHandler` / `DataOfferHandler`：只接受窗口注册的私有
-    MIME，`enter` 时 `accept_mime_type` + `set_actions(Move, Move)`；`drop` 时
-    `receive`，读线程读完（≤64 KiB）后调 `offer.finish()` 并向目标窗口发
-    `Drop { data, x, y }`；
-  - 事件回调在每窗口 `WindowRequests` 上注册，source 事件发给源窗口，
-    destination 事件发给指针所在窗口；
+  - `WinitDndShared::start_drag` 创建 `wl_data_source`，用当前 left-button
+    serial 和窗口 `wl_surface` 调 `start_drag`，分配唯一递增 `drag_id` 并保存
+    payload/source（finished source 在下次启动时清理 destroy）；
+  - source 事件：`send` 在后台线程中用非阻塞 + 1500ms 超时写 pipe（≤64 KiB），
+    失败发 `Failed { drag_id: Some(id) }`；`cancelled`/`dnd_finished` 发
+    `Cancelled { drag_id }` / `Finished { drag_id }`；
+  - 目标端按 `wl_data_device`（seat）保存各自 target/offer/pending offer，
+    只接受窗口注册且启用的私有 MIME；`enter` accept+set_actions Move；`drop`
+    创建非阻塞 pipe、`receive` + `finish` + destroy offer，后台线程在
+    1500ms 内有界读取（≤64 KiB）成功后发 `Drop { data, x, y }`，超时/超长/读错
+    发 `Failed { drag_id: None }`（不投递 Drop）；`selection` offer 立即
+    destroy，不保留引用环；
+  - 事件回调在每窗口 `WindowRequests` 上注册（含 `dnd_enabled` gate），source
+    事件发给源窗口，destination 事件发给指针所在窗口；
 - 公开 API（`winit::platform::wayland::dnd`）：
-  - `DndEvent::{Enter, Motion, Leave, Drop, Cancelled, Finished}`
+  - `DndEvent::{Enter, Motion, Leave, Drop, Failed { drag_id: Option<u64> }, Cancelled { drag_id }, Finished { drag_id }}`
   - `DndHandler = Arc<dyn Fn(DndEvent) + Send + Sync>`
-  - `WindowExtWaylandDragAndDrop::{set_dnd_handler, start_tab_drag}`
+  - `WindowExtWaylandDragAndDrop::{set_dnd_handler, set_dnd_enabled, start_tab_drag -> Result<u64, _>}`
   - `StartDragError::{Unsupported, NoPointerButton, PayloadTooLarge, Wayland}`
 - 补丁只改 Wayland 后端；X11 后端不编译/不触及，`set_dnd_handler` 在 X11 无操作，
   `start_tab_drag` 返回 `Unsupported`。
@@ -70,9 +75,13 @@
   UI 清除本窗口拖拽态（ghost/插入线/拖拽下标），后续由 Wayland 事件驱动；
 - 目标窗口 `Drop`：解析 payload；同窗口 → noop；跨窗口 → 调既有
   `move_tab_to_window(source, target, tab_key, false)`；
-- 源窗口 `Cancelled`：按 `wayland_tab_drop_route(mode, true, tabs, windows)`
-  决定是否 `move_tab_to_new_window`（沿用旧 `single`/`always` 语义）；
-- 源窗口 `Finished`：仅清理 active map（迁移由目标 Drop 完成，避免多开窗口）；
+- 源窗口 `Cancelled { drag_id }`：通过 winit drag_id 找到本笔事务；若尚未
+  Finished/消费，删除事务并按 `wayland_tab_drop_route(mode, true, tabs, windows)`
+  决定是否 `move_tab_to_new_window`；Finished 之后迟到的 cancelled 只记录、不
+  tear-off；
+- 源窗口 `Finished { drag_id }`：标记事务 finished 但**保留**供目标读线程稍后
+  投递的 Drop 一次性消费；5s 无 Drop 后延迟清理（迁移由目标 Drop 完成，避免
+  多开窗口）；`Failed` 只清理事务、不迁移、不 tear-off；
 - `wayland_tab_drag_out` 旧近似路径在 `wayland_native_tab_drag=false` 时保持原样。
 
 ## 3. 配置与行为
@@ -150,3 +159,6 @@ cargo test -p xtervo-app --bin xtervo --offline wayland_dnd wayland_native_tab_d
 6. **维护成本**：`third_party/winit` 是 vendored 补丁（Apache-2.0），升级 winit
    或 Slint 时需重新应用/迁移；补丁范围仅 Wayland 后端新增文件/接线，X11 路径
    不变。
+7. **协议版本**：需要 compositor 提供 `wl_data_device_manager` v3（Mutter 42+、
+   KWin/ sway 现代版本均提供）；v1/v2 时 bridge 返回 Unsupported 并回退旧
+   Slider 拖拽/近似路径，不会接管手势。
