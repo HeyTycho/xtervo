@@ -27,7 +27,8 @@
    窗口内重排/近似路径）。`wayland_tab_drag_out = "off" | "single" | "always"`
    继续控制**拖出所有窗口后释放**是否 tear-off；默认 `off` 时拖到已有窗口
    仍完成迁移，拖到窗口外不新建窗口。
-3. **实测覆盖**（headless Mutter / GNOME 42.9）：
+3. **实测覆盖**（host headless Mutter 42.9 + Ubuntu 24.04 KVM guest headless
+   GNOME Shell 46.0；均 22 PASS / 0 FAIL / 0 SKIP）：
    - `scripts/e2e_wayland_native_tab_dnd.sh`：**22 PASS / 0 FAIL**
      - 跨窗口：`window-1` 拖到 `window-2`（经真实 `--window` single-instance
        IPC 开第二窗）→ `start` → `target=window-2 enter` → `drop` →
@@ -36,6 +37,11 @@
      - tear-off：`single` 下拖出窗口外释放 → `cancelled -> tear-off`；
      - 默认 `off`：拖出窗口外不 tear-off；
      - 关闭 `wayland_native_tab_drag=false`：不启动原生 drag，回退旧近似日志路径。
+   - **GNOME 46**（Ubuntu 24.04.5，GNOME Shell 46.0 headless + Mutter
+     RemoteDesktop 注入）：cell=9x19，标定 Tab=(385,164)、plus=(463,164)
+     后同一脚本 **22 PASS**；据此修正 e2e 指针归位（避免 GNOME 46 左上 hot
+     corner 打开 overview）与首个窗口首击重试，host GNOME 42.9 复测仍 22 PASS；
+     证据 `docs/evidence/dnd-matrix-2026-12-15/`；
    - 旧近似回归（显式关 native）：`scripts/e2e_wayland_tab_drag_out.sh` 4/4 PASS；
    - X11 回归：`scripts/e2e_tab_tearoff.sh` PASS（shell PID 不变，窗口数=2）。
 
@@ -166,7 +172,9 @@ cargo test -p xtervo-app --bin xtervo --offline -- wayland_
 `9be8ba75cd035dadd0b19cb25b3765eefdc13bf2b7df953aa6330f519f12ffd7`）、
 `e2e-legacy-main5.log`（4 PASS）、`e2e-x11-main5.log`（PASS）、
 `soak-dnd-main5-15m/report.md`（15m PASS 909s；线程 112→112、FD 120→120；
-RSS/PSS 增长标注 WARN 启发式）。Codex 最新完成复审 #6 为 96/100，
+RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
+`docs/evidence/dnd-matrix-2026-12-15/`（GNOME 42.9 + GNOME Shell 46.0 各
+22 PASS）。Codex 最新完成复审 #6 为 96/100，
 唯一剩余 P1（UI seat 快照可能借用后续 serial）已在 `f2efa10` 修复；
 针对 `a9f16cd` 的复审 #7 因 Codex 额度限制（15:02 恢复）尚未生成。
 长测/内存门禁与详细证据见 `docs/VERIFICATION.md`。
@@ -183,10 +191,12 @@ RSS/PSS 增长标注 WARN 启发式）。Codex 最新完成复审 #6 为 96/100�
 3. **`xdg_toplevel_drag_v1` 未接入**：tear-off 新窗口位置由合成器决定，不跟手。
    协议在 KWin 6+/sway 1.11+/GNOME 48+ 可用，GNOME 42/46 不支持；后续可作为
    可选增强（不阻塞 core DnD）。
-4. **合成器矩阵**：目前真机 e2e 在 host headless Mutter 42.9 完成；GNOME 46 /
-   KWin / sway 的完整物理/Wayland 手测尚未补齐（sway 的 wl_data_device core
-   支持，但本机 Debian sway 1.7 无指针注入，需额外虚拟指针工具）。KDE/KWin 的
-   IME 行仍为 SKIP（与 DnD 无关）。
+4. **合成器矩阵**：已在 host headless Mutter 42.9 与 Ubuntu 24.04 KVM guest
+   headless GNOME Shell 46.0 完成完整 e2e（均 22 PASS）。KWin / sway 的物理
+   DnD 仍未测：Debian 12 sway 1.7 guest 无 `/dev/uinput` 且无 virtual-pointer
+   指针注入工具（`ydotool` 不可用）；Fedora 42 KWin 6.6.4 headless `--virtual`
+   无虚拟指针/键盘协议与输入设备；物理桌面输入未覆盖。KDE/KWin 的 IME 行仍为
+   SKIP（与 DnD 无关）。
 5. **不实现文件 DnD / 跨应用传输**：MIME 只服务 xterxo tab（每进程 nonce +
    每拖拽一次性 token，destination 只接受匹配活动本地 source 完整 MIME 的
    offer，Drop 绑定本地 source_drag_id 与一次性事务）；外部应用不会收到

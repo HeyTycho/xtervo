@@ -171,7 +171,7 @@ cargo build -p xtervo-app --bin xtervo --offline
 ./scripts/e2e_tab_tearoff.sh                         # X11 回归
 ```
 
-判定（2026-12-15，host headless Mutter 42.9）：原生 e2e **22 PASS / 0 FAIL**：
+判定（2026-12-15，host headless Mutter 42.9 + Ubuntu 24.04 KVM guest GNOME Shell 46.0 headless）：两家原生 e2e 均 **22 PASS / 0 FAIL / 0 SKIP**：
 `[dnd] start source=window-1` → `[dnd] target=window-2 enter` → `[dnd] drop
 target=window-2 source=window-1 tab_key=K` → `[ui] moved tab into
 window=window-2 panes=2` → `[dnd] source=window-1 finished`；roundtrip 回到
@@ -179,7 +179,26 @@ window=window-2 panes=2` → `[dnd] source=window-1 finished`；roundtrip 回到
 与 `off` / `disabled` 断言通过。X11 `e2e_tab_tearoff.sh` 断言窗口数=2、
 shell PID 未重启、源内容保留。边界：仅同进程；Esc 取消与拖出窗口外共享
 `cancelled`（默认 off 安全，显式 single/always 会 tear-off）；合成器
-`xdg_toplevel_drag_v1` 跟手未接；GNOME 46/KWin/sway 物理矩阵待补。
+`xdg_toplevel_drag_v1` 跟手未接。
+
+GNOME 46（Ubuntu 24.04.5，GNOME Shell 46.0，KVM guest `xtervo-ime` SSH 2222，
+`gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800`，
+`org.gnome.Mutter.RemoteDesktop` 指针注入）实测：
+- cell=9x19（host 为 9x22），标定 `XTERVO_E2E_TAB_X=385
+  XTERVO_E2E_TAB_Y=164 XTERVO_E2E_PLUS_X=463 XTERVO_E2E_PLUS_Y=164`
+  后运行同一脚本，**22 PASS / 0 FAIL / 0 SKIP**；
+- 修正两处注入兼容性并已回灌脚本：指针归位从左上角
+  `(-20000,-20000)` 改为右下角 `(20000,20000)`（GNOME 46 左上角 hot corner
+  会打开 overview 吞掉后续点击/拖拽）；`ensure_two_tabs` 首击未出现 `tabs=2`
+  时等待后重试一次（GNOME 46 首个窗口首击可能只激活窗口）；修正后 host
+  GNOME 42.9 复测仍 **22 PASS**；
+- 证据：`docs/evidence/dnd-matrix-2026-12-15/`（`gnome46-run.log`、
+  `gnome46-cross.log`、`mutter42-host-run.log` 等）。
+
+仍未测：KWin / sway 物理矩阵——KVM 中 Debian 12 sway 1.7 guest 无
+`/dev/uinput` 且无 virtual-pointer 指针注入工具（`ydotool` 不可用）；Fedora
+42 KWin 6.6.4 headless `--virtual` 无虚拟指针/键盘协议与输入设备；物理桌面
+输入未覆盖。
 
 最终代码/证据（2026-12-15，commit `a9f16cd`，`dist/xtervo-dnd-main5`
 sha256 `9be8ba75cd035dadd0b19cb25b3765eefdc13bf2b7df953aa6330f519f12ffd7`）：

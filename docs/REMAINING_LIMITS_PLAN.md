@@ -88,7 +88,7 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   决定）；GNOME 42/46 不支持该协议。完整证据与合成器矩阵见
   [`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md)。
 - 验证：`scripts/e2e_wayland_native_tab_dnd.sh`（headless Mutter）
-  21 PASS 覆盖跨窗口 drop、roundtrip 同窗口、tear-off、默认 off 与关闭开关
+  22 PASS 覆盖跨窗口 drop、roundtrip 同窗口、tear-off、默认 off 与关闭开关；GNOME 46 headless 同脚本 22 PASS（证据 docs/evidence/dnd-matrix-2026-12-15）
   回退；`scripts/e2e_wayland_tab_drag_out.sh`（显式关 native）4 PASS 覆盖
   旧近似；X11 `e2e_tab_tearoff` PASS；`e2e_tab_pin_drag` 回归同窗口排序。
 - X11 装饰 frame 精确命中仍是 P2（与 Wayland 路径无关）。

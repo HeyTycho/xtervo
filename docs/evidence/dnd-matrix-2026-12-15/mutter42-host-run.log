@@ -1,0 +1,30 @@
+== case cross (native Wayland drag into existing window) ==
+PASS: cross: 启动原生 Wayland drag source
+PASS: cross: 指针 enter 目标窗口 window-2
+PASS: cross: Wayland drop 到 window-2
+PASS: cross: Tab 迁移到 window-2（panes=2，未重启）
+PASS: cross: source 收到 dnd_finished
+== case roundtrip (drag out then back into source, single tear-off enabled) ==
+PASS: roundtrip: 回到源窗口收到 enter
+PASS: roundtrip: 同窗口 drop 标记 noop
+PASS: roundtrip: source 收到 finished
+PASS: roundtrip: 同窗口释放不 tear-off
+PASS: roundtrip: 未迁移到其它窗口
+== case tearoff (wayland_tab_drag_out / native=1) ==
+PASS: tearoff: 启动原生 drag
+PASS: tearoff: 窗口外释放触发 source cancelled
+PASS: tearoff: tear-off 迁移到新窗口
+PASS: tearoff: 日志记录 cancelled → tear-off
+== case off (wayland_tab_drag_out / native=1) ==
+PASS: off: 启动原生 drag
+PASS: off: 窗口外释放触发 source cancelled
+PASS: off: 默认 off 明确不 tear-off
+PASS: off: 未创建第二窗口
+== case disabled (wayland_tab_drag_out / native=0) ==
+PASS: disabled: 关闭开关后目标窗口 DnD 接收 gate=false
+PASS: disabled: 开关关闭后不启动原生 drag
+PASS: disabled: 原生关闭后走旧近似路径，默认不 tear-off
+PASS: disabled: 未创建第二窗口
+
+结果：PASS=22 FAIL=0 SKIP=0
+证据：/home/yt/AIworkspace/xtervo/.tmp/dnd-e2e-main6-host（gnome-shell.log / *.log）

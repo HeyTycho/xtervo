@@ -192,7 +192,7 @@ fds     27 恒定
 
 ## 5. 本轮明确不做
 
-- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 直接依赖（Wayland DnD 使用 vendored winit 自带的 sctk）；
+- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 直接依赖（Wayland DnD 使用 vendored winit 的 raw wayland-client v3 bridge）；
 - 不实现原生 Wayland 剪贴板（`wl_data_device` 需要窗口/seat/serial 集成，
   且 GNOME 不提供 data-control）；
 - 文件/跨应用 Wayland DnD 仍不做；Tab 跨窗口 DnD 通过 `third_party/winit` 补丁实现（见 `WAYLAND_DND_DECISION.md`）；

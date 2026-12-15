@@ -86,8 +86,9 @@ session = dbus.Interface(bus.get_object("org.gnome.Mutter.RemoteDesktop", path),
                          "org.gnome.Mutter.RemoteDesktop.Session")
 session.Start(); time.sleep(0.4)
 def move(x, y):
-    session.NotifyPointerMotionRelative(-20000.0, -20000.0); time.sleep(0.1)
-    session.NotifyPointerMotionRelative(float(x), float(y)); time.sleep(0.15)
+    # Move to bottom-right (no GNOME hot corner), then relative delta to target.
+    session.NotifyPointerMotionRelative(20000.0, 20000.0); time.sleep(0.1)
+    session.NotifyPointerMotionRelative(float(x - 1279.0), float(y - 799.0)); time.sleep(0.15)
 def click(x, y):
     move(x, y); session.NotifyPointerButton(272, True); time.sleep(0.12)
     session.NotifyPointerButton(272, False); time.sleep(0.5)
@@ -169,6 +170,10 @@ stop_app() {
 
 ensure_two_tabs() { # <log> <name>
     local log=$1 name=$2
+    inject "$log" click "$PLUS_X" "$PLUS_Y"
+    if wait_log "$log" 'tabs=2' 4; then return 0; fi
+    # 某些合成器（GNOME 46）首个窗口首击可能只激活窗口；重试一次。
+    sleep 0.6
     inject "$log" click "$PLUS_X" "$PLUS_Y"
     if wait_log "$log" 'tabs=2' 4; then return 0; fi
     return 1
