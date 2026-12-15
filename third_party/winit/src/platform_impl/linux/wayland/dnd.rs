@@ -49,13 +49,14 @@ const MAX_DND_PAYLOAD: usize = 64 * 1024;
 const PIPE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 struct PointerPress {
-    seat_id: ObjectId,
     serial: u32,
     down: bool,
+    seq: u64,
 }
 
 struct DragState {
     drag_id: u64,
+    device_id: ObjectId,
     mime: String,
     payload: Vec<u8>,
     source: WlDataSource,
@@ -85,10 +86,7 @@ struct OfferMeta {
 
 pub(crate) enum DndCompletion {
     ReadDone {
-        drag_id: u64,
-        x: f64,
-        y: f64,
-        source_drag_id: u64,
+        drop_id: u64,
         result: Result<Vec<u8>, ()>,
     },
     WriteDone {
@@ -98,8 +96,14 @@ pub(crate) enum DndCompletion {
 }
 
 struct PendingDrop {
+    drop_id: u64,
     offer: WlDataOffer,
     target_handler: Option<DndHandler>,
+    x: f64,
+    y: f64,
+    source_drag_id: u64,
+    read_result: Option<Result<Vec<u8>, ()>>,
+    write_result: Option<bool>,
 }
 
 pub(crate) struct WinitDndShared {
@@ -107,11 +111,13 @@ pub(crate) struct WinitDndShared {
     seat_devices: AHashMap<ObjectId, ObjectId>,
     devices: Mutex<AHashMap<ObjectId, DeviceRuntime>>,
     offers: Mutex<AHashMap<ObjectId, OfferMeta>>,
-    pointer: Mutex<AHashMap<WindowId, PointerPress>>,
+    pointer: Mutex<AHashMap<(WindowId, ObjectId), PointerPress>>,
+    pointer_seq: AtomicU64,
     sources: Mutex<AHashMap<ObjectId, DragState>>,
     pending_drops: Mutex<AHashMap<u64, PendingDrop>>,
     completion_tx: Sender<DndCompletion>,
     next_drag_id: AtomicU64,
+    next_drop_id: AtomicU64,
 }
 
 impl WinitDndShared {
@@ -149,10 +155,12 @@ impl WinitDndShared {
             devices: Mutex::new(devices),
             offers: Mutex::new(AHashMap::default()),
             pointer: Mutex::new(AHashMap::default()),
+            pointer_seq: AtomicU64::new(1),
             sources: Mutex::new(AHashMap::default()),
             pending_drops: Mutex::new(AHashMap::default()),
             completion_tx,
             next_drag_id: AtomicU64::new(1),
+            next_drop_id: AtomicU64::new(1),
         })
     }
 
@@ -163,21 +171,18 @@ impl WinitDndShared {
         serial: u32,
         down: bool,
     ) {
+        let key = (window_id, seat.id());
         let mut pointer = self.pointer.lock().unwrap();
         if down {
-            pointer.insert(
-                window_id,
-                PointerPress { seat_id: seat.id(), serial, down: true },
-            );
-        } else if let Some(press) = pointer.get_mut(&window_id) {
-            if press.seat_id == seat.id() {
-                press.down = false;
-            }
+            let seq = self.pointer_seq.fetch_add(1, Ordering::Relaxed);
+            pointer.insert(key, PointerPress { serial, down: true, seq });
+        } else if let Some(press) = pointer.get_mut(&key) {
+            press.down = false;
         }
     }
 
     pub(crate) fn remove_window(&self, window_id: WindowId) {
-        self.pointer.lock().unwrap().remove(&window_id);
+        self.pointer.lock().unwrap().retain(|(wid, _), _| *wid != window_id);
     }
 
     pub(crate) fn start_drag(
@@ -197,11 +202,12 @@ impl WinitDndShared {
         }
         let (seat_id, serial) = {
             let pointer = self.pointer.lock().unwrap();
-            let press = pointer.get(&window_id).ok_or(StartDragError::NoPointerButton)?;
-            if !press.down {
-                return Err(StartDragError::NoPointerButton);
-            }
-            (press.seat_id.clone(), press.serial)
+            let (seat_id, press) = pointer
+                .iter()
+                .filter(|((wid, _), press)| *wid == window_id && press.down)
+                .max_by_key(|(_, press)| press.seq)
+                .ok_or(StartDragError::NoPointerButton)?;
+            (seat_id.1.clone(), press.serial)
         };
         let Some(device_id) = self.seat_devices.get(&seat_id).cloned() else {
             return Err(StartDragError::Unsupported);
@@ -223,6 +229,7 @@ impl WinitDndShared {
             key,
             DragState {
                 drag_id,
+                device_id: device_id.clone(),
                 mime: mime.to_string(),
                 payload: payload.to_vec(),
                 source,
@@ -467,7 +474,10 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                         if !mime.starts_with(prefix) {
                             continue;
                         }
-                        if let Some(drag) = sources.values().find(|drag| drag.mime == mime) {
+                        if let Some(drag) = sources
+                            .values()
+                            .find(|drag| drag.mime == mime && drag.device_id == device_id)
+                        {
                             return Some((mime, drag.drag_id));
                         }
                     }
@@ -558,6 +568,12 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                 };
                 let Some(handler) = window_handler(state, target.window_id) else {
                     destroy_offer(&offer, &state.dnd);
+                    let _ = conn.flush();
+                    let failed_handler = fail_source_drag(&state.dnd, target.source_drag_id);
+                    emit_to(
+                        failed_handler,
+                        DndEvent::Failed { drag_id: Some(target.source_drag_id) },
+                    );
                     return;
                 };
                 let (read_fd, write_fd) = match pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) {
@@ -575,12 +591,19 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                 offer.receive(target.mime.clone(), write_fd.as_fd());
                 drop(write_fd);
                 let source_drag_id = target.source_drag_id;
+                let drop_id = state.dnd.next_drop_id.fetch_add(1, Ordering::Relaxed);
                 let target_handler_outer = handler.clone();
                 state.dnd.pending_drops.lock().unwrap().insert(
-                    source_drag_id,
+                    drop_id,
                     PendingDrop {
+                        drop_id,
                         offer: offer.clone(),
                         target_handler: Some(handler),
+                        x,
+                        y,
+                        source_drag_id,
+                        read_result: None,
+                        write_result: None,
                     },
                 );
                 let tx = state.dnd.completion_tx.clone();
@@ -588,16 +611,10 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     .name("winit-wayland-dnd-read".into())
                     .spawn(move || {
                         let result = read_pipe_bounded(&read_fd);
-                        let _ = tx.send(DndCompletion::ReadDone {
-                            drag_id: source_drag_id,
-                            x,
-                            y,
-                            source_drag_id,
-                            result,
-                        });
+                        let _ = tx.send(DndCompletion::ReadDone { drop_id, result });
                     });
                 if spawn.is_err() {
-                    state.dnd.pending_drops.lock().unwrap().remove(&source_drag_id);
+                    state.dnd.pending_drops.lock().unwrap().remove(&drop_id);
                     destroy_offer(&offer, &state.dnd);
                     let _ = conn.flush();
                     let failed_handler = fail_source_drag(&state.dnd, source_drag_id);
@@ -662,7 +679,7 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
         source: &WlDataSource,
         event: <WlDataSource as Proxy>::Event,
         _data: &(),
-        _conn: &sctk::reexports::client::Connection,
+        conn: &sctk::reexports::client::Connection,
         _qh: &QueueHandle<Self>,
     ) {
         match event {
@@ -671,6 +688,7 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
             }
             wl_data_source::Event::Cancelled => {
                 if let Some(drag) = remove_source(&state.dnd, &source.id()) {
+                    state.abort_pending_for_drag(drag.drag_id, conn);
                     emit_to(
                         drag.handler,
                         DndEvent::Cancelled { drag_id: drag.drag_id },
@@ -691,53 +709,126 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
 }
 
 impl WinitState {
+    pub(crate) fn abort_pending_for_drag(&mut self, drag_id: u64, conn: &sctk::reexports::client::Connection) {
+        let pending: Vec<PendingDrop> = {
+            let mut drops = self.dnd.pending_drops.lock().unwrap();
+            let keys: Vec<u64> = drops
+                .iter()
+                .filter(|(_, p)| p.source_drag_id == drag_id)
+                .map(|(k, _)| *k)
+                .collect();
+            keys.into_iter().filter_map(|key| drops.remove(&key)).collect()
+        };
+        let had_pending = !pending.is_empty();
+        for drop in pending {
+            self.dnd.offers.lock().unwrap().remove(&drop.offer.id());
+            drop.offer.destroy();
+        }
+        if had_pending {
+            let _ = conn.flush();
+        }
+    }
+
+    pub(crate) fn finalize_pending_drop(&mut self, drop_id: u64) {
+        let pending = {
+            let mut drops = self.dnd.pending_drops.lock().unwrap();
+            let Some(drop) = drops.get(&drop_id) else {
+                return;
+            };
+            let read_err = matches!(drop.read_result, Some(Err(())));
+            let ready = read_err
+                || matches!(drop.read_result, Some(Ok(_))) && drop.write_result.is_some();
+            if !ready {
+                return;
+            }
+            drops.remove(&drop_id).expect("pending checked above")
+        };
+        let offer = pending.offer;
+        let connection = self.connection.clone();
+        let success = pending.write_result == Some(true)
+            && matches!(&pending.read_result, Some(Ok(_)));
+        if success {
+            let Some(Ok(data)) = pending.read_result else {
+                return;
+            };
+            self.dnd.offers.lock().unwrap().remove(&offer.id());
+            offer.finish();
+            offer.destroy();
+            if let Some(connection) = connection.as_ref() {
+                let _ = connection.flush();
+            }
+            emit_to(
+                pending.target_handler,
+                DndEvent::Drop {
+                    x: pending.x,
+                    y: pending.y,
+                    data,
+                    source_drag_id: pending.source_drag_id,
+                },
+            );
+        } else {
+            let source_handler = fail_source_drag(&self.dnd, pending.source_drag_id);
+            self.dnd.offers.lock().unwrap().remove(&offer.id());
+            // No finish on failure: destroying the offer cancels the
+            // source protocol-side so Move data is not acknowledged.
+            offer.destroy();
+            if let Some(connection) = connection.as_ref() {
+                let _ = connection.flush();
+            }
+            if let Some(source_handler) = source_handler {
+                source_handler(DndEvent::Failed {
+                    drag_id: Some(pending.source_drag_id),
+                });
+            } else {
+                emit_to(
+                    pending.target_handler,
+                    DndEvent::Failed { drag_id: None },
+                );
+            }
+        }
+    }
+
     pub(crate) fn handle_dnd_completion(&mut self, completion: DndCompletion) {
         match completion {
             DndCompletion::WriteDone { drag_id, ok } => {
-                if !ok {
-                    if let Some(handler) = fail_source_drag(&self.dnd, drag_id) {
-                        handler(DndEvent::Failed { drag_id: Some(drag_id) });
+                let drop_ids: Vec<u64> = {
+                    let mut drops = self.dnd.pending_drops.lock().unwrap();
+                    let ids: Vec<u64> = drops
+                        .iter()
+                        .filter(|(_, p)| p.source_drag_id == drag_id && p.write_result.is_none())
+                        .map(|(k, _)| *k)
+                        .collect();
+                    for id in &ids {
+                        if let Some(drop) = drops.get_mut(id) {
+                            drop.write_result = Some(ok);
+                        }
+                    }
+                    ids
+                };
+                if drop_ids.is_empty() {
+                    if !ok {
+                        if let Some(handler) = fail_source_drag(&self.dnd, drag_id) {
+                            handler(DndEvent::Failed { drag_id: Some(drag_id) });
+                        }
+                    }
+                } else {
+                    for drop_id in drop_ids {
+                        self.finalize_pending_drop(drop_id);
                     }
                 }
             }
-            DndCompletion::ReadDone { drag_id, x, y, source_drag_id, result } => {
-                let pending = self.dnd.pending_drops.lock().unwrap().remove(&drag_id);
-                let Some(pending) = pending else {
-                    return;
+            DndCompletion::ReadDone { drop_id, result } => {
+                let updated = {
+                    let mut drops = self.dnd.pending_drops.lock().unwrap();
+                    if let Some(drop) = drops.get_mut(&drop_id) {
+                        drop.read_result = Some(result);
+                        drop.drop_id == drop_id
+                    } else {
+                        false
+                    }
                 };
-                let offer = pending.offer;
-                let connection = self.connection.clone();
-                match result {
-                    Ok(data) => {
-                        self.dnd.offers.lock().unwrap().remove(&offer.id());
-                        offer.finish();
-                        offer.destroy();
-                        if let Some(connection) = connection.as_ref() {
-                            let _ = connection.flush();
-                        }
-                        emit_to(
-                            pending.target_handler,
-                            DndEvent::Drop { x, y, data, source_drag_id },
-                        );
-                    }
-                    Err(()) => {
-                        let source_handler = fail_source_drag(&self.dnd, source_drag_id);
-                        self.dnd.offers.lock().unwrap().remove(&offer.id());
-                        // No finish on failure: destroying the offer cancels the
-                        // source protocol-side so Move data is not acknowledged.
-                        offer.destroy();
-                        if let Some(connection) = connection.as_ref() {
-                            let _ = connection.flush();
-                        }
-                        if let Some(source_handler) = source_handler {
-                            source_handler(DndEvent::Failed { drag_id: Some(source_drag_id) });
-                        } else {
-                            emit_to(
-                                pending.target_handler,
-                                DndEvent::Failed { drag_id: None },
-                            );
-                        }
-                    }
+                if updated {
+                    self.finalize_pending_drop(drop_id);
                 }
             }
         }
@@ -773,8 +864,8 @@ mod tests {
         // Pipe without NONBLOCK: write_pipe_bounded must set O_NONBLOCK itself.
         let (read_fd, write_fd) = test_pipe(PipeFlags::CLOEXEC);
         let start = Instant::now();
-        // 64 KiB fills the default pipe buffer without a reader; deadline bounds it.
-        let ok = write_pipe_bounded(&write_fd, &vec![b'x'; MAX_DND_PAYLOAD]);
+        // Larger than the default pipe buffer without a reader; deadline bounds it.
+        let ok = write_pipe_bounded(&write_fd, &vec![b'x'; MAX_DND_PAYLOAD + 16]);
         assert!(!ok);
         assert!(start.elapsed() < PIPE_TIMEOUT + Duration::from_secs(1));
         drop(read_fd);
