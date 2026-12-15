@@ -24,7 +24,7 @@ use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
 use sctk::subcompositor::SubcompositorState;
 
-use crate::platform_impl::wayland::dnd::WinitDndShared;
+use crate::platform_impl::wayland::dnd::{DndCompletion, WinitDndShared};
 use crate::platform_impl::wayland::event_loop::sink::EventSink;
 use crate::platform_impl::wayland::output::MonitorHandle;
 use crate::platform_impl::wayland::seat::{
@@ -117,6 +117,9 @@ pub struct WinitState {
     /// Shared Wayland drag-and-drop bridge state.
     pub(crate) dnd: Arc<WinitDndShared>,
 
+    /// Connection handle for flushing DnD protocol requests from the UI thread.
+    pub(crate) connection: Option<Connection>,
+
     /// Whether we have dispatched events to the user thus we want to
     /// send `AboutToWait` and normally wakeup the user.
     pub dispatched_events: bool,
@@ -153,7 +156,18 @@ impl WinitState {
         for seat in &seat_list {
             seats.insert(seat.id(), WinitSeatState::new());
         }
-        let dnd = WinitDndShared::new(globals, queue_handle, &seat_list);
+        let (dnd_completion_tx, dnd_completion_rx) = calloop::channel::channel::<DndCompletion>();
+        loop_handle
+            .insert_source(
+                dnd_completion_rx,
+                |event, _, state: &mut WinitState| {
+                    if let calloop::channel::Event::Msg(completion) = event {
+                        state.handle_dnd_completion(completion);
+                    }
+                },
+            )
+            .map_err(|error| WaylandError::Calloop(error.error))?;
+        let dnd = WinitDndShared::new(globals, queue_handle, &seat_list, dnd_completion_tx);
 
         let (viewporter_state, fractional_scaling_manager) =
             if let Ok(fsm) = FractionalScalingManager::new(globals, queue_handle) {
@@ -197,6 +211,7 @@ impl WinitState {
             monitors: Arc::new(Mutex::new(monitors)),
             events_sink: EventSink::new(),
             dnd,
+            connection: None,
             loop_handle,
             // Make it true by default.
             dispatched_events: true,

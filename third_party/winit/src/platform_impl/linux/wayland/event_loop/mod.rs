@@ -97,6 +97,7 @@ impl<T: 'static> EventLoop<T> {
 
         let mut winit_state = WinitState::new(&globals, &queue_handle, event_loop.handle())
             .map_err(|error| os_error!(error))?;
+        winit_state.connection = Some(connection.clone());
 
         // NOTE: do a roundtrip after binding the globals to prevent potential
         // races with the server.

@@ -146,7 +146,7 @@ pub mod dnd {
         Enter { x: f64, y: f64 },
         Motion { x: f64, y: f64 },
         Leave,
-        Drop { x: f64, y: f64, data: Vec<u8> },
+        Drop { x: f64, y: f64, data: Vec<u8>, source_drag_id: u64 },
         /// Transfer/write/read failed for the given source drag (or destination
         /// when `drag_id` is `None`). No tab migration or tear-off is performed.
         Failed { drag_id: Option<u64> },
@@ -183,8 +183,8 @@ pub mod dnd {
 
     /// Additional Wayland DnD methods on [`Window`].
     pub trait WindowExtWaylandDragAndDrop {
-        /// Register or clear the destination handler and the single accepted MIME type.
-        fn set_dnd_handler(&self, mime_type: &str, handler: Option<DndHandler>);
+        /// Register or clear the destination handler and the accepted MIME prefix.
+        fn set_dnd_handler(&self, mime_prefix: &str, handler: Option<DndHandler>);
         /// Enable/disable receiving drag offers on this window.
         fn set_dnd_enabled(&self, enabled: bool);
         /// Start a native Wayland drag from this window using its latest left-button

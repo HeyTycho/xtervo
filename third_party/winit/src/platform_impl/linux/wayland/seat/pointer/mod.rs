@@ -161,7 +161,7 @@ impl PointerHandler for WinitState {
                     let button = wayland_button_to_winit(button);
                     let pressed = matches!(kind, PointerEventKind::Press { .. });
                     if button == MouseButton::Left {
-                        self.dnd.set_pointer(seat, serial, pressed);
+                        self.dnd.set_pointer(window_id, seat, serial, pressed);
                     }
                     let state = if pressed {
                         ElementState::Pressed
