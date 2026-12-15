@@ -51,10 +51,12 @@
     `wl_data_device`；
   - pointer 按 `(窗口, seat)` 记录左键 press/release 的 seat + serial + down
     + 递增序号，并按窗口记录最近指针活动 seat（Enter/Motion/Leave/Press/
-    Release 更新）；同时把每个指针 WindowEvent 的 seat 入队，在 winit 事件循环
-    **实际投递给 UI 前**更新 ui_pointer_activity；start 优先取该 UI 事件 seat 的
-    仍按下 press，其次最近原始活动 seat，最后取该窗最近按下记录；关闭窗口移除
-    press/activity/队列；
+    Release 更新）；同时把每个指针 WindowEvent 的 (seat, 当时左键 press serial)
+    快照入队，在 winit 事件循环**实际投递给 UI 前**更新 ui_pointer_activity；
+    start 只接受该快照的 seat/serial 且要求当前 press 仍为同 serial+按下（若已
+    Release/新 Press 覆盖则返回 NoPointerButton，fail closed，绝不借用后续
+    press）；无 UI 快照时才依次回退最近原始活动 seat 的仍按下 press、该窗最近
+    按下记录；关闭窗口移除 press/activity/队列；
   - `WinitDndShared::start_drag` 创建 `wl_data_source`，用该窗口当前 left-button
     serial 和 `wl_surface` 调 `start_drag`，分配唯一递增 `drag_id`，保存
     payload/source、发起 `device_id` 与**源窗口 handler**（关窗后仍能投递清理
