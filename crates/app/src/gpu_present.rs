@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `XTERVO_GPU=1` 可选显示链路（spike / 非默认）。
+//! `XTERVO_GPU=1` 请求 WGPU 显示链路（默认 true；`XTERVO_CPU=1` 或
+//! `XTERVO_GPU=0` 关闭）。stage 0 CPU framebuffer 上传仅用于显式关闭
+//! GPU-native（`XTERVO_GPU_NATIVE=0`）时的兼容路径。
 //!
 //! 把 CPU 终端 framebuffer 用 `queue.write_texture` 写进一张 **Slint 渲染器同一个
 //! wgpu Device/Queue** 上的 `Rgba8Unorm` 纹理，再用 `slint::Image::try_from(texture)`
