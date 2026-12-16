@@ -987,6 +987,12 @@ impl Renderer {
         self.theme_bg & 0x00ff_ffff
     }
 
+    /// 当前终端默认背景像素的 alpha（0..=255）。GPU-native 仅支持 255；
+    /// 非不透明背景由 app 走 CPU 路径，保留直通 alpha/预乘语义。
+    pub fn default_bg_alpha(&self) -> u8 {
+        (self.default_bg >> 24) as u8
+    }
+
     /// GPU-native 失败/切回 CPU 时强制下一帧整屏重绘。
     ///
     /// GPU 渲染期间没有维护 `dirty_flags`/双缓冲历史，回退首帧必须整屏，
@@ -2470,6 +2476,7 @@ mod tests {
             pack(theme_bg) & 0x00ff_ffff,
             "默认背景 RGB 不应预乘（否则会被 Slint 再乘一次）"
         );
+        assert_eq!(renderer.default_bg_alpha(), 128);
         // row 1 / col 0 的像素下标（像素缓冲按像素宽度索引，不是按 cell）。
         let idx = renderer.cell_h * renderer.width;
         assert_eq!(

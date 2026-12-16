@@ -13298,7 +13298,9 @@ fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
     // XTERVO_GPU_NATIVE=1：真实 Frame -> Scene -> WGPU glyph atlas/背景，先尝试
     // GPU 出图。成功时**不**碰 CPU framebuffer，也不走 stage 0 纹理上传。
     // 失败返回 None 才回 CPU，并强制下一帧整屏重绘。
-    let native_image = if gpu_native::ready() {
+    let native_background_supported =
+        gpu_native::background_supported(rt.renderer.default_bg_alpha());
+    let native_image = if gpu_native::ready() && native_background_supported {
         let (cell_w, cell_h, baseline, font_size) = hidpi_metrics(
             rt.renderer.cell_w,
             rt.renderer.cell_h,
@@ -13319,6 +13321,11 @@ fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
             theme_bg: rt.renderer.theme_bg_rgb(),
         })
     } else {
+        if gpu_native::ready() && !native_background_supported {
+            // 非不透明默认背景（opacity < 100%）暂不走 GPU-native：丢弃旧
+            // target，避免之后 opacity 回到 100% 时复用带旧 alpha 的缓存。
+            gpu_native::invalidate_pane(id);
+        }
         None
     };
 
@@ -22704,8 +22711,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `SLINT_BACKEND=winit-software` 仍是显式回退开关；显式设置任何值都以用户为准。
     // Skia 初始化失败时由 render_probe/下面的重试自动回退 software，不黑屏、不崩溃。
     let explicit_backend = std::env::var("SLINT_BACKEND").ok();
-    // XTERVO_GPU=1 是显式 opt-in：请求 Skia 的 WGPU30 API（require_wgpu_30），
-    // 从而在 RenderingSetup 里拿到 WGPU30 device/queue。默认完全不改变原路径。
+    // 默认请求 XTERVO_GPU_NATIVE/ XTERVO_GPU（两者默认 true）：请求 Skia 的
+    // WGPU30 API（require_wgpu_30），在 RenderingSetup 里拿到 WGPU30
+    // device/queue；失败由 exec_cpu_fallback 回退 CPU/Skia。
     let xtervo_gpu = gpu_present::requested();
     let xtervo_gpu_native = gpu_native::requested();
     // 两个显式开关都需要 Slint 的 WGPU30 device/queue；但只有 XTERVO_GPU=1

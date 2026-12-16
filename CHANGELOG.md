@@ -4,6 +4,14 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Fixed
+
+- GPU-native 局部重绘：文字筛选与后端 clear/scissor 统一使用 damage 外接矩形，
+  修复两个不相邻脏行之间未修改文字被清掉的问题。
+- GPU-native 默认背景：非不透明默认背景（`background_opacity < 100%`）的 pane
+  改走 CPU 帧路径（并丢弃旧 GPU target），避免 WGPU target 固定 alpha=255
+  丢失终端透明度/背景图混合语义；后续再为 GPU-native 增加原生 alpha 支持。
+
 ## [0.7.1] - 2026-12-15
 
 ### Fixed

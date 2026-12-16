@@ -300,12 +300,15 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 > 其余条目是平台
 > 边界或已实现行为说明，不是待办。
 
-- 终端字形光栅仍是 CPU（fontdue），但已改为双缓冲持久帧：`Image` 只做 refcount
-  clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认有 `/dev/dri` 走 Skia/GL/WGPU，
-  无 DRM 或 1s 内确认不到 GPU API 会自动回退 `winit-software`；GPU 字形图集默认
-  4 页 1024² R8 texture array（4 MiB，`XTERVO_ATLAS_PAGES=1..=8` 可调）：先顺序
-  填页，页满后整页 LRU 驱逐当前帧未引用的页；只有单帧可见字形把全部页都占用、
-  确实放不下时才清空重建并重试当前帧（仍放不下则回退，不静默丢字形）。
+- 终端字形光栅仍是 CPU（按需生成 atlas），但已改为双缓冲持久帧：`Image` 只做 refcount
+  clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认请求 GPU-native（Skia/WGPU30
+  同源 device 合成终端 Scene），有 `/dev/dri` 且 WGPU30 可用时走 GPU；无 DRM、
+  GPU 初始化失败或 1s 内确认不到 GPU API 会自动回退 CPU/Skia 或 `winit-software`。
+  非不透明默认背景（`background_opacity < 100%`）的 pane 为保证透明混合语义，当前走
+  CPU 帧路径。GPU 字形图集默认 4 页 1024² R8 texture array（4 MiB，
+  `XTERVO_ATLAS_PAGES=1..=8` 可调）：先顺序填页，页满后整页 LRU 驱逐当前帧未引用
+  的页；只有单帧可见字形把全部页都占用、确实放不下时才清空重建并重试当前帧
+  （仍放不下则回退，不静默丢字形）。
 - 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口，
   也支持拖到另一个 xtervo 窗口内松手（PTY/runtime 迁移，目标已有 Tab 保留）。

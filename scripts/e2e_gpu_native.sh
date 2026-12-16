@@ -43,7 +43,7 @@ fi
 
 out="${XTERVO_GPU_NATIVE_OUT:-$root/target/gpu-native-e2e}"
 rm -rf "$out"
-mkdir -p "$out"/{cpu,gpu,fallback,config,cache}
+mkdir -p "$out"/{cpu,gpu,fallback,opacity,cpu-opacity,config,cache}
 
 bin="${XTERVO_BIN:-$root/target/debug/xtervo}"
 if [[ ! -x "$bin" ]]; then
@@ -150,6 +150,19 @@ echo "running failure path (GPU requested, no WGPU device)"
 run_app fallback XTERVO_GPU_NATIVE=1 SLINT_BACKEND=winit-software \
     XTERVO_GPU_SNAPSHOT="$out/fallback/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
+# opacity < 100%：GPU-native 当前只合成不透明默认背景，应自动走 CPU 帧路径。
+printf 'version = 1\ntheme = "auto"\nbackground_opacity = 0.5\n' \
+    >"$out/config/cfg-opacity.toml"
+printf 'version = 1\ntheme = "auto"\nbackground_opacity = 0.5\n' \
+    >"$out/config/cfg-cpu-opacity.toml"
+echo "running opacity<100% CPU baseline"
+run_app cpu-opacity SLINT_BACKEND=winit-software \
+    XTERVO_GPU_SNAPSHOT="$out/cpu-opacity/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
+echo "running opacity<100% with GPU-native requested (must use CPU terminal path)"
+run_app opacity XTERVO_GPU_NATIVE=1 \
+    XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
+    XTERVO_GPU_SNAPSHOT="$out/opacity/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
+
 fail=0
 fail_msg() { echo "FAIL: $*" >&2; fail=1; }
 
@@ -209,6 +222,17 @@ if grep -q "\[gpu-native\] pane=" "$out/fallback/app.log"; then
 fi
 if grep -q "gpu_native_frames=[1-9]" "$out/fallback/app.log"; then
     fail_msg "fallback snapshot reported GPU-native frames"
+fi
+
+# --- opacity<100% must bypass GPU-native and match the CPU terminal path ----
+opacity_snap=$(grep -h "\[gpu-snapshot\] path=.*opacity/snap" "$out/opacity/app.log" || true)
+if [[ -z "$opacity_snap" ]]; then
+    fail_msg "opacity run has no take_snapshot log line"
+elif ! grep -q "gpu_native_frames=0" <<<"$opacity_snap"; then
+    fail_msg "opacity<100% run unexpectedly produced GPU-native frames: $opacity_snap"
+fi
+if grep -q "\[gpu-native\] pane=" "$out/opacity/app.log"; then
+    fail_msg "opacity<100% run claimed GPU-native pane frames"
 fi
 
 # --- Pixel diff (terminal region only; tab bar excluded) -------------------
@@ -286,8 +310,11 @@ def region_stats(cpu, gpu):
 cpu = read_ppm(out / "cpu/snap.before.ppm")
 gpu = read_ppm(out / "gpu/snap.before.ppm")
 fallback = read_ppm(out / "fallback/snap.before.ppm")
-if cpu[:2] != gpu[:2] or cpu[:2] != fallback[:2]:
-    print(f"FAIL: snapshot sizes differ cpu={cpu[:2]} gpu={gpu[:2]} fallback={fallback[:2]}")
+cpu_opacity = read_ppm(out / "cpu-opacity/snap.before.ppm")
+opacity = read_ppm(out / "opacity/snap.before.ppm")
+if cpu[:2] != gpu[:2] or cpu[:2] != fallback[:2] or cpu[:2] != cpu_opacity[:2] or cpu[:2] != opacity[:2]:
+    print(f"FAIL: snapshot sizes differ cpu={cpu[:2]} gpu={gpu[:2]} fallback={fallback[:2]} "
+          f"cpu_opacity={cpu_opacity[:2]} opacity={opacity[:2]}")
     sys.exit(1)
 
 write_png(out / "cpu.png", cpu[0], cpu[1], cpu[2])
@@ -310,6 +337,12 @@ print(
     "fallback_vs_cpu: "
     f"differing={fb['diff']} ratio={fb['ratio']:.4%} mae={fb['mae']:.3f}"
 )
+op = region_stats(cpu_opacity, opacity)
+print(
+    "opacity_vs_cpu_opacity: "
+    f"differing={op['diff']} ratio={op['ratio']:.4%} mae={op['mae']:.3f} "
+    f"pixels_over_8={op['over8']} ink_iou={op['ink_iou']:.3f}"
+)
 
 ok = True
 if stats["ratio"] > 0.05:
@@ -323,6 +356,13 @@ if stats["ink_iou"] < 0.70:
     ok = False
 if fb["ratio"] > 0.01:
     print(f"FAIL: software failure-path snapshot differs from CPU on {fb['ratio']:.2%} pixels")
+    ok = False
+# 半透明背景时两个 Slint 后端对同一 CPU 帧的预乘/合成可能相差 1/255；
+# 重点验证内容/字形一致且没有大块差异（over8 必须为 0）。
+if op["mae"] > 2.0 or op["ink_iou"] < 0.70 or op["over8"] > op["total"] * 0.01:
+    print(f"FAIL: opacity<100% CPU-fallback snapshot differs from CPU baseline "
+          f"(ratio={op['ratio']:.2%} mae={op['mae']:.3f} over8={op['over8']} "
+          f"iou={op['ink_iou']:.3f})")
     ok = False
 # The red Sixel block is 80x6 = 480 px; the fixture also has a red [41m
 # background and a theme-coloured cursor, so use a loose lower bound plus a

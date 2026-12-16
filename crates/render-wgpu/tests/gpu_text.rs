@@ -1362,6 +1362,135 @@ fn damage_scissor_matches_full_redraw_and_preserves_untouched_rows() {
     );
 }
 
+#[test]
+fn disjoint_damage_with_bbox_filtered_text_matches_full_redraw() {
+    use xtervo_scene::{DamageRect, DamageRegion};
+    let mut fixture = fixture(240, 80);
+    let text_layout = layout(&fixture.renderer, 20, 0.0, 0.0);
+    let cell_h = text_layout.cell_height;
+    let cell_w = text_layout.cell_width;
+    let viewport = Viewport {
+        cell_w,
+        cell_h,
+        cols: 12,
+        rows: 3,
+    };
+
+    let make_batch = |row0: &str, row1: &str, row2: &str| {
+        let mut batch = TextBatch::new(1);
+        for (row, text) in [(0u16, row0), (1, row1), (2, row2)] {
+            push_line(
+                &mut batch,
+                row,
+                text,
+                0x00ff_ffff,
+                0x0011_2233,
+                TextAttributes::default(),
+            );
+        }
+        batch
+    };
+    let make_scene = |batch: TextBatch, damage: DamageRegion| {
+        let section_batch = batch.clone();
+        let scene = Scene {
+            viewport,
+            revision: 2,
+            damage,
+            selection: None,
+            search: None,
+            cursor: None,
+            layers: vec![SceneLayer {
+                z_index: TEXT_LAYER_Z,
+                items: vec![DrawItem::Text(batch)],
+            }],
+        };
+        (scene, section_batch)
+    };
+    let mut images = GpuImageRenderer::new(fixture.gpu.device.clone(), fixture.gpu.queue.clone());
+    let (initial, initial_batch) = make_scene(
+        make_batch("AAAAAAAAAAAA", "BBBBBBBBBBBB", "CCCCCCCCCCCC"),
+        DamageRegion::full(),
+    );
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&initial_batch, text_layout)],
+            &initial,
+        )
+        .expect("initial full render");
+
+    // 两个不相邻脏格（第 0 行第 0 格、第 2 行第 11 格），中间行/格未修改。
+    let damage = DamageRegion {
+        rects: vec![
+            DamageRect::new(0, 0, cell_w.ceil() as u32, cell_h.ceil() as u32),
+            DamageRect::new(
+                (cell_w * 11.0).floor() as u32,
+                (cell_h * 2.0).floor() as u32,
+                cell_w.ceil() as u32,
+                cell_h.ceil() as u32,
+            ),
+        ],
+        full: false,
+    };
+    // 模拟 app `retain_text_cells_in_damage` 的修复：按 damage 外接矩形保留
+    // 文字（而不是逐个 rect 过滤，否则中间行会被清掉且不重画）。
+    let bounds = damage.bounds().expect("non-empty damage bounds");
+    let mut partial_batch = make_batch("AAAAAAAAAAAA", "BBBBBBBBBBBB", "CCCCCCCCCCCC");
+    partial_batch.cells.retain(|cell| {
+        let x = f32::from(cell.col) * cell_w;
+        let y = f32::from(cell.row) * cell_h;
+        let w = if cell.attributes.wide { cell_w * 2.0 } else { cell_w };
+        x + w > bounds.x as f32
+            && x < (bounds.x + bounds.w) as f32
+            && y + cell_h > bounds.y as f32
+            && y < (bounds.y + bounds.h) as f32
+    });
+    let (partial, partial_batch) = make_scene(partial_batch, damage);
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&partial_batch, text_layout)],
+            &partial,
+        )
+        .expect("partial render");
+
+    let fresh = TextTarget::new(
+        &fixture.gpu.device,
+        PhysicalSize {
+            width: 240,
+            height: 80,
+        },
+    )
+    .expect("fresh target");
+    let (full, full_batch) = make_scene(
+        make_batch("AAAAAAAAAAAA", "BBBBBBBBBBBB", "CCCCCCCCCCCC"),
+        DamageRegion::full(),
+    );
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fresh,
+            CLEAR,
+            &[TextSection::new(&full_batch, text_layout)],
+            &full,
+        )
+        .expect("full final render");
+
+    let partial_pixels =
+        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+            .expect("partial readback");
+    let full_pixels =
+        read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fresh).expect("full readback");
+    assert_eq!(
+        partial_pixels, full_pixels,
+        "disjoint damage with bbox-filtered text must match full redraw"
+    );
+}
+
 /// R4 helper: a glyph bitmap may overhang its cell (italic faces, fallback
 /// advances that differ from the grid, combining marks). The damage path only
 /// clears/scissors the damaged cell rect, so an unclipped quad leaves ink in

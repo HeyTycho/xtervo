@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `XTERVO_GPU_NATIVE=1`：真实终端 `Frame` → `xtervo_scene::Scene` → WGPU 分层合成。
+//! 真实终端 `Frame` → `xtervo_scene::Scene` → WGPU 分层合成（默认启用）。
 //!
-//! 这是默认 GPU（Skia/WGPU30）上的核心 vertical slice，**不是**默认路径：
-//! - 只有显式 `XTERVO_GPU_NATIVE=1` 才启用；`XTERVO_GPU=1` 的 stage 0
-//!   CPU framebuffer 纹理上传保持原样，两者互不替代。
+//! 默认路径：`requested()` 在未设置环境变量时为 true；`XTERVO_CPU=1` /
+//! `XTERVO_GPU=0` / `XTERVO_GPU_NATIVE=0` 关闭；`XTERVO_GPU=1` 的旧 stage 0
+//! CPU framebuffer 纹理上传仅作为显式 `XTERVO_GPU_NATIVE=0` 兼容路径。
+//! 当前仅合成不透明默认背景（clear alpha=255）；`background_opacity < 100%`
+//! 的 pane 由 app 回退 CPU 帧路径。
 //! - Device/Queue 来自 Slint `RenderingSetup` 的 `GraphicsAPI::WGPU30`
 //!   （`render_probe` 安装，和 `gpu_present` 共用同源 device）。
 //! - 文字来源是 `SceneBuilder::from_frame` 产出的 `TextBatch`，由
@@ -192,6 +194,14 @@ pub fn totals() -> NativeTotals {
 /// `totals().frames` 为准。
 pub fn ready() -> bool {
     requested() && !failed() && crate::gpu_present::device_queue().is_some()
+}
+
+/// GPU-native 目前只合成不透明默认背景（clear alpha=255）。默认背景带透明度
+/// （`background_opacity < 100%`）时必须回退 CPU 路径：CPU 帧以直通 RGBA 交给
+/// Slint 统一预乘，透明背景、字形/图片 alpha 的混合语义无法用当前不透明
+/// WGPU target 等价表达。
+pub(crate) fn background_supported(default_bg_alpha: u8) -> bool {
+    default_bg_alpha == 255
 }
 
 fn failed() -> bool {
@@ -665,7 +675,18 @@ fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout, whole_row
     if scene.damage.full || scene.damage.rects.is_empty() {
         return;
     }
-    let rects = &scene.damage.rects;
+    // `GpuImageRenderer::render_scene` clears/scissors the *bounding rectangle*
+    // of all damage rects, so text filtering must use that same bounding
+    // rectangle. Filtering against each disjoint rect individually drops cells
+    // between the rects; the bbox clear then erases them and they are never
+    // redrawn until a later full frame.
+    let Some(bounds) = scene.damage.bounds().filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let bounds_left = bounds.x as f32;
+    let bounds_top = bounds.y as f32;
+    let bounds_right = (bounds.x + bounds.w) as f32;
+    let bounds_bottom = (bounds.y + bounds.h) as f32;
     for layer in &mut scene.layers {
         for item in &mut layer.items {
             let DrawItem::Text(batch) = item else {
@@ -681,11 +702,7 @@ fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout, whole_row
             };
             let hit = |cell: &xtervo_scene::TextCell| {
                 let (x, y, right, bottom) = cell_rect(cell);
-                rects.iter().any(|r| {
-                    let r_right = (r.x + r.w) as f32;
-                    let r_bottom = (r.y + r.h) as f32;
-                    right > r.x as f32 && x < r_right && bottom > r.y as f32 && y < r_bottom
-                })
+                right > bounds_left && x < bounds_right && bottom > bounds_top && y < bounds_bottom
             };
             if whole_rows {
                 let mut rows = std::collections::HashSet::new();
@@ -708,7 +725,7 @@ fn retain_text_cells_in_damage(scene: &mut Scene, layout: &TextLayout, whole_row
 /// texture is then older than the frame on screen. Dropping the target makes
 /// the next GPU frame rebuild it from scratch instead of reusing stale pixels
 /// or painting partial damage over them.
-fn invalidate_pane(pane: u64) {
+pub(crate) fn invalidate_pane(pane: u64) {
     let mut dropped_target = false;
     {
         let mut guard = STATE
@@ -1213,6 +1230,62 @@ mod tests {
         let cells = &scene.text_batch().expect("text batch").cells;
         assert_eq!(cells.len(), 1);
         assert_eq!(cells[0].col, 1, "只保留与 damage 相交的 cell");
+    }
+
+    #[test]
+    fn disjoint_damage_filter_keeps_middle_cells_in_bounding_rect() {
+        use xtervo_scene::{DamageRect, SceneLayer, TextAttributes, TextBatch, TextCell};
+        let layout = TextLayout {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            font_size_px: 16,
+            baseline: 15.0,
+            default_background: None,
+        };
+        let cell = |row: u16, col: u16| TextCell {
+            row,
+            col,
+            text: "x".into(),
+            foreground: 0x00ff_ffff,
+            background: 0,
+            attributes: TextAttributes::default(),
+        };
+        let mut batch = TextBatch::new(1);
+        for row in 0..3 {
+            batch.push(cell(row, 0));
+        }
+        let mut scene = Scene::default();
+        // 两个不相邻脏行；后端按外接矩形 clear+scissor，文字也必须按同一
+        // 外接矩形保留，否则中间行被清掉后不会重画。
+        scene.damage = DamageRegion {
+            rects: vec![
+                DamageRect::new(0, 0, 10, 20),
+                DamageRect::new(0, 40, 10, 20),
+            ],
+            full: false,
+        };
+        scene.layers.push(SceneLayer {
+            z_index: 0,
+            items: vec![DrawItem::Text(batch)],
+        });
+        retain_text_cells_in_damage(&mut scene, &layout, false);
+        let rows: Vec<u16> = scene
+            .text_batch()
+            .expect("text batch")
+            .cells
+            .iter()
+            .map(|cell| cell.row)
+            .collect();
+        assert_eq!(rows, vec![0, 1, 2], "外接矩形内的中间行必须保留并重画");
+    }
+
+    #[test]
+    fn gpu_native_only_accepts_opaque_default_background() {
+        assert!(background_supported(255));
+        assert!(!background_supported(128));
+        assert!(!background_supported(0));
     }
 
     #[test]
