@@ -11,6 +11,11 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 - GPU-native 默认背景：非不透明默认背景（`background_opacity < 100%`）的 pane
   改走 CPU 帧路径（并丢弃旧 GPU target），避免 WGPU target 固定 alpha=255
   丢失终端透明度/背景图混合语义；后续再为 GPU-native 增加原生 alpha 支持。
+- 修复 `theme_bg_rgb()` 把内存序 RGBA 当 0xRRGGBB 返回导致的 R/B 通道互换
+  （GitHub Dark `#0d1117` 被 GPU 画成 `#17110d`），以及 `set_opacity()` 对已
+  打包 `theme_bg` 再打包一次的问题。
+- 无背景图但 `terminal_transparent=true` 时，Slint 分屏内容区父矩形也透明，
+  半透明终端可以真正透出桌面。
 
 ## [0.7.1] - 2026-12-15
 

@@ -96,6 +96,15 @@ fn pack(c: u32) -> u32 {
     r | g << 8 | b << 16 | 0xff00_0000
 }
 
+/// 内存序 RGBA(u32, LE) -> 0x00RRGGBB（忽略 alpha）。
+#[inline]
+fn unpack(c: u32) -> u32 {
+    let r = c & 0xff;
+    let g = c >> 8 & 0xff;
+    let b = c >> 16 & 0xff;
+    r << 16 | g << 8 | b
+}
+
 /// 零宽标记里真正需要逐字绘制的那部分。
 ///
 /// 组合音标/变体选择符都是“叠在基字形上”的零宽字符，照原样返回。ZWJ（U+200D）
@@ -885,7 +894,7 @@ impl Renderer {
             1.0
         };
         self.opacity = opacity;
-        self.default_bg = default_background(self.theme_bg, opacity);
+        self.default_bg = default_background(unpack(self.theme_bg), opacity);
         self.buffer.fill_all(self.default_bg);
         self.force_full = true;
         self.drawn_cursor = None;
@@ -984,7 +993,7 @@ impl Renderer {
 
     /// 主题背景（不透明 `0x00RRGGBB`）：GPU Scene 的 clear + default cell bg。
     pub fn theme_bg_rgb(&self) -> u32 {
-        self.theme_bg & 0x00ff_ffff
+        unpack(self.theme_bg)
     }
 
     /// 当前终端默认背景像素的 alpha（0..=255）。GPU-native 仅支持 255；
@@ -2441,6 +2450,26 @@ mod tests {
         assert_eq!(
             default_background(0x00ff_ffff, 1.0) & 0x00ff_ffff,
             0x00ff_ffff
+        );
+    }
+
+    #[test]
+    fn theme_bg_rgb_is_not_rb_swapped_and_set_opacity_keeps_rgb() {
+        assert_eq!(unpack(pack(0x00ab_cdef)), 0x00ab_cdef);
+        let Some(fonts) = FontSet::load(15.0) else {
+            return;
+        };
+        // GitHub Dark 的 bg 是非对称 RGB：R/B 互换会变成 0x0017_110d。
+        let mut renderer =
+            Renderer::new(Rc::new(fonts), 2, 1, 0x000d_1117, 0x00ff_ffff, 1.0);
+        assert_eq!(renderer.theme_bg_rgb(), 0x000d_1117);
+        renderer.set_opacity(0.54);
+        assert_eq!(renderer.default_bg_alpha(), 138);
+        assert_eq!(renderer.theme_bg_rgb(), 0x000d_1117);
+        assert_eq!(
+            renderer.pixels()[0] & 0x00ff_ffff,
+            pack(0x000d_1117) & 0x00ff_ffff,
+            "set_opacity 不能把已打包的 theme_bg 再打包一次"
         );
     }
 

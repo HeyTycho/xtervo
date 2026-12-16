@@ -4520,8 +4520,11 @@ export component MainWindow inherits Window {
             width: root.content-w;
             y: root.content-y;
             height: root.content-h;
-            // 有背景图时让终端帧的透明背景直接透出图片；否则保持主题底色。
-            background: root.has-background-image ? transparent : Palette.colors.bg;
+            // 有背景图或终端透明（opacity < 100%）时让终端帧的透明背景透出
+            // 图片/桌面；否则保持主题底色。
+            background: (root.has-background-image || root.terminal-transparent)
+                ? transparent
+                : Palette.colors.bg;
 
             // focus-on-click 必须关掉：否则点击 pane 时 FocusScope 会把焦点
             // 从下面的 TextInput 抢走，输入法（以及所有按键）立刻失效。
