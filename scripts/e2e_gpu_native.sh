@@ -43,7 +43,7 @@ fi
 
 out="${XTERVO_GPU_NATIVE_OUT:-$root/target/gpu-native-e2e}"
 rm -rf "$out"
-mkdir -p "$out"/{cpu,gpu,fallback,opacity,config,cache}
+mkdir -p "$out"/{cpu,gpu,fallback,opacity,bgimage,config,cache}
 
 bin="${XTERVO_BIN:-$root/target/debug/xtervo}"
 if [[ ! -x "$bin" ]]; then
@@ -87,9 +87,19 @@ printf '\033[41m  RED-BG  \033[0m \033[44m  BLUE-BG  \033[0m END\n'
 # 80x6 solid red Sixel: one below-text image, parsed after the first frame.
 printf '\033Pq#0;2;100;0;0#0~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\033\\'
 printf '\nIMAGE-AFTER\n'
-sleep 2
-printf 'PING\n'
-exec sleep 300
+sleep 1
+# 稀疏 TUI 更新：只改第 1 行与第 24 行，中间行保持不动。旧版 GPU-native
+# 按分离 damage rect 过滤文字、却按外接矩形清屏，会逐步擦掉中间静态行。
+i=0
+while [ "$i" -lt 60 ]; do
+    printf '\033[1;1H\033[1;97mTOP-FRAME-%03d sparse-update\033[K' "$i"
+    printf '\033[24;1H\033[2;37mBOTTOM-STATUS-%03d static-gap-lines\033[K' "$i"
+    i=$((i + 1))
+    sleep 0.05
+done
+printf '\033[1;1H\033[1;97mTOP-FINAL sparse-update\033[K'
+printf '\033[24;1H\033[2;37mBOTTOM-FINAL static-gap-lines\033[K'
+sleep 300
 FIXTURE
 chmod +x "$out/fixture.sh"
 
@@ -134,8 +144,22 @@ run_app() {
     fi
 }
 
+# 非对称主题（github-dark bg=#0d1117）用于发现 R/B 通道互换；所有路径
+# 都使用同一主题，稀疏更新循环结束后再在 15s 统一快照（内容确定）。
+for mode in cpu gpu fallback; do
+    printf 'version = 1\ntheme = "github-dark"\nbackground_opacity = 1.0\n' \
+        >"$out/config/cfg-$mode.toml"
+done
+printf 'version = 1\ntheme = "github-dark"\nbackground_opacity = 0.54\n' \
+    >"$out/config/cfg-opacity.toml"
+cat >"$out/config/bg.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>
+SVG
+printf 'version = 1\ntheme = "github-dark"\nbackground_image = "%s/config/bg.svg"\nbackground_opacity = 0.5\nbackground_dim = 0.0\n' "$out" \
+    >"$out/config/cfg-bgimage.toml"
+
 echo "running CPU baseline on isolated display $display"
-run_app cpu SLINT_BACKEND=winit-software \
+run_app cpu SLINT_BACKEND=winit-software XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/cpu/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
 echo "running XTERVO_GPU_NATIVE=1 (WGPU30)"
@@ -148,15 +172,18 @@ run_app gpu XTERVO_GPU_NATIVE=1 XTERVO_GPU_NATIVE_DEBUG=1 \
 
 echo "running failure path (GPU requested, no WGPU device)"
 run_app fallback XTERVO_GPU_NATIVE=1 SLINT_BACKEND=winit-software \
+    XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/fallback/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
-# opacity < 100%：GPU-native 当前只合成不透明默认背景，应自动走 CPU 帧路径。
-printf 'version = 1\ntheme = "auto"\nbackground_opacity = 0.5\n' \
-    >"$out/config/cfg-opacity.toml"
-echo "running opacity<100% with GPU-native requested (must use CPU terminal path)"
+echo "running opacity=54% with GPU-native requested (must use CPU terminal path)"
 run_app opacity XTERVO_GPU_NATIVE=1 \
     XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/opacity/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
+
+echo "running background image + opacity=50% (must use CPU terminal path)"
+run_app bgimage XTERVO_GPU_NATIVE=1 \
+    XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
+    XTERVO_GPU_SNAPSHOT="$out/bgimage/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
 fail=0
 fail_msg() { echo "FAIL: $*" >&2; fail=1; }
@@ -168,8 +195,16 @@ gpu_snapshot_line=$(grep -h "\[gpu-snapshot\] path=.*gpu/snap" "$out/gpu/app.log
 native_frames=$(sed -n 's/.*gpu_native_frames=\([0-9]*\).*/\1/p' <<<"$gpu_snapshot_line" | head -1)
 native_draws=$(sed -n 's/.* draw_calls=\([0-9]*\).*/\1/p' <<<"$gpu_snapshot_line" | head -1)
 native_nonbg=$(sed -n 's/.* nonbg=\([0-9]*\).*/\1/p' <<<"$gpu_snapshot_line" | head -1)
-if [[ -z "${native_frames:-}" || "$native_frames" -lt 1 ]]; then
-    fail_msg "GPU run produced no GPU-native frames (gpu_native_frames=${native_frames:-missing})"
+if [[ -z "${native_frames:-}" || "$native_frames" -lt 10 ]]; then
+    fail_msg "GPU run produced too few GPU-native frames for sparse updates (gpu_native_frames=${native_frames:-missing})"
+fi
+# 非对称主题背景 #0d1117 必须原样到达 GPU（R/B 互换会变成 #ff0d1117 对应像素）。
+if ! grep -q "top=#ff17110d" <<<"$gpu_snapshot_line"; then
+    fail_msg "GPU snapshot background is not github-dark #0d1117 (R/B swap?): $gpu_snapshot_line"
+fi
+cpu_snapshot_line=$(grep -h "\[gpu-snapshot\] path=.*cpu/snap" "$out/cpu/app.log" || true)
+if ! grep -q "top=#ff17110d" <<<"$cpu_snapshot_line"; then
+    fail_msg "CPU snapshot background is not github-dark #0d1117: $cpu_snapshot_line"
 fi
 if [[ -z "${native_draws:-}" || "$native_draws" -lt 1 ]]; then
     fail_msg "GPU run reported no draw calls"
@@ -227,10 +262,10 @@ else
     if ! grep -q "gpu_native_frames=0" <<<"$opacity_snap"; then
         fail_msg "opacity<100% run unexpectedly produced GPU-native frames: $opacity_snap"
     fi
-    # theme 默认 bg=#282828、opacity=0.5：CPU 帧默认背景 alpha=0x80，经 Slint
-    # 直通/预乘后截图最常见颜色应为 #80141414（0x28*0.5≈0x14）。
-    if ! grep -q "top=#80141414" <<<"$opacity_snap"; then
-        fail_msg "opacity<100% snapshot did not show expected premultiplied background (#80141414): $opacity_snap"
+    # github-dark bg=#0d1117、opacity=0.54：CPU 帧默认背景 alpha=0x8a，经 Slint
+    # 直通/预乘后截图最常见颜色应为 #8a0c0907（r=7,g=9,b=12,a=0x8a）。
+    if ! grep -q "top=#8a0c0907" <<<"$opacity_snap"; then
+        fail_msg "opacity<100% snapshot did not show expected premultiplied background (#8a0c0907): $opacity_snap"
     fi
     opacity_nonbg=$(sed -n 's/.* nonbg=\([0-9]*\).*/\1/p' <<<"$opacity_snap" | head -1)
     if [[ -z "${opacity_nonbg:-}" || "$opacity_nonbg" -lt 10000 ]]; then
@@ -239,6 +274,33 @@ else
 fi
 if grep -q "\[gpu-native\] pane=" "$out/opacity/app.log"; then
     fail_msg "opacity<100% run claimed GPU-native pane frames"
+fi
+
+# --- background image + opacity: terminal pane must blend over the image -----
+bgimage_snap=$(grep -h "\[gpu-snapshot\] path=.*bgimage/snap" "$out/bgimage/app.log" || true)
+if [[ -z "$bgimage_snap" ]]; then
+    fail_msg "bgimage run has no take_snapshot log line"
+else
+    if ! grep -q "gpu_native_frames=0" <<<"$bgimage_snap"; then
+        fail_msg "bgimage run unexpectedly produced GPU-native frames: $bgimage_snap"
+    fi
+    if ! python3 - "$bgimage_snap" <<'PY'
+import sys
+line = sys.argv[1]
+key = line.split("top=#", 1)[1].split()[0].strip()
+v = int(key, 16)
+r, g, b, a = v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff
+# solid red SVG behind 50% github-dark terminal background: R dominant, opaque.
+ok = a == 0xff and r > 100 and g < 50 and b < 50
+print(f"bgimage_top: #{key} r={r} g={g} b={b} a={a} ok={ok}")
+sys.exit(0 if ok else 1)
+PY
+    then
+        fail_msg "background image did not blend through transparent terminal pane: $bgimage_snap"
+    fi
+fi
+if grep -q "\[gpu-native\] pane=" "$out/bgimage/app.log"; then
+    fail_msg "bgimage run claimed GPU-native pane frames"
 fi
 
 # --- Pixel diff (terminal region only; tab bar excluded) -------------------
@@ -355,13 +417,13 @@ if stats["ink_iou"] < 0.70:
 if fb["ratio"] > 0.01:
     print(f"FAIL: software failure-path snapshot differs from CPU on {fb['ratio']:.2%} pixels")
     ok = False
-# The red Sixel block is 80x6 = 480 px; the fixture also has a red [41m
-# background and a theme-coloured cursor, so use a loose lower bound plus a
-# relative tolerance (cursor blink phase / subpixel AA differ per run).
-if red_cpu < 1000:
+# The red Sixel block is 80x6 = 480 px. github-dark's ANSI red background is
+# darker than the threshold below, so only the pure-red Sixel (minus any
+# overlap) is counted; CPU and GPU must both draw it.
+if red_cpu < 300:
     print(f"FAIL: CPU baseline did not draw the red Sixel image ({red_cpu} red pixels)")
     ok = False
-if red_gpu < 1000:
+if red_gpu < 300:
     print(f"FAIL: GPU path did not draw the red Sixel image ({red_gpu} red pixels)")
     ok = False
 if abs(red_cpu - red_gpu) > max(300, red_cpu // 3):
