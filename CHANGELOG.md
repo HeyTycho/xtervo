@@ -4,6 +4,8 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-16
+
 ### Fixed
 
 - GPU-native 局部重绘：文字筛选与后端 clear/scissor 统一使用 damage 外接矩形，
@@ -16,6 +18,9 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   打包 `theme_bg` 再打包一次的问题。
 - 无背景图但 `terminal_transparent=true` 时，Slint 分屏内容区父矩形也透明，
   半透明终端可以真正透出桌面。
+- 测试：app 全量 **891 passed / 2 ignored**；GPU e2e CPU/GPU/fallback/opacity
+  四路径 **PASS**；新增 disjoint-damage GPU 回归测试、`theme_bg_rgb`/`set_opacity`
+  单测与 opacity 截图预乘断言。
 
 ## [0.7.1] - 2026-12-15
 
