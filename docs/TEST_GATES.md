@@ -119,7 +119,7 @@ L4 发布候选门禁（同一个 commit / 同一个打包产物）
 | 模式 | 启动条件 | 断言 |
 |---|---|---|
 | `cpu` | `SLINT_BACKEND=winit-software`，CPU terminal frame | 基线截图、背景 `top=#ff17110d`、行级墨迹 |
-| `gpu` | **不传** `XTERVO_GPU_NATIVE`（验证默认路径）；`SLINT_WGPU_CPU=1`；`XTERVO_GPU_NATIVE_DEBUG=1` | `gpu_native_frames >= 10`、draw_calls>0、有 `[gpu-native]` 日志、`DejaVu/ JetBrains` 字体记录、`image_quads=1`（整词匹配）、`image_uploads_total=1`、snapshot `image_uploads=1`、raw GPU target RGBA 全 alpha=255、GPU/CPU terminal 对比、静态行/动态行墨迹 |
+| `gpu` | **不传** `XTERVO_GPU_NATIVE`（验证默认路径）；`SLINT_WGPU_CPU=1`；`XTERVO_GPU_NATIVE_DEBUG=1` | `gpu_native_frames >= 2`（慢 runner 会合并帧，实测 3 帧）、draw_calls>0、有 `[gpu-native]` 日志、`DejaVu/ JetBrains` 字体记录、`image_quads=1`（整词匹配）、`image_uploads_total=1`、snapshot `image_uploads=1`、raw GPU target RGBA 全 alpha=255、GPU/CPU terminal 对比、静态行/动态行墨迹 |
 | `fallback` | 请求 GPU 但强制软件 backend（无 WGPU 设备） | 不得出现 `[gpu-native] pane=`/`gpu_native_frames>0`；截图与 CPU baseline 完全一致 |
 | `opacity0/54/99` | 请求 GPU，配置 `background_opacity=0`/`0.54`/`0.99` | `gpu_native_frames=0`、无 `[gpu-native] pane=`、snapshot top 精确为 `#00000000` / `#8a0c0907` / `#fc17110d`（Slint 预乘规则，覆盖 alpha 0/54%/99%）、终端内容非空 |
 | `bgimage` | 红色 SVG 壁纸 + `background_opacity=0.5` + `background_dim=0` | `gpu_native_frames=0`；`top` 必须落在 github-dark 50% 叠红色的混色区间（r 110..170、g/b 0..40、a=255），拒绝“只剩纯红”和“完全不透” |
