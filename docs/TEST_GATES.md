@@ -31,6 +31,7 @@ L2 Headless 应用 E2E（Xvfb + llvmpipe WGPU30 + 真实主循环 + Slint 合成
    opacity 0、0.54、0.99 矩阵 / 红色背景图 + 50% 透明度；
    稀疏 TUI 更新（首末行更新、中间静态行）+ 行级墨迹 + 精确数值断言
    e2e_tab_tearoff：X11 窗口拖出/新建窗口/PTY PID 与源内容保留
+   e2e_tab_merge_back：单 Tab 的新窗口拖回原窗口合并/空源窗口关闭/PTY PID 保持
    e2e_multi_window_gpu：共享 WGPU30 device，关闭 B 后 A 仍继续 native 帧增长
         │  提供：真实 app/Slint/窗口事件循环下的组合正确性
         ▼
@@ -141,6 +142,9 @@ fixture 先打印标题/ASCII/ANSI 颜色/CJK/符号/ANSI 背景/Sixel/`IMAGE-AF
   xtervo，创建 2 个 tab，XTest 拖出窗口，验证窗口数变成 2、`[ui] tab tear-off`
   与 `moved tab into window` 日志、PTY shell PID 迁移前后一致、源 pane 内容保留、
   新窗口能输出。
+- **X11 单 Tab 拖回合并**（`scripts/e2e_tab_merge_back.sh`）：把 Tab 拖出成新窗口后，
+  再拖新窗口唯一的 Tab 回原窗口；验证源窗口关闭、窗口数回到 1、目标 tabs=2、
+  PTY shell PID 不变且输出正常。
 - **多窗口 GPU 隔离**（`scripts/e2e_multi_window_gpu.sh`）：两窗共享同一
   WGPU30 device/queue，关闭 window-2 后 `present_windows` 只剩 `[1]`，
   `present_ready/native_ready` 仍在，向 window-1 PTY 输出后 `native_frames`
@@ -284,6 +288,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
   - opacity0/54/99 精确 top key 通过；bgimage 混色 `#ff0c0986` 通过；
   - fallback 与 CPU snapshot 完全一致（differing=0）。
 - `e2e_tab_tearoff.sh`：PASS（window count=2，shell PID 前后一致，源内容保留）
+- `e2e_tab_merge_back.sh`：PASS（单 Tab 拖回合并，window count=1，tabs=2，shell PID 不变）
 - `e2e_multi_window_gpu.sh`：PASS（present_windows [1,2]→[1]，native_frames 8→10）
 - `e2e_compositor_alpha.sh`（容器 headless sway/grim）：PASS
   - opaque red/blue 均 `(13,17,23)` diff=0；alpha=0.54 red `(124,9,12)` / blue `(7,9,129)` diff=234

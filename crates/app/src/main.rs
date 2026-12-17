@@ -5984,8 +5984,19 @@ fn move_tab_to_existing_window(source: WindowId, target: WindowId, tab_key: i32)
     });
 }
 
+/// 迁移 Tab 的源窗口约束：新窗口（clear_target=true）不能搬走最后一个 Tab
+/// （否则源窗口变空且无目标可去）；迁入已有窗口允许搬走最后一个 Tab——
+/// 合并成功后关闭空源窗口，实现 tear-off 后拖回原窗口。
+fn move_tab_source_allowed(tab_count: usize, clear_target: bool) -> bool {
+    if clear_target {
+        tab_count >= 2
+    } else {
+        tab_count >= 1
+    }
+}
+
 fn move_active_tab_to_new_window(st: &mut AppState) {
-    if st.ws.tabs.len() < 2 {
+    if !move_tab_source_allowed(st.ws.tabs.len(), true) {
         eprintln!("[ui] 最后一个 Tab 不能移出窗口");
         return;
     }
@@ -6024,7 +6035,7 @@ fn move_tab_to_window(
             .iter()
             .position(|tab| tab.tab_key == tab_key)
             .ok_or_else(|| format!("源窗口找不到 tab_key={tab_key}"))?;
-        if st.ws.tabs.len() < 2 {
+        if !move_tab_source_allowed(st.ws.tabs.len(), clear_target) {
             return Err("最后一个 Tab 不能移出窗口".to_string());
         }
         let ids = st.ws.tabs[index].panes();
@@ -6071,14 +6082,20 @@ fn move_tab_to_window(
                 runtimes.push((id, rt));
             }
         }
-        st.ws.active = if index < st.ws.active {
-            st.ws.active - 1
+        let remaining = st.ws.tabs.len();
+        if remaining > 0 {
+            st.ws.active = if index < st.ws.active {
+                st.ws.active - 1
+            } else {
+                st.ws.active.min(remaining - 1)
+            };
+            refresh_views(st);
+            rebuild_tabs(st);
+            redraw_visible(st);
         } else {
-            st.ws.active.min(st.ws.tabs.len().saturating_sub(1))
-        };
-        refresh_views(st);
-        rebuild_tabs(st);
-        redraw_visible(st);
+            // 最后一个 Tab 迁出：源窗口稍后关闭，不做空工作区重绘。
+            st.ws.active = 0;
+        }
         Ok((tab, runtimes))
     })
     .ok_or_else(|| "source window unavailable".to_string())??;
@@ -6118,6 +6135,14 @@ fn move_tab_to_window(
         Ok(())
     })
     .ok_or_else(|| "target window unavailable".to_string())??;
+
+    // 单 Tab 窗口把最后一个 Tab 合并到已有窗口：源窗口现在为空，关闭它并
+    // 把焦点/active 交给目标窗口。close_window_now 必须在 AppState 借用之外调用。
+    let source_empty = runtime::with_window(source, |st| st.ws.tabs.is_empty()).unwrap_or(false);
+    if source_empty {
+        close_window_now(source, "last-tab-moved");
+    }
+    runtime::set_active_window(target);
     Ok(())
 }
 
@@ -21767,7 +21792,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             st.ui.set_drop_index(-1);
             st.ui.set_drop_gap(-1);
             st.ui.set_drop_valid(false);
-            if n < 2 || from < 0 {
+            if from < 0 {
                 return;
             }
             let from = from as usize;
@@ -21806,13 +21831,11 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             if let Some(source_xid) = window_x11_id_for(source) {
                 let under = xconn::window_under_pointer();
                 if let Some(target) = under.and_then(window_id_for_xid).filter(|t| *t != source) {
-                    if st.ws.tabs.len() >= 2 {
-                        let tab_key = st.ws.tabs[from].tab_key;
-                        eprintln!(
-                            "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
-                        );
-                        move_tab_to_existing_window(source, target, tab_key);
-                    }
+                    let tab_key = st.ws.tabs[from].tab_key;
+                    eprintln!(
+                        "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
+                    );
+                    move_tab_to_existing_window(source, target, tab_key);
                     return;
                 }
                 if under != Some(source_xid) {
@@ -21822,6 +21845,10 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                             "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
                         );
                         move_tab_to_new_window(source, tab_key);
+                    } else {
+                        eprintln!(
+                            "[ui] tab drop outside ignored: last tab (from={from} tabs={n})"
+                        );
                     }
                     return;
                 }
@@ -25665,6 +25692,15 @@ mod tests {
         // 向左拖：插在原 t 之前，视觉 gap = t。
         assert_eq!(drag_gap_index(4, 2), 2);
         assert_eq!(drag_gap_index(1, 0), 0);
+    }
+
+    #[test]
+    fn move_tab_source_policy_allows_last_tab_into_existing_window() {
+        assert!(!move_tab_source_allowed(1, true), "不能把最后一个 Tab 拆成新窗口");
+        assert!(!move_tab_source_allowed(0, true));
+        assert!(move_tab_source_allowed(2, true));
+        assert!(move_tab_source_allowed(1, false), "单 Tab 合并回已有窗口应允许");
+        assert!(!move_tab_source_allowed(0, false));
     }
 
     #[test]

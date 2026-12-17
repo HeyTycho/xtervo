@@ -278,6 +278,13 @@ jobs:
           E2E_DISPLAY=:290 E2E_OUT="$RUNNER_TEMP/x11-tearoff" \
             ./scripts/e2e_tab_tearoff.sh 2>&1 | tee "$RUNNER_TEMP/x11-tearoff.log"
 
+      - name: Run X11 single-tab merge-back e2e
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          E2E_DISPLAY=:291 E2E_OUT="$RUNNER_TEMP/tab-merge-back" \
+            ./scripts/e2e_tab_merge_back.sh 2>&1 | tee "$RUNNER_TEMP/tab-merge-back.log"
+
       - name: Run multi-window GPU isolation e2e
         run: |
           set -euo pipefail
