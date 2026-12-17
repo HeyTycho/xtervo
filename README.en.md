@@ -272,6 +272,7 @@ written in Chinese — English translations are welcome.
 - Getting started: [architecture](docs/ARCHITECTURE.md) · [product principles & roadmap](docs/PRODUCT_PRINCIPLES.md) · [UI design](docs/UI_DESIGN.md)
 - Guides: [plugin installation](docs/PLUGIN_INSTALL.md) · [plugin API v3](docs/PLUGIN_V3.md) · [SSH/SFTP](docs/SSH_SFTP.md) · [Vault](docs/VAULT.md) · [MCP](docs/MCP.md) · [diagnostics](docs/DIAGNOSTICS.md) · [soak](docs/SOAK.md)
 - Design & internals: [transport plugins](docs/PLUGIN_TRANSPORT.md) · [workspace shell](docs/WORKSPACE_SHELL.md) · [image compositing](docs/IMAGE_COMPOSITING.md) · [multi-window](docs/MULTI_WINDOW_ARCHITECTURE.md)
+- Rights & evidence: [protecting works and free evidence bundle](docs/PROTECTING_WORKS.md) (Chinese)
 - Status & reports: [feature matrix](docs/FEATURE_MATRIX.md) · [closure report](docs/CLOSURE.md) · [scope review](docs/SCOPE_REVIEW.md) · [performance](docs/PERFORMANCE.md) · [mainline status](docs/MAINLINE_STATUS.md)
 - Archive: [docs/archive/](docs/archive/) (historical reports and one-off analyses)
 

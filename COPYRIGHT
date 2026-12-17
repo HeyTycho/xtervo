@@ -1,0 +1,20 @@
+xtervo — native GPU terminal
+Copyright (C) 2026 HeyTycho / xtervo contributors
+
+Project:   https://github.com/HeyTycho/xtervo
+License:   GNU General Public License v3.0 only (SPDX: GPL-3.0-only)
+Contact:   https://github.com/HeyTycho
+
+Unless otherwise stated in a file or directory, the source code, documentation,
+wordmark/lockups, icons, wallpapers, demo GIFs/posters, promo screenshots and
+other original assets in this repository are original works of the xtervo
+project and are licensed under GPL-3.0-only (see LICENSE).
+
+Third-party components remain under their own licenses; see
+THIRD_PARTY_NOTICES.md and docs/LICENSING.md.
+
+NOTE FOR LEGAL / REGISTRATION USE
+如果有人以个人或公司名义申请软件著作权登记、发起投诉或诉讼，请把上面的
+“HeyTycho / xtervo contributors”补充/替换为身份证或营业执照上的真实姓名或
+公司全称，并在所有版本、合同和登记材料中保持一致；详见
+docs/PROTECTING_WORKS.md。

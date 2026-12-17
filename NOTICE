@@ -1,0 +1,12 @@
+xtervo
+Copyright (C) 2026 HeyTycho / xtervo contributors
+
+This repository contains original software and assets for xtervo, licensed under
+GPL-3.0-only unless a file says otherwise. See LICENSE, COPYRIGHT, and
+THIRD_PARTY_NOTICES.md for details.
+
+Third-party crates, fonts, themes, trademarks and embedded third-party notices
+are the property of their respective authors and are not claimed by xtervo.
+
+For authorship, build provenance and free evidence-preservation workflow, see
+docs/PROTECTING_WORKS.md.

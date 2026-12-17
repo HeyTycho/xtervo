@@ -55,6 +55,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 - [插件安装](PLUGIN_INSTALL.md) 与 [Plugin API v3](PLUGIN_V3.md)
 - [MCP 控制](MCP.md) 与 [诊断 CLI](DIAGNOSTICS.md)
 - [验收手册](VERIFICATION.md) · [Soak 稳定性](SOAK.md)
+- [作品保护与免费取证](PROTECTING_WORKS.md)（版权声明、Git 签名、证据包、免费时间戳）
 
 ## 文档索引
 
