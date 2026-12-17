@@ -1,6 +1,0 @@
-PASS sample: opaque-red opacity=1.0 bg=red backdrop=(255,0,0) pane=(13,17,23,255) at 580,320
-PASS sample: opaque-blue opacity=1.0 bg=blue backdrop=(0,0,255) pane=(13,17,23,255) at 580,320
-PASS sample: alpha-red opacity=0.54 bg=red backdrop=(255,0,0) pane=(124,9,12,255) at 580,320
-PASS sample: alpha-blue opacity=0.54 bg=blue backdrop=(0,0,255) pane=(7,9,129,255) at 580,320
-PASS compositor alpha: opaque=(13, 17, 23) diff=0; alpha54 red-bg=(124, 9, 12) blue-bg=(7, 9, 129) diff=234
-PASS compositor alpha e2e (artifacts: /w/.logs/exp-settings-icon-fix/compositor-alpha)

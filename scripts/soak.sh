@@ -153,6 +153,7 @@ BIN_SHA=$(sha256sum "$BIN" | awk '{print $1}')
 BIN_SIZE=$(stat -c %s "$BIN" 2>/dev/null || echo 0)
 CLK_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
 
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
 mkdir -p "$OUT" "$OUT/shots" "$OUT/home" "$XTERVO_LOG_DIR"
 STOP_FILE=$OUT/.stop-sampler
 PHASE_FILE=$OUT/phase

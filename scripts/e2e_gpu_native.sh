@@ -47,6 +47,7 @@ if [[ -e "/tmp/.X11-unix/X${display#:}" ]]; then
     exit 2
 fi
 
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
 out="${XTERVO_GPU_NATIVE_OUT:-$root/target/gpu-native-e2e}"
 rm -rf "$out"
 mkdir -p "$out"/{cpu,gpu,fallback,opacity0,opacity54,opacity99,bgimage,config,cache}
