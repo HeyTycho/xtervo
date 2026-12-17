@@ -53,6 +53,21 @@
 - 记录 RSS/PSS、线程/FD、live heap
 - 不得改 soak 阈值或用 `malloc_trim` 替代生命周期修复
 
+## 磁盘卫生（强制，2026-12-17 起）
+
+完整流程见 [`docs/DISK_HYGIENE.md`](docs/DISK_HYGIENE.md)。禁止把构建/实验垃圾留在被忽略目录里：
+
+1. 实验/大构建/GPU e2e 前：`scripts/disk_hygiene.sh begin <name>`（清掉上一次 scratch、
+   `target/debug`、临时截图/profile，创建 `.logs/exp-<name>`）。
+2. 实验期间只保留当前实验目录；需要对照的产物放 `.logs/exp-<name>`；不要跨实验囤积。
+3. 对照结束先记录结论，再 `scripts/disk_hygiene.sh finish <name>`（删除实验目录与
+   `target/debug`）；确需短暂保留才加 `--keep`，并在对照完成后删除。
+4. 定期 `scripts/disk_hygiene.sh gc --days 3`；发布/大扫除用
+   `gc --all --release --worktrees`；提交/发布前跑 `status --check`。
+5. 预算：`.logs` ≤200MB、`.tmp` ≤512MB、`dist` ≤512MB、`dist-preview` ≤64MB、
+   `target/debug` ≤1GB、剩余磁盘 ≥50GB；`.cargo`/`.perf` 离线与测试缓存保留。
+6. 旧 worktree 合并后不留 target/dist/.logs；活跃/未合并 worktree 只保留源码。
+
 ## 开发流程
 
 ```text
