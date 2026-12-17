@@ -1,14 +1,15 @@
 # xtervo wallpapers
 
 4 套基于 xtervo 字标（JetBrains Mono Bold + 琥珀光标块）的深色 16:9 背景图。
+版式为**超大字标铺满画面**（目标宽度约 88% 屏幕宽、水平居中，垂直居中偏上），
 全部按 4K 原生绘制后 Lanczos 下采样到 2K/1080p，构图一致。
 
 | 设计 | 风格 | 文件 |
 |---|---|---|
-| **Midnight Grid** | 深蓝渐变 + 终端 cell 网格 + 右侧淡色终端日志 | `xtervo-midnight-grid-{1920x1080,2560x1440,3840x2160}.png` |
-| **Amber Signal** | 近黑底 + 巨型琥珀光标条 + 裁切幽灵字标，最克制 | `xtervo-amber-signal-{...}.png` |
-| **Deep Current** | 青/蓝/紫极光丝带 + 星点，适合 OLED/深色桌面 | `xtervo-deep-current-{...}.png` |
-| **Terminal Rain** | 暗色终端字符雨 + 细扫描线 | `xtervo-terminal-rain-{...}.png` |
+| **Midnight Grid** | 深蓝渐变 + 终端 cell 网格 + 顶部淡色终端日志，超大字标 | `xtervo-midnight-grid-{1920x1080,2560x1440,3840x2160}.png` |
+| **Amber Signal** | 近黑底 + 暖色光带 + 琥珀光标，超大字标，最克制 | `xtervo-amber-signal-{...}.png` |
+| **Deep Current** | 青/蓝/紫极光丝带 + 星点，超大字标，适合 OLED/深色桌面 | `xtervo-deep-current-{...}.png` |
+| **Terminal Rain** | 暗色终端字符雨，超大字标居中 | `xtervo-terminal-rain-{...}.png` |
 
 快速总览：`preview.png`（4 套 1080p 缩略拼图，1920x1080）。
 

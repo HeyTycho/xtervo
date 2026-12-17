@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Generate xtervo wordmark wallpapers in 1080p / 2K / 4K (16:9).
+"""Generate xtervo full-bleed wordmark wallpapers in 1080p / 2K / 4K (16:9).
 
-Requires Pillow + numpy (development-time only). Designs are rendered at 4K
-and downsampled with Lanczos to 2560x1440 and 1920x1080 so compositions stay
+Requires Pillow + numpy (development-time only). Designs are rendered at 4K and
+downsampled with Lanczos to 2560x1440 and 1920x1080 so compositions stay
 identical across resolutions.
 
 Output: promo/wallpapers/xtervo-<design>-<w>x<h>.png + preview.png
@@ -36,9 +36,9 @@ AMBER = (232, 163, 61)
 BLUE = (88, 166, 255)
 TEAL = (63, 185, 150)
 
-
-def lerp(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))  # type: ignore[return-value]
+# Wordmark fills most of the screen width.
+WORDMARK_WIDTH_RATIO = 0.88
+WORDMARK_CENTER_Y = 0.42
 
 
 def base_gradient(
@@ -55,7 +55,6 @@ def base_gradient(
         d = ((xx - cx * W) / (rx * W)) ** 2 + ((yy - cy * H) / (ry * H)) ** 2
         g = np.exp(-d * 2.1) * strength
         arr += np.asarray(color, dtype=np.float32)[None, None, :] * g[..., None]
-    # darken edges, keep center readable
     dx = (xx / W - 0.5) * 2.0
     dy = (yy / H - 0.5) * 2.0
     v = 1.0 - vignette * np.clip((dx * dx + dy * dy) * 0.5, 0.0, 1.0) ** 1.2
@@ -109,6 +108,12 @@ def wordmark_layer(
     return layer, meta
 
 
+def tracked_width(text: str, font_size: int, tracking_em: float, bold: bool = False) -> int:
+    font = ImageFont.truetype(FONT_BOLD if bold else FONT_REG, font_size)
+    tracking = tracking_em * font_size
+    return int(sum(font.getlength(ch) + tracking for ch in text) - tracking)
+
+
 def tracked_text(
     canvas: Image.Image,
     x: int,
@@ -128,6 +133,33 @@ def tracked_text(
         draw.text((cx, baseline), ch, font=font, fill=color + (alpha,), anchor="ls")
         cx += font.getlength(ch) + tracking
     return int(cx - x)
+
+
+def centered_text(
+    canvas: Image.Image,
+    center_x: int,
+    baseline: int,
+    text: str,
+    font_size: int,
+    color: tuple[int, int, int],
+    alpha: int = 255,
+    tracking_em: float = 0.06,
+    bold: bool = False,
+) -> int:
+    width = tracked_width(text, font_size, tracking_em, bold=bold)
+    x = int(center_x - width / 2)
+    tracked_text(
+        canvas,
+        x,
+        baseline,
+        text,
+        font_size,
+        color,
+        alpha=alpha,
+        tracking_em=tracking_em,
+        bold=bold,
+    )
+    return width
 
 
 def add_glow(
@@ -156,15 +188,88 @@ def corner_marks(canvas: Image.Image, color: tuple[int, int, int] = MUTED, alpha
             draw.line([(x, y), (x, y + sy * ln)], fill=color + (alpha,), width=lw)
 
 
-def noise_free_vignette(canvas: Image.Image, strength: float = 0.28) -> None:
-    """Quiet radial darkening behind text without PNG-hostile pixel noise."""
+def dark_overlay(
+    canvas: Image.Image,
+    box: tuple[float, float, float, float],
+    strength: float,
+    blur: int,
+    color: tuple[int, int, int] = (3, 5, 8),
+) -> None:
     overlay = Image.new("L", (W, H), 0)
     d = ImageDraw.Draw(overlay)
-    d.ellipse([-int(0.18 * W), -int(0.25 * H), int(0.72 * W), int(1.25 * H)], fill=int(255 * strength))
-    overlay = overlay.filter(ImageFilter.GaussianBlur(int(H * 0.16)))
-    dark = Image.new("RGBA", (W, H), (3, 5, 8, 0))
+    d.ellipse([box[0] * W, box[1] * H, box[2] * W, box[3] * H], fill=int(255 * strength))
+    overlay = overlay.filter(ImageFilter.GaussianBlur(blur))
+    dark = Image.new("RGBA", (W, H), color + (0,))
     dark.putalpha(overlay)
     canvas.alpha_composite(dark)
+
+
+def big_wordmark(
+    canvas: Image.Image,
+    glow_color: tuple[int, int, int],
+    glow_strength: float = 0.16,
+    width_ratio: float = WORDMARK_WIDTH_RATIO,
+    center_y: float = WORDMARK_CENTER_Y,
+    color: tuple[int, int, int] = WHITE,
+) -> tuple[int, int, dict[str, int]]:
+    target_w = int(W * width_ratio)
+    fs = max(24, int(round(target_w / 4.45)))
+    layer, meta = wordmark_layer(fs, color=color)
+    for _ in range(3):
+        if abs(layer.width - target_w) <= 2:
+            break
+        fs = max(16, int(round(fs * target_w / max(1, layer.width))))
+        layer, meta = wordmark_layer(fs, color=color)
+    x = (W - layer.width) // 2
+    y = int(H * center_y - layer.height / 2)
+    add_glow(canvas, layer, (x, y), glow_color, strength=glow_strength, blur=int(H * 0.022))
+    canvas.alpha_composite(layer, (x, y))
+    return x, y, meta
+
+
+def tagline_block(
+    canvas: Image.Image,
+    wordmark_x: int,
+    wordmark_y: int,
+    meta: dict[str, int],
+    line1: str,
+    line2: str | None = None,
+    accent: tuple[int, int, int] = AMBER,
+    accent_alpha: int = 220,
+    text_alpha: int = 205,
+) -> None:
+    center_x = W // 2
+    top = wordmark_y + meta["height"] + int(H * 0.028)
+    d = ImageDraw.Draw(canvas)
+    rule_w = int(H * 0.09)
+    rule_h = max(3, int(H / 430))
+    d.rounded_rectangle(
+        [center_x - rule_w // 2, top, center_x + rule_w // 2, top + rule_h],
+        radius=max(2, rule_h // 2),
+        fill=accent + (accent_alpha,),
+    )
+    baseline = top + int(H * 0.055)
+    centered_text(
+        canvas,
+        center_x,
+        baseline,
+        line1,
+        int(H * 0.0165),
+        (190, 202, 214),
+        alpha=text_alpha,
+        tracking_em=0.10,
+    )
+    if line2:
+        centered_text(
+            canvas,
+            center_x,
+            baseline + int(H * 0.040),
+            line2,
+            int(H * 0.0115),
+            (120, 132, 146),
+            alpha=text_alpha - 25,
+            tracking_em=0.14,
+        )
 
 
 # ---------------------------------------------------------------- designs
@@ -174,12 +279,11 @@ def design_midnight_grid() -> Image.Image:
         (15, 24, 40),
         (5, 8, 13),
         [
-            (0.18, 0.22, 0.55, 0.55, (28, 68, 128), 0.42),
-            (0.72, 0.55, 0.32, 0.30, (232, 163, 61), 0.055),
+            (0.18, 0.22, 0.60, 0.55, (28, 68, 128), 0.40),
+            (0.72, 0.58, 0.36, 0.34, (232, 163, 61), 0.055),
         ],
         vignette=0.55,
     )
-    # subtle terminal-cell grid, brighter toward the bottom
     arr = np.asarray(img.convert("RGB"), dtype=np.float32)
     cell_w = max(18, int(H * 0.014))
     cell_h = max(32, int(H * 0.029))
@@ -188,57 +292,41 @@ def design_midnight_grid() -> Image.Image:
     ym = (np.arange(H) % cell_h < lw)[:, None]
     grid = (xm | ym).astype(np.float32)
     fade = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]
-    fade = 0.15 + 0.85 * (fade ** 1.4)
-    a = grid * fade * 0.075
+    fade = 0.15 + 0.85 * (fade ** 1.35)
+    a = grid * fade * 0.085
     color = np.asarray((88, 166, 255), dtype=np.float32)[None, None, :]
     arr = arr * (1.0 - a[..., None]) + color * a[..., None]
     img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
 
-    # faint terminal transcript on the right
     transcript = [
-        ("$ xtervo --gpu-native", MUTED),
-        ("[scene] frame 1 rev 4", (96, 118, 150)),
-        ("[atlas] pages=4 r8=1024", (96, 118, 150)),
-        ("[render] draw_calls=2 passes=1", (96, 118, 150)),
-        ("[ok] damage=rect(0,0,80,24)", (80, 145, 125)),
+        "$ xtervo --gpu-native",
+        "[scene] frame 1 rev 4",
+        "[atlas] pages=4 r8=1024",
+        "[render] draw_calls=2 passes=1",
+        "[ok] damage=rect(0,0,80,24)",
     ]
-    fs = int(H * 0.0128)
-    ty = int(H * 0.19)
-    for i, (line, color) in enumerate(transcript):
+    fs = int(H * 0.0118)
+    ty = int(H * 0.17)
+    for i, line in enumerate(transcript):
         tracked_text(
             img,
-            int(0.59 * W),
-            ty + i * int(H * 0.028),
+            int(0.60 * W),
+            ty + i * int(H * 0.026),
             line,
             fs,
-            color,
-            alpha=58 if i == 0 else 42,
+            (80, 100, 130) if i == 0 else (70, 90, 115),
+            alpha=48 if i == 0 else 36,
             tracking_em=0.0,
         )
 
-    fm = int(H * 0.155)
-    layer, meta = wordmark_layer(fm)
-    wx, wy = int(0.082 * W), int(0.395 * H)
-    add_glow(img, layer, (wx, wy), (70, 130, 220), strength=0.16, blur=int(H * 0.022))
-    img.alpha_composite(layer, (wx, wy))
-
-    # amber accent + tagline
-    d = ImageDraw.Draw(img)
-    line_y = wy + meta["height"] + int(H * 0.028)
-    d.rounded_rectangle(
-        [wx + meta["pad"], line_y, wx + meta["pad"] + int(H * 0.055), line_y + max(3, int(H / 480))],
-        radius=2,
-        fill=AMBER + (230,),
-    )
-    tracked_text(
+    x, y, meta = big_wordmark(img, glow_color=(70, 130, 220), glow_strength=0.18)
+    tagline_block(
         img,
-        wx + meta["pad"],
-        line_y + int(H * 0.055),
+        x,
+        y,
+        meta,
         "NATIVE TERMINAL  ·  LOW LATENCY  ·  LINUX",
-        int(H * 0.0145),
-        (178, 190, 205),
-        alpha=205,
-        tracking_em=0.075,
+        accent=AMBER,
     )
     corner_marks(img, alpha=75)
     return img
@@ -246,83 +334,38 @@ def design_midnight_grid() -> Image.Image:
 
 def design_amber_signal() -> Image.Image:
     img = base_gradient(
-        (17, 18, 23),
+        (18, 19, 24),
         (5, 6, 8),
         [
-            (0.83, 0.44, 0.28, 0.42, (160, 95, 24), 0.30),
-            (0.12, 0.85, 0.35, 0.25, (50, 60, 80), 0.30),
+            (0.82, 0.44, 0.34, 0.45, (160, 95, 24), 0.32),
+            (0.14, 0.84, 0.38, 0.30, (46, 56, 76), 0.30),
         ],
         vignette=0.68,
     )
-    # giant translucent wordmark cropped to the right as a backdrop texture
-    ghost, gmeta = wordmark_layer(int(H * 0.27), color=(225, 230, 238), alpha=18, cursor=False)
-    img.alpha_composite(ghost, (int(W - ghost.width * 0.80), int(H * 0.16)))
+    # subtle warm vertical light bands framing the wordmark
+    band = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(band)
+    bd.rectangle([int(0.80 * W), 0, int(0.815 * W), H], fill=AMBER + (26,))
+    bd.rectangle([int(0.19 * W), 0, int(0.20 * W), H], fill=(200, 210, 225, 14))
+    band = band.filter(ImageFilter.GaussianBlur(int(H * 0.004)))
+    img.alpha_composite(band)
+    # soft warm halo behind the cursor side
+    dark_overlay(img, (0.52, 0.20, 0.95, 0.82), 0.10, int(H * 0.09), color=(232, 163, 61))
 
-    # tall amber cursor block on the right
-    bar_w = int(H * 0.058)
-    bar_h = int(H * 0.39)
-    bx = int(0.795 * W)
-    by = int(0.285 * H)
-    bar = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(bar)
-    radius = int(bar_w * 0.16)
-    bd.rounded_rectangle(
-        [bx + int(H * 0.018), by + int(H * 0.028), bx + bar_w + int(H * 0.018), by + bar_h + int(H * 0.028)],
-        radius=radius,
-        fill=(0, 0, 0, 0),
-    )
-    # soft glow + crisp amber bar
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.rounded_rectangle([bx, by, bx + bar_w, by + bar_h], radius=radius, fill=AMBER + (120,))
-    glow = glow.filter(ImageFilter.GaussianBlur(int(H * 0.035)))
-    img.alpha_composite(glow)
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle(
-        [bx, by, bx + bar_w, by + bar_h],
-        radius=radius,
-        fill=AMBER + (238,),
-    )
-    # dim inner vertical highlight
-    d.rounded_rectangle(
-        [bx + int(bar_w * 0.28), by + int(bar_h * 0.035), bx + int(bar_w * 0.42), by + int(bar_h * 0.965)],
-        radius=max(2, int(bar_w * 0.07)),
-        fill=(255, 221, 168, 110),
-    )
-
-    # main wordmark
-    fm = int(H * 0.128)
-    layer, meta = wordmark_layer(fm)
-    wx, wy = int(0.082 * W), int(0.455 * H)
-    add_glow(img, layer, (wx, wy), (232, 163, 61), strength=0.10, blur=int(H * 0.02))
-    img.alpha_composite(layer, (wx, wy))
-
-    d = ImageDraw.Draw(img)
-    line_y = wy + meta["height"] + int(H * 0.033)
-    d.line(
-        [(wx + meta["pad"], line_y), (wx + meta["pad"] + int(H * 0.085), line_y)],
-        fill=(232, 163, 61, 235),
-        width=max(3, int(H / 480)),
-    )
-    tracked_text(
+    x, y, meta = big_wordmark(
         img,
-        wx + meta["pad"],
-        line_y + int(H * 0.058),
+        glow_color=(232, 163, 61),
+        glow_strength=0.20,
+        width_ratio=0.86,
+    )
+    tagline_block(
+        img,
+        x,
+        y,
+        meta,
         "NATIVE TERMINAL  /  LOW LATENCY",
-        int(H * 0.014),
-        (178, 184, 195),
-        alpha=205,
-        tracking_em=0.085,
-    )
-    tracked_text(
-        img,
-        wx + meta["pad"],
-        line_y + int(H * 0.095),
         "A FOCUSED, GPU-NATIVE LINUX TERMINAL",
-        int(H * 0.0108),
-        (110, 120, 134),
-        alpha=190,
-        tracking_em=0.12,
+        accent=AMBER,
     )
     corner_marks(img, alpha=55)
     return img
@@ -333,76 +376,70 @@ def design_deep_current() -> Image.Image:
         (7, 20, 27),
         (6, 9, 23),
         [
-            (0.25, 0.30, 0.55, 0.45, (20, 112, 120), 0.28),
-            (0.72, 0.55, 0.50, 0.42, (45, 76, 170), 0.28),
+            (0.22, 0.28, 0.58, 0.50, (20, 112, 120), 0.30),
+            (0.74, 0.62, 0.55, 0.45, (45, 76, 170), 0.30),
         ],
         vignette=0.58,
     )
-    # soft aurora ribbons, blurred on a small layer for speed
     small_w, small_h = W // 4, H // 4
     ribbons = Image.new("RGBA", (small_w, small_h), (0, 0, 0, 0))
     rd = ImageDraw.Draw(ribbons)
 
-    def wave_band(base_y: float, amp: float, freq: float, phase: float, thick: float, color: tuple[int, int, int, int], slope: float) -> None:
+    def wave_band(
+        base_y: float,
+        amp: float,
+        freq: float,
+        phase: float,
+        thick: float,
+        color: tuple[int, int, int, int],
+        slope: float,
+    ) -> None:
         top: list[tuple[float, float]] = []
         bottom: list[tuple[float, float]] = []
         for i in range(small_w + 1):
-            x = i / small_w
-            y = base_y + amp * np.sin(2 * np.pi * (freq * x + phase)) + slope * (x - 0.5)
-            t = thick * (0.55 + 0.45 * np.sin(2 * np.pi * (0.7 * x + phase * 1.9)))
-            top.append((i, (y - t / 2) * small_h))
-            bottom.append((i, (y + t / 2) * small_h))
+            xx = i / small_w
+            yy = base_y + amp * np.sin(2 * np.pi * (freq * xx + phase)) + slope * (xx - 0.5)
+            t = thick * (0.55 + 0.45 * np.sin(2 * np.pi * (0.7 * xx + phase * 1.9)))
+            top.append((i, (yy - t / 2) * small_h))
+            bottom.append((i, (yy + t / 2) * small_h))
         rd.polygon(top + list(reversed(bottom)), fill=color)
 
-    wave_band(0.62, 0.13, 1.15, 0.08, 0.22, (24, 150, 145, 78), -0.12)
-    wave_band(0.56, 0.10, 1.45, 0.42, 0.18, (46, 115, 220, 82), 0.14)
-    wave_band(0.68, 0.11, 0.88, 0.74, 0.16, (96, 72, 190, 64), -0.05)
+    wave_band(0.64, 0.13, 1.15, 0.08, 0.24, (24, 150, 145, 82), -0.12)
+    wave_band(0.56, 0.10, 1.45, 0.42, 0.19, (46, 115, 220, 86), 0.14)
+    wave_band(0.70, 0.11, 0.88, 0.74, 0.17, (96, 72, 190, 68), -0.05)
     ribbons = ribbons.filter(ImageFilter.GaussianBlur(int(0.012 * small_w + 0.02 * small_h)))
     img.alpha_composite(ribbons.resize((W, H), Image.LANCZOS))
-    # thin glowing current line
+
     line_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ld = ImageDraw.Draw(line_layer)
     pts: list[tuple[float, float]] = []
     for i in range(0, 201):
-        x = i / 200
-        y = 0.63 + 0.075 * np.sin(2 * np.pi * (1.1 * x + 0.17)) - 0.09 * (x - 0.5)
-        pts.append((x * W, y * H))
-    ld.line(pts, fill=(120, 210, 255, 110), width=max(2, int(H / 720)), joint="curve")
+        xx = i / 200
+        yy = 0.66 + 0.075 * np.sin(2 * np.pi * (1.1 * xx + 0.17)) - 0.09 * (xx - 0.5)
+        pts.append((xx * W, yy * H))
+    ld.line(pts, fill=(120, 210, 255, 95), width=max(2, int(H / 720)), joint="curve")
     line_layer = line_layer.filter(ImageFilter.GaussianBlur(int(H * 0.0035)))
     img.alpha_composite(line_layer)
 
-    # sparse dot stars upper-right
     d = ImageDraw.Draw(img)
     rng = random.Random(7)
-    for _ in range(95):
-        x = rng.uniform(0.50, 0.96) * W
-        y = rng.uniform(0.07, 0.42) * H
+    for _ in range(90):
+        xx = rng.uniform(0.06, 0.95) * W
+        yy = rng.uniform(0.06, 0.34) * H
         r = rng.choice([1.2, 1.6, 2.2]) * (H / 2160)
-        a = rng.randint(18, 60)
-        d.ellipse([x - r, y - r, x + r, y + r], fill=(170, 205, 230, a))
+        a = rng.randint(18, 56)
+        d.ellipse([xx - r, yy - r, xx + r, yy + r], fill=(170, 205, 230, a))
 
-    # wordmark lower-left on dark ribbon area
-    fm = int(H * 0.14)
-    layer, meta = wordmark_layer(fm)
-    wx, wy = int(0.082 * W), int(0.485 * H)
-    add_glow(img, layer, (wx, wy), (60, 160, 170), strength=0.12, blur=int(H * 0.02))
-    img.alpha_composite(layer, (wx, wy))
-    line_y = wy + meta["height"] + int(H * 0.030)
-    d = ImageDraw.Draw(img)
-    d.line(
-        [(wx + meta["pad"], line_y), (wx + meta["pad"] + int(H * 0.07), line_y)],
-        fill=(90, 210, 210, 210),
-        width=max(3, int(H / 480)),
-    )
-    tracked_text(
+    # dark quiet band behind the centered wordmark for legibility over aurora
+    dark_overlay(img, (0.02, 0.22, 0.98, 0.72), 0.42, int(H * 0.11))
+    x, y, meta = big_wordmark(img, glow_color=(60, 160, 170), glow_strength=0.16)
+    tagline_block(
         img,
-        wx + meta["pad"],
-        line_y + int(H * 0.054),
+        x,
+        y,
+        meta,
         "NATIVE TERMINAL  ·  GPU-NATIVE  ·  LOW LATENCY",
-        int(H * 0.0138),
-        (185, 200, 210),
-        alpha=205,
-        tracking_em=0.075,
+        accent=(90, 210, 210),
     )
     corner_marks(img, alpha=65)
     return img
@@ -413,17 +450,16 @@ def design_terminal_rain() -> Image.Image:
         (8, 12, 18),
         (4, 7, 11),
         [
-            (0.78, 0.20, 0.48, 0.38, (28, 55, 95), 0.42),
-            (0.20, 0.76, 0.42, 0.35, (20, 85, 75), 0.22),
+            (0.78, 0.22, 0.52, 0.42, (28, 55, 95), 0.42),
+            (0.18, 0.78, 0.44, 0.36, (20, 85, 75), 0.22),
         ],
         vignette=0.62,
     )
-    # columns of faint terminal glyphs, denser toward the edges
     rng = random.Random(19)
-    fs = int(H * 0.0122)
+    fs = int(H * 0.0128)
     font = ImageFont.truetype(FONT_REG, fs)
-    col_w = int(fs * 0.78)
-    row_h = int(fs * 1.12)
+    col_w = int(fs * 0.80)
+    row_h = int(fs * 1.14)
     chars = "01#{}[]<>/\\|=+-_*:;.'"
     palette = [BLUE, TEAL, (160, 180, 205), AMBER]
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -431,58 +467,34 @@ def design_terminal_rain() -> Image.Image:
     cols = W // col_w
     for ci in range(cols):
         x = ci * col_w + fs // 3
-        # keep center-left calmer for the wordmark
-        edge = min(1.0, abs((x / W) - 0.42) * 1.9)
-        col_strength = 0.25 + 0.75 * edge
+        edge = min(1.0, abs((x / W) - 0.5) * 1.9)
+        col_strength = 0.28 + 0.72 * edge
         rows = H // row_h
         y_off = rng.randint(0, row_h)
         color = rng.choice(palette)
         for ri in range(rows):
-            if rng.random() < 0.58:
+            if rng.random() < 0.55:
                 continue
             y = y_off + ri * row_h
-            fade = (0.35 + 0.65 * (ri / max(1, rows - 1)))
-            a = int(rng.uniform(18, 62) * col_strength * fade)
+            fade = 0.35 + 0.65 * (ri / max(1, rows - 1))
+            a = int(rng.uniform(18, 64) * col_strength * fade)
             if a < 6:
                 continue
             ld.text((x, y), rng.choice(chars), font=font, fill=color + (a,), anchor="ls")
-    # darken center-left behind the wordmark before compositing rain back at full
-    noise_free_vignette(img, strength=0.42)
     img.alpha_composite(layer)
+    # quiet band behind the huge wordmark
+    dark_overlay(img, (0.0, 0.20, 1.0, 0.74), 0.50, int(H * 0.10))
 
-    # thin horizontal rule + prompt
-    d = ImageDraw.Draw(img)
-    fm = int(H * 0.155)
-    layer_wm, meta = wordmark_layer(fm)
-    wx, wy = int(0.082 * W), int(0.385 * H)
-    add_glow(img, layer_wm, (wx, wy), (70, 130, 220), strength=0.14, blur=int(H * 0.022))
-    img.alpha_composite(layer_wm, (wx, wy))
-    line_y = wy + meta["height"] + int(H * 0.030)
-    d = ImageDraw.Draw(img)
-    d.line(
-        [(wx + meta["pad"], line_y), (wx + meta["pad"] + int(H * 0.085), line_y)],
-        fill=(88, 166, 255, 185),
-        width=max(2, int(H / 600)),
-    )
-    tracked_text(
+    x, y, meta = big_wordmark(img, glow_color=(70, 130, 220), glow_strength=0.16)
+    tagline_block(
         img,
-        wx + meta["pad"],
-        line_y + int(H * 0.055),
+        x,
+        y,
+        meta,
         "NATIVE TERMINAL  ·  LOW LATENCY  ·  LINUX",
-        int(H * 0.014),
-        (175, 188, 202),
-        alpha=205,
-        tracking_em=0.075,
-    )
-    tracked_text(
-        img,
-        wx + meta["pad"],
-        line_y + int(H * 0.093),
         "$ xtervo",
-        int(H * 0.0112),
-        (120, 140, 160),
-        alpha=180,
-        tracking_em=0.02,
+        accent=(88, 166, 255),
+        accent_alpha=190,
     )
     corner_marks(img, alpha=65)
     return img
@@ -502,17 +514,15 @@ def main() -> None:
     for name, fn in DESIGNS.items():
         img = fn().convert("RGB")
         rendered[name] = img
-        for label, size in SIZES.items():
+        for size in SIZES.values():
             out = img if size == (W, H) else img.resize(size, Image.LANCZOS)
             path = OUT / f"xtervo-{name}-{size[0]}x{size[1]}.png"
             out.save(path, format="PNG", optimize=True)
             print(f"wrote {path.relative_to(ROOT)} ({path.stat().st_size // 1024} KiB)")
 
-    # 2x2 preview sheet using 1080p thumbs
     pw, ph = 960, 540
     sheet = Image.new("RGB", (pw * 2, ph * 2), (7, 10, 14))
-    order = ["midnight-grid", "amber-signal", "deep-current", "terminal-rain"]
-    for i, name in enumerate(order):
+    for i, name in enumerate(["midnight-grid", "amber-signal", "deep-current", "terminal-rain"]):
         thumb = rendered[name].resize((pw, ph), Image.LANCZOS)
         sheet.paste(thumb, ((i % 2) * pw, (i // 2) * ph))
     preview = OUT / "preview.png"
