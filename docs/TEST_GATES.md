@@ -296,6 +296,11 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
   - release workflow 将在上传前对打包产物跑 30m GPU-native soak。
 - 证据归档：`docs/evidence/gates-v0.7.3/README.md`（测试结果摘要、e2e diff/行级墨迹、
   soak report/summary、合成器采样结果；大截图/PPM 按磁盘卫生规范不入库）。
+- 官方 Release 门禁（2026-12-17，run
+  <https://github.com/HeyTycho/xtervo/actions/runs/49979149268>）：`gate-tests` /
+  `gate-compositor` / `build` / `package-gate`（打包二进制 GPU e2e + 合成器透明 +
+  30m 严格 GPU-native soak）/ `publish` 全部通过；v0.7.3 资产已发布并校验安装
+  （commit `6b9ef29aada4`，sha256 `968fb752...`）。
 - 硬件桌面/真实 RTX 4060：本沙箱无法透传 GPU 设备（Nvidia Vulkan 初始化失败），
   真实硬件桌面矩阵按既有流程在宿主/自托管 runner 手工验收；GPU 路径逻辑已在
   llvmpipe Vulkan 上验证，且同一套门禁可在持有 GPU 的环境直接运行

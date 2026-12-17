@@ -21,3 +21,15 @@ Real hardware GPU device passthrough was unavailable in this sandbox; see
 Release workflow (`release.yml`) repeats critical gates on the same SHA and then
 on the packaged `dist/xtervo-stripped` binary before allowing upload, including a
 30m GPU-native strict soak; see `docs/TEST_GATES.md` §1/§2.7.
+
+## Official v0.7.3 release verification (2026-12-17)
+
+- Release workflow run: <https://github.com/HeyTycho/xtervo/actions/runs/49979149268>
+  — all gates passed: `gate-tests` (workspace tests + GPU/X11 e2e),
+  `gate-compositor` (headless sway transparency), `build` (signing optional /
+  checksums / SHA-256 record), `package-gate` (packaged `dist/xtervo-stripped`
+  GPU e2e + compositor + 30m strict GPU-native soak), `publish`.
+- GitHub Release: <https://github.com/HeyTycho/xtervo/releases/tag/v0.7.3>
+- Installed binary: `xtervo 0.7.3`, commit `6b9ef29aada4`,
+  sha256 `968fb752282f683f11ba61996ad8742c95708d25eebf1606d8a12011f80500a8`
+  (`SHA256SUMS` verified for tar.gz/deb/stripped).
