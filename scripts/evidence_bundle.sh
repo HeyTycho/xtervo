@@ -69,8 +69,13 @@ create_bundle() {
     [[ ! -e "$out" ]] || die "输出目录已存在: $out"
     mkdir -p "$out/extras"
 
-    # 1) 完整 git 历史（可离线 git clone --mirror）与当前提交源码快照
-    git bundle create "$out/source.bundle" --all >/dev/null
+    # 1) 当前分支完整历史 + 全部 tags（可离线 git clone/fetch；不打包 worktree 临时分支）
+    local -a bundle_args=(HEAD)
+    local cur_branch
+    cur_branch="$(git symbolic-ref -q HEAD || true)"
+    [[ -n "$cur_branch" ]] && bundle_args+=("$cur_branch")
+    bundle_args+=(--tags)
+    git bundle create "$out/source.bundle" "${bundle_args[@]}" >/dev/null
     git archive --format=tar.gz --prefix="$label/" HEAD -o "$out/source.tar.gz"
 
     # 2) 顶层权利声明/版本文件（源码快照内也有一份）
@@ -175,7 +180,7 @@ verify_bundle() {
 
     echo "== 2) git bundle =="
     git bundle verify "$dir/source.bundle" >/dev/null || rc=1
-    git bundle list-heads "$dir/source.bundle" | sed 's/^/  /'
+    git bundle list-heads "$dir/source.bundle" | grep -E '(HEAD|refs/heads/|refs/tags/v[0-9])' | head -20 | sed 's/^/  /'
 
     echo "== 3) GPG signature (optional) =="
     if [[ -f "$dir/SHA256SUMS.asc" ]]; then
