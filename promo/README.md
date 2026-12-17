@@ -17,6 +17,7 @@ Contents:
 - `assets/settings.png` — real Settings → Appearance page (1260×868)
 - `en/index.html` — English version, served at `/en/` on Pages
 - `assets/icon.png` — application icon
+- `wallpapers/` — 4 wordmark wallpapers in 1080p/2K/4K (see `wallpapers/README.md`)
 
 Both screenshots are actual captures of the app (private Xvfb, winit-software),
 not mockups. If the UI changes, replace the files and keep the 1260×868 aspect

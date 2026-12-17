@@ -83,7 +83,7 @@ jobs:
             xvfb x11-utils mesa-vulkan-drivers libvulkan1 vulkan-tools \
             fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
 
       - name: Install Rust toolchain
@@ -157,7 +157,7 @@ jobs:
             xvfb x11-utils mesa-vulkan-drivers libvulkan1 vulkan-tools \
             fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
 
       - name: Install Rust toolchain
@@ -227,7 +227,7 @@ jobs:
             mesa-vulkan-drivers libvulkan1 vulkan-tools \
             fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
 
       - name: Install Rust toolchain
@@ -255,8 +255,10 @@ jobs:
           export XTERVO_INSTANCE_DIR="$RUNNER_TEMP/xtervo-gpu-inst"
           install -d -m 700 "$XTERVO_INSTANCE_DIR"
           export XTERVO_GPU_NATIVE_OUT="$RUNNER_TEMP/gpu-e2e"
+          set +e
           DISPLAY_NUM=:77 ./scripts/e2e_gpu_native.sh 2>&1 | tee "$RUNNER_TEMP/gpu-e2e.log"
           rc=${PIPESTATUS[0]}
+          set -e
           if [ "$rc" -ne 0 ]; then
             tail -80 "$RUNNER_TEMP/gpu-e2e.log" || true
             for f in "$XTERVO_GPU_NATIVE_OUT"/*/app.log; do
@@ -301,7 +303,7 @@ jobs:
             ca-certificates curl libudev-dev \
             sway grim wayland-utils dbus dbus-x11 \
             fontconfig fonts-dejavu-core fonts-noto-cjk \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
             libfontconfig1-dev libfreetype6-dev
 

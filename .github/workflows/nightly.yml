@@ -42,7 +42,7 @@ jobs:
             sway grim wayland-utils dbus dbus-x11 \
             fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
             libfontconfig1-dev libfreetype6-dev
 

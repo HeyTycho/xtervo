@@ -26,7 +26,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   22.04 为 `lvp_icd.x86_64.json`）；`e2e_gpu_native.sh` 为每个模式隔离
   `XDG_RUNTIME_DIR/XDG_STATE_HOME` 并设置 `XTERVO_SINGLE_INSTANCE=0`，应用
   非零退出时打印 app.log 尾部；CI/Release 失败步骤输出 `::error` 摘要便于
-  无日志权限时定位。
+  无日志权限时定位；runner 补装 `libxkbcommon-x11-0`（winit X11 启动依赖，
+  曾导致干净 runner 上 app panic/exit 101）。
+- 新增 `promo/wallpapers/` 4 套 xtervo wordmark 深色壁纸（1080p/2K/4K 16:9）
+  与 `scripts/gen_wallpapers.py` 生成脚本/预览图。
 
 ### Tests / Gates
 
