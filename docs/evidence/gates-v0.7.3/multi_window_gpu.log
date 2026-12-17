@@ -1,0 +1,3 @@
+PASS GPU isolation: present_windows [1, 2] -> [1] native_frames 8 -> 10
+evidence: /home/yt/AIworkspace/xtervo/.logs/exp-settings-icon-fix/multi-window
+PASS multi-window GPU isolation

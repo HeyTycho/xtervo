@@ -1,6 +1,6 @@
 # 测试门禁与验证原则（TEST_GATES）
 
-> 适用版本：v0.7.2 起的发布线。本文回答三个问题：
+> 适用版本：v0.7.2 / v0.7.3 起的发布线。本文回答三个问题：
 > 1. 门禁测试之间是什么**逻辑嵌套关系**、谁阻塞谁；
 > 2. 每道门禁**具体测了什么**、能抓住哪类 bug；
 > 3. 我们采用的**测试原则**，以及当前仍不覆盖的边界。
@@ -263,7 +263,7 @@ serial `render-wgpu` 全量测试（含 adapter 断言）+ GPU e2e + 多窗口 G
 | soak 在软件回退下假 PASS | `SOAK_EXPECT_BACKEND=gpu-native` + adapter 日志 + 探针 native_frames 增长 |
 | 设置图标重复/漏配 | `scripts/check_settings_icons.py`（CI docs job） |
 
-## 5. 当前本地验证结果（候选 v0.7.2，2026-12-17）
+## 5. 当前本地验证结果（候选 v0.7.3（代码同 72ced19，基于 v0.7.2 修复），2026-12-17）
 
 环境：Linux x86_64；llvmpipe Vulkan（`/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`）；
 JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透传。
@@ -294,7 +294,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
   - 22 Tab、3 分屏、Settings 4/24、搜索 7、复制 12、resize 18/18；fatal=0；
     线程 170→170、FD 121→121、RSS 787.4→819.2 MiB（短跑 WARN，启发式阈值）；
   - release workflow 将在上传前对打包产物跑 30m GPU-native soak。
-- 证据归档：`docs/evidence/gates-v0.7.2/README.md`（测试结果摘要、e2e diff/行级墨迹、
+- 证据归档：`docs/evidence/gates-v0.7.3/README.md`（测试结果摘要、e2e diff/行级墨迹、
   soak report/summary、合成器采样结果；大截图/PPM 按磁盘卫生规范不入库）。
 - 硬件桌面/真实 RTX 4060：本沙箱无法透传 GPU 设备（Nvidia Vulkan 初始化失败），
   真实硬件桌面矩阵按既有流程在宿主/自托管 runner 手工验收；GPU 路径逻辑已在

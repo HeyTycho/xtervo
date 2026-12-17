@@ -4,6 +4,10 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-17
+
+基于 0.7.2 的显示/GPU 修复，补齐设置图标去重与完整发布门禁；v0.7.2 资产保留不变。
+
 ### Changed
 
 - 设置页图标去重：32 张设置卡片全部显式使用语义独立的 Lucide 线性图标
@@ -15,7 +19,7 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 ### Tests / Gates
 
 - 新增 `docs/TEST_GATES.md`：梳理 L0–L4 门禁嵌套关系、每道门禁测试内容、测试
-  原则与已知边界；证据归档 `docs/evidence/gates-v0.7.2/`。
+  原则与已知边界；证据归档 `docs/evidence/gates-v0.7.3/`。
 - 生产路径 damage 契约：`filter_scene_text_to_damage_bounds` 从 app 抽到
   `render-wgpu` 共用；新增真实 `Frame → SceneBuilder → 过滤 → 渲染` 8 步
   partial-vs-full 逐字节 GPU 测试（独立 renderer/target oracle、中间静态行保留、

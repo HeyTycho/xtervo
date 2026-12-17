@@ -1,0 +1,5 @@
+display=:77
+bin=/home/yt/AIworkspace/xtervo/target/debug/xtervo
+gpu_snapshot=[gpu-snapshot] path=/home/yt/AIworkspace/xtervo/.logs/exp-settings-icon-fix/gpu-e2e/gpu/snap.before.ppm size=720x560 gpu_ready=true gpu_native_ready=true gpu_native_frames=29 draw_calls=112 atlas_uploads=96 atlas_bytes=9061 vertex_bytes=290056 image_uploads=1 image_sources=1 last(fallback=8 missing=0 wide=7 spacer=7 hidden=6 dim=55 selected=0 searched=0 images_skipped=1 cursor_skipped=true background_from_scene=true) total=403200 nonbg=44736 distinct=1366 top=#ff17110d center=#0d1117ff
+native_frames=29 native_draw_calls=112 nonbg=44736
+artifacts=/home/yt/AIworkspace/xtervo/.logs/exp-settings-icon-fix/gpu-e2e

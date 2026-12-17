@@ -1,0 +1,3 @@
+{"data":{"ok":true,"window_id":1},"id":1,"ok":true}
+PASS: Tab tear-off（窗口数=2，shell PID=122 未重启，源内容保留）
+shots=/home/yt/AIworkspace/xtervo/.logs/exp-settings-icon-fix/x11-tearoff/shots
