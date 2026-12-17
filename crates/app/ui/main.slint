@@ -734,6 +734,33 @@ enum SettingsIconKind {
     scroll,
     image,
     images,
+    // 去重后的卡片专用图标（继续沿用 Lucide 线性风格）
+    interface,
+    behavior,
+    bell,
+    keycap,
+    tabs,
+    window_settings,
+    config_file,
+    host,
+    monitor,
+    command,
+    plug,
+    workspaces,
+    api,
+    package,
+    archive,
+    shield_check,
+    panel,
+    activity,
+    safe,
+    book_open,
+    file_terminal,
+    feedback,
+    info,
+    book,
+    radio,
+    test_tube,
     profiles,
     plugins,
     vault,
@@ -953,15 +980,17 @@ component SettingsIconView inherits Rectangle {
         stroke-line-join: round;
     }
 
-    if root.kind == SettingsIconKind.bold : Text {
-        text: "ℬ";
-        color: root.tint;
-        font-family: "DejaVu Serif";
-        font-size: 18px;
+    if root.kind == SettingsIconKind.bold : Path {
         width: 100%;
         height: 100%;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M6 12h9a4 4 0 0 1 0 8h-8a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1h7a4 4 0 0 1 0 8";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
     }
 
     if root.kind == SettingsIconKind.text : Path {
@@ -1008,7 +1037,345 @@ component SettingsIconView inherits Rectangle {
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: "M15 8h.01 M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12 M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5 M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3";
+        commands: "M7 3h12a2 2 0 0 1 2 2v12 M3 7h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M3 17l4 -4l4 4l3 -3l3 3 M7 10h.01";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.interface : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 3h7v9h-7z M14 3h7v5h-7z M14 12h7v9h-7z M3 16h7v5h-7z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.behavior : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M6 6h12a6 6 0 0 1 0 12h-12a6 6 0 0 1 0 -12z M16 10a2 2 0 1 0 0 4a2 2 0 0 0 0 -4";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.bell : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M10.268 21a2 2 0 0 0 3.464 0 M3.262 15.326a1 1 0 0 0 .74 1.674h16a1 1 0 0 0 .74 -1.674c-1.329 -1.37 -2.74 -2.828 -2.74 -7.326a6 6 0 0 0 -12 0c0 4.498 -1.411 5.956 -2.738 7.326";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.keycap : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M15.5 7.5l2.3 2.3a1 1 0 0 0 1.4 0l2.1 -2.1a1 1 0 0 0 0 -1.4l-2.3 -2.3 M21 2l-9.6 9.6 M7.5 21a5.5 5.5 0 1 0 0 -11a5.5 5.5 0 0 0 0 11z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.tabs : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z M3 9h18 M9 3v6 M15 3v6";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.window_settings : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z M3 9h18 M8 13h8 M8 17h5";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.config_file : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M14 2h-8a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-12z M14 2v6h6 M8 13h8 M8 17h5";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.host : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4 4a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z M4 14a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z M6 7h.01 M6 17h.01 M10 7h6 M10 17h6";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.monitor : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4 3h16a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z M8 21h8 M12 16v5";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.command : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M15 6v12a3 3 0 1 0 3 -3h-12a3 3 0 1 0 3 3v-12a3 3 0 1 0 -3 3h12a3 3 0 1 0 -3 -3z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.plug : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12 22v-5 M9 8v-6 M15 8v-6 M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4v-5z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.workspaces : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12.83 2.18a2 2 0 0 0 -1.66 0l-8.57 3.9a1 1 0 0 0 0 1.83l8.57 3.91a2 2 0 0 0 1.66 0l8.57 -3.9a1 1 0 0 0 0 -1.83z M2 12l8.6 3.9a2 2 0 0 0 1.66 0l8.6 -3.9 M2 17l8.6 3.9a2 2 0 0 0 1.66 0l8.6 -3.9";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.api : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M8 3h-1a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1 M16 21h1a2 2 0 0 0 2 -2v-5a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2v-5a2 2 0 0 0 -2 -2h-1";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.package : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 7l9 -4l9 4v10l-9 4l-9 -4z M3 7l9 4l9 -4 M12 11v10";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.archive : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 4h18v4h-18z M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1 -1v-11 M10 12h4";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.shield_check : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3 M9 12l2 2l4 -4";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.panel : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z M3 9h18 M12 9v12";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.activity : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M22 12h-4l-3 9l-9 -18l-3 9h-4";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.safe : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0 -8z M12 10v4 M10 12h4 M6 8v8";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.book_open : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0 -3 -3h-7z M22 3h-6a4 4 0 0 0 -4 4v14a3 3 0 0 1 3 -3h7z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.file_terminal : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M14 2h-8a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-12z M14 2v6h6 M8 16l2 -2l-2 -2 M12 16h3";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.feedback : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M21 15a2 2 0 0 1 -2 2h-12l-4 4v-16a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2z M8 9h8 M8 13h5";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.info : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12 22a10 10 0 1 0 0 -20a10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.book : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4 19.5a2.5 2.5 0 0 1 2.5 -2.5h13.5 M6.5 2h13.5v20h-13.5a2.5 2.5 0 0 1 -2.5 -2.5v-15a2.5 2.5 0 0 1 2.5 -2.5z";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.radio : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4.9 19.1c-3.9 -3.9 -3.9 -10.3 0 -14.2 M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.4 M12 10a2 2 0 1 0 0 4a2 2 0 0 0 0 -4z M16.2 7.8c2.3 2.3 2.3 6.1 0 8.4 M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1";
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if root.kind == SettingsIconKind.test_tube : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M14.5 2v17.5a2.5 2.5 0 0 1 -5 0v-17.5 M8.5 2h8 M14.5 16h-5";
         fill: transparent;
         stroke: root.tint;
         stroke-width: 1.6px;
@@ -5893,7 +6260,7 @@ export component MainWindow inherits Window {
 
                         theme-card := SettingsCard {
                             title: Lang.t("Interface", "界面");
-                            icon: SettingsIconKind.window;
+                            icon: SettingsIconKind.interface;
                             description: Lang.t("Language and colors apply immediately to the UI and every pane.", "语言与配色立即应用到界面和所有窗格。");
                             highlighted: root.settings-focus == "theme";
 
@@ -6325,6 +6692,7 @@ export component MainWindow inherits Window {
 
                         behavior-card := SettingsCard {
                             title: Lang.t("Behavior", "行为");
+                            icon: SettingsIconKind.behavior;
                             highlighted: root.settings-focus == "behavior";
 
                             SettingRow {
@@ -6442,6 +6810,7 @@ export component MainWindow inherits Window {
 
                         bell-card := SettingsCard {
                             title: Lang.t("Bell", "响铃");
+                            icon: SettingsIconKind.bell;
                             highlighted: root.settings-focus == "bell";
                             SettingRow {
                                 label: Lang.t("Visual bell", "视觉铃");
@@ -6506,7 +6875,7 @@ export component MainWindow inherits Window {
 
                         keybind-card := SettingsCard {
                             title: Lang.t("Key encoding", "按键编码");
-                            icon: SettingsIconKind.keys;
+                            icon: SettingsIconKind.keycap;
                             highlighted: root.settings-focus == "keys";
                             SettingField {
                                 label: Lang.t("Backspace", "退格键");
@@ -6560,7 +6929,7 @@ export component MainWindow inherits Window {
 
                         window-card := SettingsCard {
                             title: Lang.t("Window & Tab bar", "窗口与标签栏");
-                            icon: SettingsIconKind.window;
+                            icon: SettingsIconKind.tabs;
                             highlighted: root.settings-focus == "window";
                             SettingRow {
                                 label: Lang.t("Tab bar position", "标签栏位置");
@@ -6609,7 +6978,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Settings window", "设置窗口");
-                            icon: SettingsIconKind.gear;
+                            icon: SettingsIconKind.window_settings;
                             description: root.settings-legacy
                                 ? Lang.t("Legacy modal mode is active (XTERVO_SETTINGS_LEGACY=1).", "传统模态模式已启用（XTERVO_SETTINGS_LEGACY=1）。")
                                 : Lang.t("Settings is a tab inside the main window: close it with ✕, Esc, or by clicking a terminal tab.", "设置是主窗口内的标签页：用 ✕、Esc 或点击终端标签关闭。");
@@ -6646,7 +7015,7 @@ export component MainWindow inherits Window {
 
                         config-card := SettingsCard {
                             title: Lang.t("Config file", "配置文件");
-                            icon: SettingsIconKind.gear;
+                            icon: SettingsIconKind.config_file;
                             highlighted: root.settings-focus == "config";
                             SettingField {
                                 focus-token: "advanced.config.path";
@@ -6729,7 +7098,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Known hosts", "已知主机");
-                            icon: SettingsIconKind.privacy;
+                            icon: SettingsIconKind.host;
                             description: Lang.t("Entries applied to saved SSH profiles. Deleting a row makes the next connection re-confirm the host key. Only the profile's user known_hosts files are touched.", "已应用到 SSH Profile 的条目。删除后下次连接会重新确认主机密钥；只修改该 Profile 的用户级 known_hosts 文件。");
                             HorizontalLayout {
                                 spacing: 8px;
@@ -6774,7 +7143,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Interface", "界面");
-                            icon: SettingsIconKind.window;
+                            icon: SettingsIconKind.monitor;
                             description: Lang.t("Settings presentation is selected at startup for safety.", "为安全起见，设置页呈现方式在启动时选定。");
                             Text {
                                 text: root.settings-legacy
@@ -6812,7 +7181,7 @@ export component MainWindow inherits Window {
                         SettingsCard {
                             focus-token: "keys.hotkeys.list";
                             title: Lang.t("Keyboard shortcuts", "键盘快捷键");
-                            icon: SettingsIconKind.keys;
+                            icon: SettingsIconKind.command;
                             description: Lang.t("Click Edit, then press a chord. Turn on 2-chord to record two chords (Enter saves one). Esc cancels; Backspace restores the default.", "点击“编辑”后按组合键。开启“两段”可录两段（Enter 保存单段）。Esc 取消；退格键恢复默认。");
 
                             HorizontalLayout {
@@ -6980,7 +7349,7 @@ export component MainWindow inherits Window {
 
                         profiles-card := SettingsCard {
                             title: Lang.t("Profiles", "配置");
-                            icon: SettingsIconKind.profiles;
+                            icon: SettingsIconKind.plug;
                             description: Lang.t("Saved local / SSH / serial / telnet connections. Click a row to open it in a new tab.", "已保存的本地 / SSH / 串口 / Telnet 连接。点击一行在新标签中打开。");
                             highlighted: root.settings-focus == "profiles";
 
@@ -7142,7 +7511,7 @@ export component MainWindow inherits Window {
                         }
                         SettingsCard {
                             title: Lang.t("Workspaces", "工作区");
-                            icon: SettingsIconKind.advanced;
+                            icon: SettingsIconKind.workspaces;
                             description: Lang.t("Named split layouts. Open restores a new tab; rename/delete only touch the saved record, never running tabs.", "已保存的命名分屏布局。打开会恢复成新标签；重命名/删除只改保存记录，不动正在运行的标签。");
                             highlighted: root.settings-focus == "workspaces";
 
@@ -7285,7 +7654,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Plugins — API v3", "插件 — API v3");
-                            icon: SettingsIconKind.plugins;
+                            icon: SettingsIconKind.api;
                             highlighted: root.settings-focus == "plugins";
 
                             Text {
@@ -7331,7 +7700,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Install from folder or package", "从目录或安装包安装");
-                            icon: SettingsIconKind.plugins;
+                            icon: SettingsIconKind.package;
                             description: Lang.t("Local only: folder with plugin.toml, or .zip/.tar/.tar.gz. Nothing is executed during install; enable/permissions still go through the v3 host.", "仅本地：含 plugin.toml 的目录，或 .zip/.tar/.tar.gz。安装时不执行任何插件代码；启用/权限仍由 v3 host 负责。");
                             SettingField {
                                 label: Lang.t("Path", "路径");
@@ -7369,6 +7738,7 @@ export component MainWindow inherits Window {
                         SettingsCard {
                             focus-token: "plugins.installed";
                             title: Lang.t("Installed plugins", "已安装插件");
+                            icon: SettingsIconKind.archive;
 
                             if root.plugin-rows.length == 0 : Text {
                                 height: 24px;
@@ -7564,6 +7934,7 @@ export component MainWindow inherits Window {
 
                         if root.plugin-confirm-visible : SettingsCard {
                             title: Lang.t("Confirm plugin permissions", "确认插件权限");
+                            icon: SettingsIconKind.shield_check;
                             Text {
                                 text: root.plugin-confirm-name;
                                 color: Palette.colors.text;
@@ -7599,6 +7970,7 @@ export component MainWindow inherits Window {
 
                         if root.plugin-surface-open : SettingsCard {
                             title: root.plugin-surface-title;
+                            icon: SettingsIconKind.panel;
                             if root.plugin-surface-loading : Text {
                                 text: Lang.t("Requesting declarative UI from plugin…", "正在向插件请求声明式 UI…");
                                 color: Palette.colors.muted;
@@ -7714,6 +8086,7 @@ export component MainWindow inherits Window {
 
                         SettingsCard {
                             title: Lang.t("Recent plugin activity", "最近插件活动");
+                            icon: SettingsIconKind.activity;
                             if root.plugin-activity-items.length == 0 : Text {
                                 height: 22px;
                                 text: Lang.t("No plugin activity yet — run a plugin command or open a tab with an event plugin installed.", "还没有插件活动 — 运行插件命令或打开安装了事件插件的标签。");
@@ -7757,6 +8130,7 @@ export component MainWindow inherits Window {
 
                         vault-card := SettingsCard {
                             title: Lang.t("Vault", "保险库");
+                            icon: SettingsIconKind.safe;
                             description: Lang.t("Local encrypted credential store for SSH passwords.", "SSH 密码的本地加密凭据存储。");
                             highlighted: root.settings-focus == "vault";
 
@@ -7874,6 +8248,7 @@ export component MainWindow inherits Window {
                         help-quickstart-card := SettingsCard {
                             focus-token: "help.quickstart";
                             title: Lang.t("Quick start / Keyboard shortcuts", "快速开始 / 快捷键");
+                            icon: SettingsIconKind.book_open;
                             description: Lang.t("Default bindings; edit them in Keys. Settings lives in the tab bar gear.", "默认绑定；可在“快捷键”分类中修改。设置入口在标签栏齿轮。");
                             highlighted: root.settings-focus == "quickstart";
 
@@ -7893,6 +8268,7 @@ export component MainWindow inherits Window {
 
                         help-paths-card := SettingsCard {
                             title: Lang.t("Config file & logs", "配置文件与日志");
+                            icon: SettingsIconKind.file_terminal;
                             description: Lang.t("Local paths only. Nothing on this page is uploaded.", "仅本地路径；本页不会上传任何内容。");
                             highlighted: root.settings-focus == "paths";
 
@@ -7936,6 +8312,7 @@ export component MainWindow inherits Window {
 
                         feedback-card := SettingsCard {
                             title: Lang.t("Feedback", "问题反馈");
+                            icon: SettingsIconKind.feedback;
                             description: Lang.t("Create a redacted local bundle and open the configured issue page. Never uploads terminal contents, environment values, Vault data, or keys.", "生成本地脱敏 bundle 并打开配置的 issue 页面；绝不上传终端内容、环境变量值、Vault 数据或密钥。");
                             SettingField {
                                 label: Lang.t("Describe the problem", "问题描述");
@@ -7963,6 +8340,7 @@ export component MainWindow inherits Window {
                         help-version-card := SettingsCard {
                             focus-token: "help.version";
                             title: Lang.t("Version information", "版本信息");
+                            icon: SettingsIconKind.info;
                             description: Lang.t("Injected at build time from Cargo and git.", "构建时从 Cargo 与 git 注入。");
                             highlighted: root.settings-focus == "version";
 
@@ -7989,6 +8367,7 @@ export component MainWindow inherits Window {
                         help-limits-card := SettingsCard {
                             focus-token: "help.limits";
                             title: Lang.t("Known limitations / Documentation", "已知限制 / 更多文档");
+                            icon: SettingsIconKind.book;
                             description: Lang.t("Short list of current boundaries; details live in the repository docs.", "当前边界摘要；细节见仓库文档。");
                             highlighted: root.settings-focus == "limits";
 
@@ -8055,6 +8434,7 @@ export component MainWindow inherits Window {
 
                         mcp-card := SettingsCard {
                             title: Lang.t("MCP live control", "MCP 实时控制");
+                            icon: SettingsIconKind.radio;
                             description: Lang.t("MCP is built into xtervo, not a plugin. The live socket is local-only (Unix socket 0600) and needs a state token. Default: enabled, read-only.", "MCP 内嵌于 xtervo，不是插件。live socket 仅限本机（Unix socket 0600）且需要 state token。默认：开启、只读。");
                             highlighted: root.settings-focus == "mcp";
 
@@ -8169,7 +8549,7 @@ export component MainWindow inherits Window {
                         SettingsCard {
                             title: Lang.t("Labs", "实验室");
                             description: Lang.t("Experimental features. They may change or be removed; enable only if you need them.", "实验功能，可能变更或移除；确认需要再开启。");
-                            icon: SettingsIconKind.flask;
+                            icon: SettingsIconKind.test_tube;
                             highlighted: root.settings-focus == "labs";
 
                             SettingRow {
