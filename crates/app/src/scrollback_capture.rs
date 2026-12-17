@@ -365,8 +365,7 @@ fn fill_snapshot_scrollbacks_inner(
         let pane_wait = if remaining_targets <= 1 {
             remaining_wait
         } else {
-            let fair_share = remaining_wait
-                / u32::try_from(remaining_targets).unwrap_or(u32::MAX);
+            let fair_share = remaining_wait / u32::try_from(remaining_targets).unwrap_or(u32::MAX);
             fair_share.min(EXPORT_PER_PANE_SLICE)
         };
         let pane_wait = if pane_wait.is_zero() {
@@ -378,9 +377,7 @@ fn fill_snapshot_scrollbacks_inner(
             remaining_wait
         } else {
             let grace = EXPORT_REPLY_GRACE.min(pane_wait / 4);
-            pane_wait
-                .saturating_add(grace)
-                .min(remaining_wait)
+            pane_wait.saturating_add(grace).min(remaining_wait)
         };
         let reservation = allowance;
         if !cell_budget.reserve(reservation) {
@@ -666,12 +663,8 @@ mod tests {
                     (request.max_cells - visible_cells) / actual_cols
                 };
                 let effective_limit = request.history_limit.min(allowed_history);
-                let snapshot = fake_snapshot(
-                    actual_cols,
-                    actual_rows,
-                    actual_history,
-                    effective_limit,
-                );
+                let snapshot =
+                    fake_snapshot(actual_cols, actual_rows, actual_history, effective_limit);
                 probe.produced(snapshot_cells(&snapshot));
                 Ok(snapshot)
             }),
@@ -741,19 +734,18 @@ mod tests {
             "peak in-flight captured cells exceeded budget: {}",
             probe.peak.load(Ordering::SeqCst)
         );
-        assert_eq!(probe.live.load(Ordering::SeqCst), 0, "all snapshots released");
+        assert_eq!(
+            probe.live.load(Ordering::SeqCst),
+            0,
+            "all snapshots released"
+        );
         assert_eq!(summary.exported, 4);
         assert_eq!(summary.dropped, 0);
         assert_eq!(summary.timed_out, 0);
         let requests = probe.requests.lock().unwrap().clone();
         assert_eq!(
             requests,
-            vec![
-                (100, 2, 15),
-                (101, 3, 16),
-                (102, 3, 16),
-                (103, 3, 16)
-            ]
+            vec![(100, 2, 15), (101, 3, 16), (102, 3, 16), (103, 3, 16)]
         );
         // 成功编码后退回未用额度会重新进入后续 pane 的预留；这里断言的是
         // 每份预留与同时在途/已编码合计不超 60（见上方 peak 断言与请求序列）。
@@ -790,36 +782,9 @@ mod tests {
         // 历史（3 行）；pane2 可见屏 16 cells 占满自己的 18 cells 份额，只保留
         // 可见屏（history_limit=0）。
         let targets = vec![
-            fake_target(
-                0,
-                200,
-                6,
-                1,
-                7,
-                true,
-                Duration::from_millis(10),
-                &probe,
-            ),
-            fake_target(
-                1,
-                201,
-                4,
-                1,
-                10,
-                false,
-                Duration::from_millis(10),
-                &probe,
-            ),
-            fake_target(
-                2,
-                202,
-                16,
-                1,
-                10,
-                false,
-                Duration::from_millis(10),
-                &probe,
-            ),
+            fake_target(0, 200, 6, 1, 7, true, Duration::from_millis(10), &probe),
+            fake_target(1, 201, 4, 1, 10, false, Duration::from_millis(10), &probe),
+            fake_target(2, 202, 16, 1, 10, false, Duration::from_millis(10), &probe),
         ];
         let release_probe = probe.clone();
         let summary = fill_snapshot_scrollbacks_inner(
@@ -848,7 +813,11 @@ mod tests {
             .unwrap()
             .decode(&mut crate::session::ScrollbackDecodeBudget::new())
             .unwrap();
-        assert_eq!(healthy.history.len(), 3, "healthy pane keeps non-zero share");
+        assert_eq!(
+            healthy.history.len(),
+            3,
+            "healthy pane keeps non-zero share"
+        );
         let tight = blobs[2]
             .as_ref()
             .unwrap()
@@ -866,26 +835,8 @@ mod tests {
         // pane0 可见屏 8x4=32 cells > 预算 30，必须不启动导出；
         // pane1 健康（4+5*4=24），正常捕获。
         let targets = vec![
-            fake_target(
-                0,
-                300,
-                8,
-                4,
-                5,
-                false,
-                Duration::from_millis(1),
-                &probe,
-            ),
-            fake_target(
-                1,
-                301,
-                4,
-                1,
-                5,
-                false,
-                Duration::from_millis(1),
-                &probe,
-            ),
+            fake_target(0, 300, 8, 4, 5, false, Duration::from_millis(1), &probe),
+            fake_target(1, 301, 4, 1, 5, false, Duration::from_millis(1), &probe),
         ];
         let release_probe = probe.clone();
         let summary = fill_snapshot_scrollbacks_inner(
@@ -921,26 +872,8 @@ mod tests {
         // 排第一的 pane 卡住（模拟 actor 迟迟不回复，超过整批 400ms 预算）；
         // 排第二的健康 pane 必须在整批预算内仍被导出且 blob 可解码恢复。
         let targets = vec![
-            fake_target(
-                0,
-                400,
-                4,
-                1,
-                10,
-                false,
-                stall,
-                &probe,
-            ),
-            fake_target(
-                1,
-                401,
-                4,
-                1,
-                10,
-                false,
-                Duration::from_millis(1),
-                &probe,
-            ),
+            fake_target(0, 400, 4, 1, 10, false, stall, &probe),
+            fake_target(1, 401, 4, 1, 10, false, Duration::from_millis(1), &probe),
         ];
         let release_probe = probe.clone();
         let started = Instant::now();
@@ -962,7 +895,11 @@ mod tests {
             "capture waited for stalled pane instead of bounded slice: {elapsed:?}"
         );
         let requests = probe.requests.lock().unwrap().clone();
-        assert_eq!(requests.len(), 2, "healthy pane request must be sent: {requests:?}");
+        assert_eq!(
+            requests.len(),
+            2,
+            "healthy pane request must be sent: {requests:?}"
+        );
         assert_eq!(requests[0], (400, 10, 500));
         assert_eq!(requests[1], (401, 10, 500));
         assert!(
@@ -1047,15 +984,8 @@ mod tests {
         let (allocated_tx, allocated_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
-        let first = late_allocating_target(
-            0,
-            600,
-            gate_rx,
-            allocated_tx,
-            release_rx,
-            done_tx,
-            &probe,
-        );
+        let first =
+            late_allocating_target(0, 600, gate_rx, allocated_tx, release_rx, done_tx, &probe);
         let probe_second = probe.clone();
         let second = CaptureTarget {
             window_index: 0,
@@ -1072,7 +1002,9 @@ mod tests {
                 ));
                 // 调度器已超时并进入本 pane；放行旧 actor，让它在本 pane 在途时
                 // 才完成满额分配。
-                gate_tx.send(()).map_err(|_| SnapshotError::PaneUnavailable)?;
+                gate_tx
+                    .send(())
+                    .map_err(|_| SnapshotError::PaneUnavailable)?;
                 allocated_rx
                     .recv_timeout(Duration::from_secs(5))
                     .map_err(|_| SnapshotError::PaneUnavailable)?;
@@ -1114,7 +1046,11 @@ mod tests {
             "concurrent late + healthy capture exceeded budget: {} > {budget}",
             probe.peak.load(Ordering::SeqCst)
         );
-        assert_eq!(probe.live.load(Ordering::SeqCst), 0, "all snapshots released");
+        assert_eq!(
+            probe.live.load(Ordering::SeqCst),
+            0,
+            "all snapshots released"
+        );
         let blobs = snapshot.windows[0]
             .tabs
             .iter()
@@ -1176,8 +1112,12 @@ mod tests {
                     request.history_limit,
                     request.max_cells,
                 ));
-                gate0_tx.send(()).map_err(|_| SnapshotError::PaneUnavailable)?;
-                gate1_tx.send(()).map_err(|_| SnapshotError::PaneUnavailable)?;
+                gate0_tx
+                    .send(())
+                    .map_err(|_| SnapshotError::PaneUnavailable)?;
+                gate1_tx
+                    .send(())
+                    .map_err(|_| SnapshotError::PaneUnavailable)?;
                 allocated0_rx
                     .recv_timeout(Duration::from_secs(5))
                     .map_err(|_| SnapshotError::PaneUnavailable)?;
@@ -1235,7 +1175,11 @@ mod tests {
             peak > budget / 2,
             "test did not exercise overlapping late allocations: peak={peak}"
         );
-        assert_eq!(probe.live.load(Ordering::SeqCst), 0, "all snapshots released");
+        assert_eq!(
+            probe.live.load(Ordering::SeqCst),
+            0,
+            "all snapshots released"
+        );
         let blobs = snapshot.windows[0]
             .tabs
             .iter()

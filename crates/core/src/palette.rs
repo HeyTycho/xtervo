@@ -137,10 +137,7 @@ impl Theme {
     pub fn is_dark(self) -> bool {
         !matches!(
             self,
-            Theme::CatppuccinLatte
-                | Theme::SolarizedLight
-                | Theme::GruvboxLight
-                | Theme::YaruLight
+            Theme::CatppuccinLatte | Theme::SolarizedLight | Theme::GruvboxLight | Theme::YaruLight
         )
     }
 

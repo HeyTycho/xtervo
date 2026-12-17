@@ -1,0 +1,141 @@
+     Running unittests src/main.rs (target/debug/deps/mw_spike-daf4d09550b86c38)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/hello.rs (target/debug/deps/hello-e59bc513c30b1794)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/xclick.rs (target/debug/deps/xclick-f638ea63e801912c)
+running 14 tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/xdrop.rs (target/debug/deps/xdrop-d9e3f6e6187e8403)
+running 14 tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/xkey.rs (target/debug/deps/xkey-c2e3fbbb190fb395)
+running 14 tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/xtervo-115421affd32b185)
+running 893 tests
+test result: ok. 891 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 48.75s
+     Running unittests src/bin/xwin.rs (target/debug/deps/xwin-2aa5c40fa98797fe)
+running 14 tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/diag_trace_layer_cli.rs (target/debug/deps/diag_trace_layer_cli-12dcc4ba03e2baa8)
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/slint_image_presentation.rs (target/debug/deps/slint_image_presentation-9b595a8bb2c09bf8)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_core-d77aec7a100c4d0b)
+running 193 tests
+test result: ok. 193 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.22s
+     Running tests/filter_conservation.rs (target/debug/deps/filter_conservation-54db1f4ca04704a6)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/frame_consistency.rs (target/debug/deps/frame_consistency-95715e023ae08e62)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/keyboard_protocol.rs (target/debug/deps/keyboard_protocol-fbd3059c25533a01)
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.88s
+     Running tests/kitty_graphics.rs (target/debug/deps/kitty_graphics-bd0d4e7bf4e8bc25)
+running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/kitty_graphics_pty.rs (target/debug/deps/kitty_graphics_pty-1930945b4b4a8e69)
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.13s
+     Running tests/mouse_report.rs (target/debug/deps/mouse_report-b8d8573765f96804)
+running 22 tests
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+     Running tests/osc52.rs (target/debug/deps/osc52-552db5baa42e7f3d)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+     Running tests/osc_palette.rs (target/debug/deps/osc_palette-8b23f8415c87ca1a)
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+     Running tests/output_filter.rs (target/debug/deps/output_filter-94d811cf1fdcf6d8)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/p0_backpressure.rs (target/debug/deps/p0_backpressure-cad5e25b3108d06f)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+     Running tests/recording.rs (target/debug/deps/recording-b1f50f369bff4bd1)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+     Running tests/scrollback.rs (target/debug/deps/scrollback-b395e6a8d69f8916)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/selection_history.rs (target/debug/deps/selection_history-978a05f9b9aabb4a)
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+     Running tests/sixel.rs (target/debug/deps/sixel-1fdb109e002189ec)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.37s
+     Running tests/smoke.rs (target/debug/deps/smoke-5bd27beb6eece2bb)
+running 25 tests
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.35s
+     Running tests/vt220_xterm.rs (target/debug/deps/vt220_xterm-412e3b1e57049bac)
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/vt_compat_suite.rs (target/debug/deps/vt_compat_suite-7f15f84c734aaf86)
+     Running tests/vt_conformance.rs (target/debug/deps/vt_conformance-4fe28dfd336c52b7)
+running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/vt_editing.rs (target/debug/deps/vt_editing-2c20f95be5031a85)
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/vt_fuzz_target.rs (target/debug/deps/vt_fuzz_target-ff36304d7343d477)
+     Running tests/vt_parser_robustness.rs (target/debug/deps/vt_parser_robustness-720e9679b6f362bc)
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_diagnostics-92a3499a73735219)
+running 64 tests
+test result: ok. 64 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/bin/xtervo-doctor.rs (target/debug/deps/xtervo_doctor-c95d01ff0d35b6c5)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/doctor_case.rs (target/debug/deps/doctor_case-adcc2decbf0c0f36)
+running 10 tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/doctor_cli.rs (target/debug/deps/doctor_cli-32391af123eacedd)
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/doctor_soak.rs (target/debug/deps/doctor_soak-6d5bca002aede5ec)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_graphics-91f2ad91494ae1be)
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_maximize-6a3a75de3b441ce3)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_render-7d70af173f77314a)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_render_wgpu-b76044e671131af9)
+running 46 tests
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/gpu_color_font_env.rs (target/debug/deps/gpu_color_font_env-d1a389be00db2b6d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+     Running tests/gpu_images.rs (target/debug/deps/gpu_images-d809f5c418cbe286)
+running 11 tests
+test result: ok. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.76s
+     Running tests/gpu_text.rs (target/debug/deps/gpu_text-b4b0f0d732d8d35d)
+running 38 tests
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.89s
+     Running unittests src/lib.rs (target/debug/deps/xtervo_scene-1332e7b86b609cb5)
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/frame_scene.rs (target/debug/deps/frame_scene-0a70784ce6a92914)
+running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s

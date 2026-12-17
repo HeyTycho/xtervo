@@ -1,0 +1,22 @@
+# Gate evidence — v0.7.2 candidate (2026-12-17)
+
+Environment: Linux x86_64 sandbox; Mesa lavapipe
+(`/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`); WGPU30 llvmpipe/Vulkan;
+JetBrains Mono / DejaVu / Noto CJK fonts; headless sway 1.9 + grim for L3.
+Real hardware GPU device passthrough was unavailable in this sandbox; see
+`docs/TEST_GATES.md` §7.
+
+| Gate | Command | Result | Evidence |
+|---|---|---|---|
+| Docs/icons/fmt | `check_doc_links.py`, `check_docs_counts.py`, `check_settings_icons.py`, `cargo fmt --all -- --check` | PASS (32 icons unique, 46 enum defs) | — |
+| Workspace tests | `cargo test --workspace --locked --offline -- --test-threads=1` | PASS; app 891 passed/2 ignored; core 193; render-wgpu lib 46; gpu_text 38; gpu_images 10+1 ignored; gpu_color_font_env 1; scene 13+12 | `workspace-tests-summary.txt` |
+| GPU e2e (L2) | `scripts/e2e_gpu_native.sh` on Xvfb :77 | PASS: default GPU native_frames=29, image_uploads=1, JetBrainsMono pinned; CPU/GPU diff 4.627%/MAE0.456/IoU0.997; static rows 1/2/5/7 ink present; dynamic rows 0/23 present; opacity0/54/99 exact keys; bgimage `#ff0c0986` blend; fallback identical | `e2e_gpu_native.log`, `e2e_gpu_native_diff.txt`, `e2e_gpu_native_summary.txt` |
+| Production GPU contract | `production_scene_builder_multi_step_partial_matches_full` (also under NVIDIA ICD attempt falls to GL/llvmpipe: no hardware device in sandbox) | PASS on llvmpipe/Vulkan | `workspace-tests-summary.txt` |
+| X11 tear-off | `E2E_DISPLAY=:290 scripts/e2e_tab_tearoff.sh` | PASS: 2 windows, shell PID unchanged, source content retained | `x11_tearoff.log` |
+| Multi-window GPU | `E2E_DISPLAY=:153 scripts/e2e_multi_window_gpu.sh` | PASS: present_windows [1,2]→[1], native_frames 8→10 | `multi_window_gpu.log` |
+| Compositor alpha (L3) | `scripts/e2e_compositor_alpha.sh` in `xtervo-ime-sway:latest` container | PASS: opacity1 red/blue (13,17,23) diff=0; opacity0.54 red (124,9,12) / blue (7,9,129) diff=234 | `compositor_alpha.log` |
+| GPU soak strict (2m, debug bin) | `SOAK_EXPECT_BACKEND=gpu-native SOAK_STRICT=1 DURATION=2m scripts/soak.sh` on Xvfb :143 | PASS (124s): adapter llvmpipe backend Vulkan; probes native_frames=[5,1337,2430]; tabs22/splits3/resize18/18; threads/FD unchanged; fatal=0; RSS +31.8 MiB WARN | `soak_gpu_2m_report.md`, `soak_gpu_2m_summary.json` |
+
+Release workflow (`release.yml`) repeats critical gates on the same SHA and then
+on the packaged `dist/xtervo-stripped` binary before allowing upload, including a
+30m GPU-native strict soak; see `docs/TEST_GATES.md` §1/§2.7.

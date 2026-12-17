@@ -745,9 +745,7 @@ impl Config {
     /// SESS-007：生效的自动重连策略（次数/退避都在 config 里；读入时夹取）。
     pub fn reconnect_policy(&self) -> crate::connection::ReconnectPolicy {
         // Labs 只“提高上限”，不把原本关闭（0）变成开启。
-        let max_attempts = if self.labs_persistent_reconnect
-            && self.reconnect_max_attempts > 0
-        {
+        let max_attempts = if self.labs_persistent_reconnect && self.reconnect_max_attempts > 0 {
             crate::connection::MAX_ATTEMPTS_CAP
         } else {
             self.reconnect_max_attempts
@@ -1302,8 +1300,9 @@ mod tests {
         );
 
         // 手写配置越界：parse_text 统一夹到 0..=2000，不拒绝整份配置。
-        let high = Config::parse_text("restore_scrollback = true\nrestore_scrollback_lines = 99999\n")
-            .unwrap();
+        let high =
+            Config::parse_text("restore_scrollback = true\nrestore_scrollback_lines = 99999\n")
+                .unwrap();
         assert!(high.restore_scrollback);
         assert_eq!(high.restore_scrollback_lines, 2000);
         assert_eq!(high.effective_restore_scrollback_lines(), 2000);

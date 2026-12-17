@@ -118,7 +118,11 @@ pub fn decode_payload(data: &[u8]) -> Option<TabDragPayload> {
         return None;
     }
     let tab_key = lines.next()?.parse::<i32>().ok()?;
-    Some(TabDragPayload { token: token.to_string(), source, tab_key })
+    Some(TabDragPayload {
+        token: token.to_string(),
+        source,
+        tab_key,
+    })
 }
 
 fn native_enabled_for_window(window_id: WindowId) -> bool {
@@ -221,7 +225,12 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
         DndEvent::Leave => {
             eprintln!("[dnd] target={window_id} leave");
         }
-        DndEvent::Drop { data, x, y, source_drag_id } => {
+        DndEvent::Drop {
+            data,
+            x,
+            y,
+            source_drag_id,
+        } => {
             handle_drop(window_id, &data, x, y, source_drag_id);
         }
         DndEvent::Failed { drag_id } => {
@@ -314,9 +323,7 @@ fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64, source_drag_id: u6
         return;
     };
     if !native_enabled_for_window(target) {
-        eprintln!(
-            "[dnd] drop target={target} ignored: wayland_native_tab_drag=false"
-        );
+        eprintln!("[dnd] drop target={target} ignored: wayland_native_tab_drag=false");
         return;
     }
     if !consume_active_drop(source_drag_id, &payload) {
@@ -328,14 +335,20 @@ fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64, source_drag_id: u6
     }
     let source = payload.source;
     if source == target {
-        eprintln!("[dnd] drop target={target} same-window tab_key={}", payload.tab_key);
+        eprintln!(
+            "[dnd] drop target={target} same-window tab_key={}",
+            payload.tab_key
+        );
         return;
     }
     let source_exists = runtime::registry()
         .map(|registry| registry.borrow().get(source).is_some())
         .unwrap_or(false);
     if !source_exists {
-        eprintln!("[dnd] drop target={target} source={source} gone tab_key={}", payload.tab_key);
+        eprintln!(
+            "[dnd] drop target={target} source={source} gone tab_key={}",
+            payload.tab_key
+        );
         return;
     }
     eprintln!(
@@ -446,14 +459,24 @@ mod tests {
                 finished: false,
             },
         );
-        win_drag_ids().lock().unwrap().insert(drag_id, token.to_string());
+        win_drag_ids()
+            .lock()
+            .unwrap()
+            .insert(drag_id, token.to_string());
         // 同 token 但 source_drag_id 不匹配时拒绝且不消费。
         assert!(!consume_active_drop(drag_id + 1, &payload));
         // 同 token 但 source/tab_key 不匹配时拒绝且不消费。
-        let wrong = TabDragPayload { source: WindowId::new(1), tab_key: 8, ..payload.clone() };
+        let wrong = TabDragPayload {
+            source: WindowId::new(1),
+            tab_key: 8,
+            ..payload.clone()
+        };
         assert!(!consume_active_drop(drag_id, &wrong));
-        let wrong_source =
-            TabDragPayload { source: WindowId::new(2), tab_key: 7, ..payload.clone() };
+        let wrong_source = TabDragPayload {
+            source: WindowId::new(2),
+            tab_key: 7,
+            ..payload.clone()
+        };
         assert!(!consume_active_drop(drag_id, &wrong_source));
         assert!(active_drags().lock().unwrap().contains_key(token));
         // 第一次消费成功、第二次拒绝（一次性），映射同时清理。

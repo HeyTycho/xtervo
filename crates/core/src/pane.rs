@@ -883,11 +883,7 @@ impl ScrollbackExportHandle {
         history_limit: usize,
         max_cells: usize,
     ) -> Result<ScrollbackSnapshot, SnapshotError> {
-        self.export_scrollback_with_cells_timeout(
-            history_limit,
-            max_cells,
-            SNAPSHOT_REPLY_TIMEOUT,
-        )
+        self.export_scrollback_with_cells_timeout(history_limit, max_cells, SNAPSHOT_REPLY_TIMEOUT)
     }
 
     /// 同 [`Self::export_scrollback_with_cells`]，但允许调用方指定等待 actor

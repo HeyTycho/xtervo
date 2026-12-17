@@ -858,9 +858,17 @@ fn payload_signature_covers_reserved_names_in_subdirectories() {
     let temp = tempfile::tempdir().unwrap();
     let source = write_plugin_dir(&temp.path().join("src"), "dev.test.subsig", "1.0.0", None);
     fs::create_dir_all(source.join("sub")).unwrap();
-    fs::write(source.join("sub").join(signature::SIG_FILE_NAME), b"payload").unwrap();
+    fs::write(
+        source.join("sub").join(signature::SIG_FILE_NAME),
+        b"payload",
+    )
+    .unwrap();
     sign_plugin_dir(&source, &key);
-    fs::write(source.join("sub").join(signature::SIG_FILE_NAME), b"tampered").unwrap();
+    fs::write(
+        source.join("sub").join(signature::SIG_FILE_NAME),
+        b"tampered",
+    )
+    .unwrap();
     let plugins = temp.path().join("plugins");
     let err = inspect_package(
         &plugins,

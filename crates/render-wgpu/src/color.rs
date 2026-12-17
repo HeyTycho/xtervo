@@ -44,8 +44,8 @@
 use owned_ttf_parser::{AsFaceRef, Face};
 use skrifa::color::Transform as ColorTransform;
 use skrifa::color::{
-    Brush, ColorGlyphFormat as SkrifaColorGlyphFormat, ColorPainter,
-    ColorStop as SkrifaColorStop, CompositeMode, Extend as ColorExtend,
+    Brush, ColorGlyphFormat as SkrifaColorGlyphFormat, ColorPainter, ColorStop as SkrifaColorStop,
+    CompositeMode, Extend as ColorExtend,
 };
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::{LocationRef, Size};
@@ -1381,10 +1381,7 @@ impl ColorPainter for ColrV1Painter<'_> {
 /// fill-glyph fast path fails), and aborts as soon as the budget is exceeded.
 /// On success skrifa's own traversal is guaranteed to stay within the same
 /// callback/node budget.
-fn preflight_colr_v1_graph<'a>(
-    font: &SkrifaFontRef<'a>,
-    gid: SkrifaGlyphId,
-) -> Result<(), usize> {
+fn preflight_colr_v1_graph<'a>(font: &SkrifaFontRef<'a>, gid: SkrifaGlyphId) -> Result<(), usize> {
     struct Preflight<'a> {
         colr: RawColr<'a>,
         visited: usize,
@@ -1499,11 +1496,7 @@ fn preflight_colr_v1_graph<'a>(
                 }
                 RawPaint::ColrGlyph(glyph) => {
                     let target: SkrifaGlyphId = glyph.glyph_id().into();
-                    let (child, id) = self
-                        .colr
-                        .v1_base_glyph(target)
-                        .map_err(|_| ())?
-                        .ok_or(())?;
+                    let (child, id) = self.colr.v1_base_glyph(target).map_err(|_| ())?.ok_or(())?;
                     if self.colr.v1_clip_box(target).ok().flatten().is_some() {
                         self.charge(0, 2)?;
                     }
@@ -1513,13 +1506,9 @@ fn preflight_colr_v1_graph<'a>(
                     result?;
                 }
                 RawPaint::Transform(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
-                RawPaint::VarTransform(g) => {
-                    self.check_child(g.paint().map_err(|_| ())?, depth)?
-                }
+                RawPaint::VarTransform(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
                 RawPaint::Translate(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
-                RawPaint::VarTranslate(g) => {
-                    self.check_child(g.paint().map_err(|_| ())?, depth)?
-                }
+                RawPaint::VarTranslate(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
                 RawPaint::Scale(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
                 RawPaint::VarScale(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
                 RawPaint::ScaleAroundCenter(g) => {
@@ -1528,9 +1517,7 @@ fn preflight_colr_v1_graph<'a>(
                 RawPaint::VarScaleAroundCenter(g) => {
                     self.check_child(g.paint().map_err(|_| ())?, depth)?
                 }
-                RawPaint::ScaleUniform(g) => {
-                    self.check_child(g.paint().map_err(|_| ())?, depth)?
-                }
+                RawPaint::ScaleUniform(g) => self.check_child(g.paint().map_err(|_| ())?, depth)?,
                 RawPaint::VarScaleUniform(g) => {
                     self.check_child(g.paint().map_err(|_| ())?, depth)?
                 }
@@ -1673,9 +1660,10 @@ fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<
     match name {
         "path" => {
             let mut best = 0u64;
-            for attr in node.attributes().filter(|attr| {
-                attr.name() == "d" && usvg_attr_namespace_allowed(attr.namespace())
-            }) {
+            for attr in node
+                .attributes()
+                .filter(|attr| attr.name() == "d" && usvg_attr_namespace_allowed(attr.namespace()))
+            {
                 let mut count = 0u64;
                 for segment in svgtypes::SimplifyingPathParser::from(attr.value()) {
                     if segment.is_err() {
@@ -1751,8 +1739,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
                 .find(|a| a.name() == "href" && a.namespace().is_none())
                 .or_else(|| {
                     node.attributes().find(|a| {
-                        a.name() == "href"
-                            && a.namespace() == Some("http://www.w3.org/1999/xlink")
+                        a.name() == "href" && a.namespace() == Some("http://www.w3.org/1999/xlink")
                     })
                 })?
                 .value();
@@ -1848,9 +1835,10 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     if root.tag_name().name() != "svg" {
         return None;
     }
-    for attr in root.attributes().filter(|attr| {
-        attr.name() == "viewBox" && usvg_attr_namespace_allowed(attr.namespace())
-    }) {
+    for attr in root
+        .attributes()
+        .filter(|attr| attr.name() == "viewBox" && usvg_attr_namespace_allowed(attr.namespace()))
+    {
         let nums: Vec<f32> = attr
             .value()
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -1983,9 +1971,7 @@ fn rewrite_svg_with_glyph_use(
     let mut out = Vec::with_capacity(decoded.len() + target_id.len() + 64);
     out.extend_from_slice(decoded.get(..summary.root_start_tag_end)?);
     out.extend_from_slice(b"<defs>");
-    out.extend_from_slice(
-        decoded.get(summary.root_start_tag_end..summary.root_close_tag_start)?,
-    );
+    out.extend_from_slice(decoded.get(summary.root_start_tag_end..summary.root_close_tag_start)?);
     out.extend_from_slice(b"</defs><use href=\"#");
     out.extend_from_slice(target_id.as_bytes());
     out.extend_from_slice(b"\"/>");
@@ -1999,10 +1985,7 @@ fn rewrite_svg_with_glyph_use(
 /// document is rewritten so usvg materializes only the requested target via
 /// `<use>` semantics, preserving its defs/styles. The rewritten document is
 /// preflighted again so the injected `<use>` expansion counts against bounds.
-fn prepare_svg_document<'a>(
-    decoded: &'a [u8],
-    gid: u16,
-) -> Option<std::borrow::Cow<'a, [u8]>> {
+fn prepare_svg_document<'a>(decoded: &'a [u8], gid: u16) -> Option<std::borrow::Cow<'a, [u8]>> {
     use std::borrow::Cow;
 
     let target_id = format!("glyph{gid}");
@@ -2075,9 +2058,7 @@ impl SvgTreeValidator {
     }
 
     fn validate_gradient(&self, gradient: &resvg::usvg::BaseGradient) -> Option<()> {
-        if !gradient.transform().is_finite()
-            || gradient.stops().len() > MAX_SVG_GRADIENT_STOPS
-        {
+        if !gradient.transform().is_finite() || gradient.stops().len() > MAX_SVG_GRADIENT_STOPS {
             return None;
         }
         Some(())
@@ -2794,13 +2775,7 @@ mod tests {
         broken[pos + 1] = b'x';
         assert!(rasterize_color_glyph(&broken, 0, '\u{1F600}', 2, 12, 20).is_none());
         // Self-closing empty root is valid XML preflight input (then renders no pixels).
-        assert!(
-            preflight_svg_xml(
-                br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
-                None
-            )
-            .is_some()
-        );
+        assert!(preflight_svg_xml(br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#, None).is_some());
         // Out-of-range glyph / missing tables / garbage never panic.
         assert!(rasterize_svg(SVG_FIXTURE, 0, 'M', 2, 12, 20).is_none());
         assert!(rasterize_svg(b"not a font", 0, '\u{1F600}', 2, 12, 20).is_none());
@@ -2823,9 +2798,7 @@ mod tests {
         assert_eq!(blue, 0, "glyph3 must not include glyph4 blue");
         let center = (10 * 20 + 10) * 4;
         assert!(
-            first.rgba[center..center + 3]
-                .iter()
-                .all(|c| *c > 200),
+            first.rgba[center..center + 3].iter().all(|c| *c > 200),
             "glyph3 center should be the white circle, got {:?}",
             &first.rgba[center..center + 4]
         );
@@ -2857,8 +2830,8 @@ mod tests {
         let first = rasterize_color_glyph_with_format(SVG_DEFS_FIXTURE, 0, '\u{1F600}', 2, 12, 20)
             .expect("glyph3 inside defs");
         assert_eq!(first.1, ColorGlyphFormat::Svg);
-        let second = rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F601}', 2, 12, 20)
-            .expect("glyph4 inside defs");
+        let second =
+            rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F601}', 2, 12, 20).expect("glyph4 inside defs");
         assert_eq!((first.0.width, first.0.height), (20, 20));
         assert_eq!((second.width, second.height), (20, 20));
 
@@ -2869,7 +2842,10 @@ mod tests {
         assert_eq!(green, 0, "glyph3 leaked glyph4 green");
         assert_eq!(magenta, 0, "glyph3 leaked top-level decoy");
         let (red, blue, white, magenta, green, _) = pixel_stats(&second);
-        assert!(green > 100, "glyph4 CSS-styled green field missing: {green}");
+        assert!(
+            green > 100,
+            "glyph4 CSS-styled green field missing: {green}"
+        );
         assert!(blue > 20, "glyph4 CSS-styled blue triangle missing: {blue}");
         assert_eq!(red, 0, "glyph4 leaked glyph3 red");
         assert_eq!(white, 0, "glyph4 leaked glyph3 white");
@@ -2892,7 +2868,8 @@ mod tests {
         );
         assert!(rasterize_svg(SVG_DEFS_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none());
         assert!(
-            rasterize_color_glyph_with_format(SVG_DEFS_FIXTURE, 0, '\u{1F602}', 2, 12, 20).is_none()
+            rasterize_color_glyph_with_format(SVG_DEFS_FIXTURE, 0, '\u{1F602}', 2, 12, 20)
+                .is_none()
         );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
@@ -2956,7 +2933,9 @@ mod tests {
         for i in 0..130 {
             deep.push_str(&format!("<g id=\"g{i}\"><use href=\"#g{}\"/></g>", i + 1));
         }
-        deep.push_str("<rect width=\"100\" height=\"100\" fill=\"#00ff00\"/></defs><use href=\"#g0\"/></svg>");
+        deep.push_str(
+            "<rect width=\"100\" height=\"100\" fill=\"#00ff00\"/></defs><use href=\"#g0\"/></svg>",
+        );
         assert!(preflight_svg_xml(deep.as_bytes(), None).is_none());
     }
 
@@ -3051,7 +3030,9 @@ mod tests {
         );
         let started = std::time::Instant::now();
         assert!(rasterize_colr_v1(COLR_V1_OVERSIZED_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
-        assert!(rasterize_color_glyph(COLR_V1_OVERSIZED_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none());
+        assert!(
+            rasterize_color_glyph(COLR_V1_OVERSIZED_FIXTURE, 0, '\u{1F600}', 2, 12, 20).is_none()
+        );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
             "oversized COLR v1 graph must fall back without unbounded traversal: {:?}",
@@ -3225,5 +3206,4 @@ mod tests {
         );
         assert!(preflight_svg_xml(one.as_bytes(), None).is_some());
     }
-
 }

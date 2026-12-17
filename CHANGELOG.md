@@ -4,6 +4,42 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+### Changed
+
+- 设置页图标去重：32 张设置卡片全部显式使用语义独立的 Lucide 线性图标
+  （延续 24 viewBox / 1.6px 圆头描边风格），补齐此前缺省回退 `gear` 的 13 张
+  卡片，以及 `window`/`keys`/`plugins`/`gear` 等重复复用；`bold`/`images`
+  统一为线性 Path；新增 `scripts/check_settings_icons.py`（接入 CI）防止卡片
+  漏配或重复图标回归。
+
+### Tests / Gates
+
+- 新增 `docs/TEST_GATES.md`：梳理 L0–L4 门禁嵌套关系、每道门禁测试内容、测试
+  原则与已知边界；证据归档 `docs/evidence/gates-v0.7.2/`。
+- 生产路径 damage 契约：`filter_scene_text_to_damage_bounds` 从 app 抽到
+  `render-wgpu` 共用；新增真实 `Frame → SceneBuilder → 过滤 → 渲染` 8 步
+  partial-vs-full 逐字节 GPU 测试（独立 renderer/target oracle、中间静态行保留、
+  bbox 外行不重画）。
+- 增强 `scripts/e2e_gpu_native.sh`：验证默认 GPU 启动、固定 JetBrains Mono 字体、
+  稀疏 TUI 更新、行级静态/动态墨迹、精确图片上传计数、opacity 0/0.54/0.99
+  预乘矩阵与背景图混色区间；修复整屏 IoU 掩盖缺行、子串误匹配等假绿路径。
+- 新增合成器透明门禁 `scripts/e2e_compositor_alpha.sh`（headless sway + grim，
+  两种背板 x opacity 1.0/0.54，真实输出像素；能捕获 Slint 父层/surface 不透明）。
+- `scripts/soak.sh`：GPU-native 不再被强制成 winit-software；新增
+  `SOAK_EXPECT_BACKEND=gpu-native` 严格断言（adapter/backend 日志 + diagnostics
+  snapshot 探针 native_ready/present_ready + native_frames 持续增长 + 禁止 CPU 回退）。
+- CI 新增 `render-contracts`（scene/graphics/render/render-wgpu/app integration，
+  llvmpipe/Vulkan + 严格字体/GPU 前置校验）、`gpu-xvfb`（增强 GPU e2e + X11
+  tear-off + 多窗口 GPU）、`compositor-alpha`（sway+grim）；test job 增加 llvmpipe
+  GPU 环境与字体/Vulkan ICD 校验。
+- Release workflow 重构为嵌套门禁：`gate-tests + gate-compositor → build →
+  package-gate（对打包后的 dist/xtervo-stripped 重跑 GPU e2e/合成器透明/30m
+  GPU-native soak 并核对 SHA-256）→ publish`；新增 Nightly workflow
+  （render-wgpu 全量 + GPU e2e + 多窗口 + 合成器 + 15m GPU soak）。
+- 验证结果（本地候选，llvmpipe）：`cargo test --workspace` 全绿；e2e/tab
+  tear-off/多窗口 GPU/合成器透明/2m GPU soak 均 PASS；真实硬件桌面矩阵仍需
+  宿主/自托管机验收（详见 `docs/TEST_GATES.md` §5/§7）。
+
 ## [0.7.2] - 2026-12-16
 
 ### Fixed

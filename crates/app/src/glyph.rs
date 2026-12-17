@@ -2987,9 +2987,15 @@ mod tests {
         assert_eq!(white, 0, "glyph4 leaked glyph3 white");
         assert_eq!(magenta, 0, "glyph4 leaked top-level decoy");
 
-        let shared_first =
-            shared_color::rasterize_svg(bytes, 0, '😀', 2, fonts.cell_w as u32, fonts.cell_h as u32)
-                .expect("shared SVG defs glyph3 rasterizer");
+        let shared_first = shared_color::rasterize_svg(
+            bytes,
+            0,
+            '😀',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .expect("shared SVG defs glyph3 rasterizer");
         assert_eq!(first_pixels, to_u32(&shared_first.rgba));
 
         // Marker abuse document is rejected in XML preflight before usvg tree
@@ -3007,18 +3013,18 @@ mod tests {
                 .to_vec()
         };
         assert!(marker_doc.windows(7).any(|w| w == b"<marker"));
-        assert!(
-            shared_color::rasterize_svg(
-                bytes,
-                0,
-                '\u{1F602}',
-                2,
-                fonts.cell_w as u32,
-                fonts.cell_h as u32,
-            )
-            .is_none()
-        );
-        assert!(cache.get_color(&fonts, '\u{1F602}', Style::Regular, 2).is_none());
+        assert!(shared_color::rasterize_svg(
+            bytes,
+            0,
+            '\u{1F602}',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .is_none());
+        assert!(cache
+            .get_color(&fonts, '\u{1F602}', Style::Regular, 2)
+            .is_none());
     }
 
     #[test]
@@ -3084,9 +3090,15 @@ mod tests {
         assert!(blue > 20, "glyph4 blue triangle missing: {blue}");
         assert_eq!((red, white), (0, 0), "glyph4 must not show glyph3 colors");
 
-        let shared_first =
-            shared_color::rasterize_svg(bytes, 0, '😀', 2, fonts.cell_w as u32, fonts.cell_h as u32)
-                .expect("shared SVG glyph3 rasterizer");
+        let shared_first = shared_color::rasterize_svg(
+            bytes,
+            0,
+            '😀',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .expect("shared SVG glyph3 rasterizer");
         assert_eq!(first_pixels, to_u32(&shared_first.rgba));
 
         // Pattern and oversized-dimension docs fail closed (no color image),
@@ -3108,17 +3120,15 @@ mod tests {
         }
 
         // Exponentially expanded COLR v1 graph also fails closed.
-        assert!(
-            shared_color::rasterize_colr_v1(
-                include_bytes!("../../render-wgpu/tests/fixtures/colr-v1-oversized-test.ttf"),
-                0,
-                '😀',
-                2,
-                fonts.cell_w as u32,
-                fonts.cell_h as u32,
-            )
-            .is_none()
-        );
+        assert!(shared_color::rasterize_colr_v1(
+            include_bytes!("../../render-wgpu/tests/fixtures/colr-v1-oversized-test.ttf"),
+            0,
+            '😀',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .is_none());
     }
 
     #[test]
@@ -3132,18 +3142,18 @@ mod tests {
 
         // 800 uses of a 101-segment shared path must be rejected in XML
         // preflight before usvg, yielding no color image and normal fallback.
-        assert!(
-            shared_color::rasterize_svg(
-                bytes,
-                0,
-                '\u{1F600}',
-                2,
-                fonts.cell_w as u32,
-                fonts.cell_h as u32,
-            )
-            .is_none()
-        );
-        assert!(cache.get_color(&fonts, '\u{1F600}', Style::Regular, 2).is_none());
+        assert!(shared_color::rasterize_svg(
+            bytes,
+            0,
+            '\u{1F600}',
+            2,
+            fonts.cell_w as u32,
+            fonts.cell_h as u32,
+        )
+        .is_none());
+        assert!(cache
+            .get_color(&fonts, '\u{1F600}', Style::Regular, 2)
+            .is_none());
 
         // The bounded shared-path variant still renders green normally.
         let bounded = shared_color::rasterize_svg(
@@ -3161,7 +3171,9 @@ mod tests {
             .filter(|p| p[3] >= 200 && p[1] > 180 && p[0] < 70 && p[2] < 70)
             .count();
         assert!(green > 100, "bounded shared path green missing: {green}");
-        assert!(cache.get_color(&fonts, '\u{1F601}', Style::Regular, 2).is_some());
+        assert!(cache
+            .get_color(&fonts, '\u{1F601}', Style::Regular, 2)
+            .is_some());
 
         // A 3-level nested clip layer larger than the final canvas passes at
         // 512px (4 * 1,056,784 px <= 8M) and fails closed at 1024px

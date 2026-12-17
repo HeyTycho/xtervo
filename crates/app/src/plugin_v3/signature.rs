@@ -260,14 +260,11 @@ impl SignatureConfig {
                 })
             }
             ParsedSignature::Payload { signature, digest } => {
-                key.verify_strict(&digest, &signature).map_err(|_| {
-                    "Ed25519 载荷签名校验失败（签名不匹配）".to_string()
-                })?;
+                key.verify_strict(&digest, &signature)
+                    .map_err(|_| "Ed25519 载荷签名校验失败（签名不匹配）".to_string())?;
                 let actual = package_tree_digest(root)?;
                 if actual != digest {
-                    return Err(
-                        "安装包内容与签名摘要不一致（有文件被修改/新增/删除）".to_string()
-                    );
+                    return Err("安装包内容与签名摘要不一致（有文件被修改/新增/删除）".to_string());
                 }
                 Ok(SignatureStatus::Verified {
                     key_id: public_key_id(key),

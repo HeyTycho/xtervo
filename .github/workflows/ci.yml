@@ -35,6 +35,9 @@ jobs:
       - name: Check documentation counts
         run: python3 scripts/check_docs_counts.py
 
+      - name: Check settings icons
+        run: python3 scripts/check_settings_icons.py
+
   fmt:
     name: rustfmt
     runs-on: ubuntu-24.04
@@ -55,6 +58,13 @@ jobs:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      XTERVO_TEST_STRICT_FONTS: "1"
+      XTERVO_TEST_STRICT_GPU: "1"
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_BACKEND: vulkan
+      SLINT_SCALE_FACTOR: "1"
+      SLINT_WGPU_CPU: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +81,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config cmake ninja-build python3 \
             ca-certificates curl libudev-dev openssh-client \
-            fonts-dejavu-core fonts-noto-cjk \
+            xvfb x11-utils mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            fontconfig fonts-dejavu-core fonts-dejavu-extra \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
             libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
 
@@ -82,6 +94,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: test-${{ matrix.os }}
+
+      - name: Verify required test fonts and Vulkan ICD
+        run: |
+          test -r /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+          test -r /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+          test -r /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+          test -r "$VK_ICD_FILENAMES"
+          vulkaninfo --summary >/dev/null
 
       - name: Test terminal core
         run: cargo test -p xtervo-core
@@ -104,6 +124,180 @@ jobs:
             echo "::error title=app tests failed::$summary"
           fi
           exit "$rc"
+
+  # P0 render contracts: scene/graphics/render unit contracts, app integration
+  # tests, and render-wgpu backend tests on a deterministic llvmpipe/Vulkan
+  # adapter. Missing adapter/font/fixture must fail the job.
+  render-contracts:
+    name: Render contracts (llvmpipe + app integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_BACKEND: vulkan
+      SLINT_SCALE_FACTOR: "1"
+      SLINT_WGPU_CPU: "1"
+      XTERVO_WGPU_FONT: /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+      XTERVO_TEST_STRICT_FONTS: "1"
+      XTERVO_TEST_STRICT_GPU: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install graphics test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake ninja-build python3 \
+            ca-certificates curl libudev-dev openssh-client \
+            xvfb x11-utils mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            fontconfig fonts-dejavu-core fonts-dejavu-extra \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
+            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: render-contracts
+
+      - name: Verify deterministic GPU/font environment
+        run: |
+          set -euo pipefail
+          test -r "$VK_ICD_FILENAMES"
+          test -r "$XTERVO_WGPU_FONT"
+          test -r /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+          test -r /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+          vulkaninfo --summary >/dev/null
+
+      - name: Test pure render contracts
+        run: |
+          cargo test --locked -p xtervo-scene -p xtervo-graphics \
+            -p xtervo-render -p xtervo-diagnostics -- --test-threads=1
+
+      - name: Test render-wgpu backend contracts
+        run: |
+          set -o pipefail
+          cargo test --locked -p xtervo-render-wgpu --lib --tests -- \
+            --test-threads=1 --nocapture 2>&1 |
+            tee "$RUNNER_TEMP/wgpu-contracts.log"
+          grep -Ei 'adapter: .*llvmpipe.*backend=Vulkan' "$RUNNER_TEMP/wgpu-contracts.log"
+          grep -q 'tests/gpu_color_font_env.rs' "$RUNNER_TEMP/wgpu-contracts.log"
+          grep -q 'production_scene_builder_multi_step_partial_matches_full' \
+            "$RUNNER_TEMP/wgpu-contracts.log"
+          ! grep -q 'production_scene_builder_multi_step_partial_matches_full.*ignored' \
+            "$RUNNER_TEMP/wgpu-contracts.log"
+
+      - name: Test app integration targets
+        run: cargo test --locked -p xtervo-app --tests -- --test-threads=1
+
+  gpu-xvfb:
+    name: GPU/X11 e2e (Xvfb + llvmpipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_BACKEND: vulkan
+      SLINT_SCALE_FACTOR: "1"
+      SLINT_WGPU_CPU: "1"
+      XTERVO_TEST_STRICT_FONTS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install GPU/X11 e2e dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake ninja-build python3 \
+            ca-certificates curl libudev-dev openssh-client \
+            xvfb x11-utils x11-apps openbox \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            fontconfig fonts-dejavu-core fonts-dejavu-extra \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
+            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpu-xvfb
+
+      - name: Build debug app + X11 helpers
+        run: cargo build --locked -p xtervo-app --bin xtervo --bin xwin --bin xclick --bin xkey
+
+      - name: Run enhanced GPU-native e2e (sparse updates, opacity matrix, background image)
+        run: |
+          set -euo pipefail
+          test -r "$VK_ICD_FILENAMES"
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          export XTERVO_INSTANCE_DIR="$RUNNER_TEMP/xtervo-gpu-inst"
+          install -d -m 700 "$XTERVO_INSTANCE_DIR"
+          export XTERVO_GPU_NATIVE_OUT="$RUNNER_TEMP/gpu-e2e"
+          DISPLAY_NUM=:77 ./scripts/e2e_gpu_native.sh 2>&1 | tee "$RUNNER_TEMP/gpu-e2e.log"
+          grep -Ei 'adapter=.*llvmpipe.*backend=Vulkan' \
+            "$XTERVO_GPU_NATIVE_OUT/gpu/app.log"
+
+      - name: Run X11 tab tear-off e2e
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          E2E_DISPLAY=:290 E2E_OUT="$RUNNER_TEMP/x11-tearoff" \
+            ./scripts/e2e_tab_tearoff.sh 2>&1 | tee "$RUNNER_TEMP/x11-tearoff.log"
+
+      - name: Run multi-window GPU isolation e2e
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          E2E_DISPLAY=:153 E2E_OUT="$RUNNER_TEMP/multi-window-gpu" \
+            ./scripts/e2e_multi_window_gpu.sh 2>&1 | tee "$RUNNER_TEMP/multi-window-gpu.log"
+
+  compositor-alpha:
+    name: Compositor transparency (headless sway + grim)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      XTERVO_TEST_STRICT_FONTS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install compositor test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake ninja-build python3 \
+            ca-certificates curl libudev-dev \
+            sway grim wayland-utils dbus dbus-x11 \
+            fontconfig fonts-dejavu-core fonts-noto-cjk \
+            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
+            libfontconfig1-dev libfreetype6-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: compositor-alpha
+
+      - name: Build debug app for compositor test
+        run: cargo build --locked -p xtervo-app --bin xtervo
+
+      - name: Run compositor transparency gate
+        run: |
+          set -uo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          export ALPHA_E2E_OUT="$RUNNER_TEMP/compositor-alpha"
+          ./scripts/e2e_compositor_alpha.sh 2>&1 | tee "$RUNNER_TEMP/compositor-alpha.log"
+          grep -q 'PASS compositor alpha e2e' "$RUNNER_TEMP/compositor-alpha.log"
 
   # 发行版兼容性矩阵：只证明“能编译 + 终端核心测试通过”，不是 GUI e2e。
   # 全量 app 测试仍只在 test job 的 Ubuntu runner 上跑（见 docs/PLATFORM_SUPPORT.md）。

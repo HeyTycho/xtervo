@@ -2456,12 +2456,11 @@ mod tests {
     #[test]
     fn theme_bg_rgb_is_not_rb_swapped_and_set_opacity_keeps_rgb() {
         assert_eq!(unpack(pack(0x00ab_cdef)), 0x00ab_cdef);
-        let Some(fonts) = FontSet::load(15.0) else {
-            return;
-        };
+        let fonts = FontSet::load(15.0).expect(
+            "color regression test requires a system monospace font (install fonts-dejavu-core)",
+        );
         // GitHub Dark 的 bg 是非对称 RGB：R/B 互换会变成 0x0017_110d。
-        let mut renderer =
-            Renderer::new(Rc::new(fonts), 2, 1, 0x000d_1117, 0x00ff_ffff, 1.0);
+        let mut renderer = Renderer::new(Rc::new(fonts), 2, 1, 0x000d_1117, 0x00ff_ffff, 1.0);
         assert_eq!(renderer.theme_bg_rgb(), 0x000d_1117);
         renderer.set_opacity(0.54);
         assert_eq!(renderer.default_bg_alpha(), 138);
@@ -3354,8 +3353,7 @@ mod tests {
     #[test]
     fn svg_shared_document_draws_distinct_glyphs_cpu() {
         for (ch, expect_red) in [('\u{1F600}', true), ('\u{1F601}', false)] {
-            let Some(fonts) =
-                crate::glyph::test_fonts_with_color_fixture("svg-shared-test.ttf")
+            let Some(fonts) = crate::glyph::test_fonts_with_color_fixture("svg-shared-test.ttf")
             else {
                 eprintln!("跳过：缺少共享 SVG 测试字体或系统字体");
                 return;
@@ -4394,6 +4392,13 @@ mod tests {
         assert_eq!(cpu.last_suppressed_cells, 1);
 
         let Ok(gpu) = xtervo_render_wgpu::request_headless_gpu() else {
+            if std::env::var_os("XTERVO_TEST_STRICT_GPU").is_some()
+                || std::env::var_os("XTERVO_TEST_STRICT_FONTS").is_some()
+            {
+                panic!(
+                    "CPU/GPU reference test requires a headless wgpu adapter;                      strict test mode refuses to skip"
+                );
+            }
             eprintln!("跳过 CPU/GPU 参考对比：当前环境没有 headless wgpu adapter");
             return;
         };

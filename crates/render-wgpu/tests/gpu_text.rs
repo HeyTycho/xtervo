@@ -1441,7 +1441,11 @@ fn disjoint_damage_with_bbox_filtered_text_matches_full_redraw() {
     partial_batch.cells.retain(|cell| {
         let x = f32::from(cell.col) * cell_w;
         let y = f32::from(cell.row) * cell_h;
-        let w = if cell.attributes.wide { cell_w * 2.0 } else { cell_w };
+        let w = if cell.attributes.wide {
+            cell_w * 2.0
+        } else {
+            cell_w
+        };
         x + w > bounds.x as f32
             && x < (bounds.x + bounds.w) as f32
             && y + cell_h > bounds.y as f32
@@ -1489,6 +1493,194 @@ fn disjoint_damage_with_bbox_filtered_text_matches_full_redraw() {
         partial_pixels, full_pixels,
         "disjoint damage with bbox-filtered text must match full redraw"
     );
+}
+
+#[test]
+fn production_scene_builder_multi_step_partial_matches_full() {
+    use xtervo_core::{CellData, Frame, LineDamage};
+    use xtervo_render_wgpu::filter_scene_text_to_damage_bounds;
+    use xtervo_scene::{BackgroundInstance, SceneBuilder};
+
+    const BG_RGB: u32 = 0x0011_2233;
+    const BG_PIXEL: [u8; 4] = [0x11, 0x22, 0x33, 0xff];
+    let gpu = test_gpu();
+    let font = discover_font_path().unwrap_or_else(|error| {
+        panic!("monospace font required for production damage test: {error}")
+    });
+    let mut partial_renderer = GpuTextRenderer::with_font_path(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        font.clone(),
+        AtlasConfig::default(),
+    )
+    .expect("partial renderer");
+    let mut full_renderer = GpuTextRenderer::with_font_path(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        font,
+        AtlasConfig::default(),
+    )
+    .expect("full oracle renderer");
+    let text_layout = layout(&partial_renderer, 18, 0.0, 0.0);
+    let cols: usize = 16;
+    let rows: usize = 5;
+    let width = (cols as f32 * text_layout.cell_width) as u32;
+    let height = (rows as f32 * text_layout.cell_height) as u32;
+    let viewport = Viewport {
+        cell_w: text_layout.cell_width,
+        cell_h: text_layout.cell_height,
+        cols,
+        rows,
+    };
+    let target_size = PhysicalSize { width, height };
+    let partial_target = TextTarget::new(&gpu.device, target_size).expect("partial target");
+    let full_target = TextTarget::new(&gpu.device, target_size).expect("full target");
+    let mut partial_images = GpuImageRenderer::new(gpu.device.clone(), gpu.queue.clone());
+    let mut full_images = GpuImageRenderer::new(gpu.device.clone(), gpu.queue.clone());
+
+    let put_row = |frame: &mut Frame, row: usize, text: &str| {
+        for col in 0..cols {
+            let ch = text.as_bytes().get(col).copied().unwrap_or(b' ') as u32;
+            frame.cells[row * cols + col] = CellData {
+                ch,
+                fg: 0x00f0_f6fc,
+                bg: BG_RGB,
+                flags: 0,
+                link: 0,
+            };
+        }
+    };
+    let build_scene = |frame: &Frame, _layout: TextLayout| {
+        SceneBuilder::from_frame(frame, viewport)
+            .source_namespace(1)
+            .background(BackgroundInstance { color: BG_RGB })
+            .build()
+    };
+    let render = |renderer: &mut GpuTextRenderer,
+                  images: &mut GpuImageRenderer,
+                  target: &TextTarget,
+                  scene: &Scene,
+                  layout: TextLayout| {
+        let section;
+        let sections = match scene.text_batch() {
+            Some(batch) => {
+                section = TextSection::new(batch, layout);
+                std::slice::from_ref(&section)
+            }
+            None => &[],
+        };
+        images
+            .render_scene(
+                renderer,
+                target,
+                [BG_PIXEL[0], BG_PIXEL[1], BG_PIXEL[2], BG_PIXEL[3]],
+                sections,
+                scene,
+            )
+            .expect("render scene");
+    };
+
+    let mut frame = Frame::new(cols, rows);
+    frame.generation = 1;
+    frame.full = true;
+    put_row(&mut frame, 0, "TOP0000000000000");
+    put_row(&mut frame, 1, "STATIC-MIDDLE-ROW");
+    put_row(&mut frame, 2, "BOTTOM000000000");
+    put_row(&mut frame, 3, "OUTSIDE-ONE");
+    put_row(&mut frame, 4, "OUTSIDE-TWO");
+    let initial_scene = build_scene(&frame, text_layout);
+    render(
+        &mut partial_renderer,
+        &mut partial_images,
+        &partial_target,
+        &initial_scene,
+        text_layout,
+    );
+
+    for step in 0..8u32 {
+        frame.generation += 1;
+        frame.full = false;
+        frame.damage = vec![
+            LineDamage {
+                line: 0,
+                left: 0,
+                right: (cols - 1) as u16,
+            },
+            LineDamage {
+                line: 2,
+                left: 0,
+                right: (cols - 1) as u16,
+            },
+        ];
+        put_row(&mut frame, 0, &format!("TOP{:02}--------", step));
+        put_row(&mut frame, 2, &format!("BOT{:02}---------", step));
+        let mut partial_scene = build_scene(&frame, text_layout);
+        assert!(
+            !partial_scene.damage.full,
+            "step {step}: expected partial damage"
+        );
+        assert_eq!(
+            partial_scene.damage.rects.len(),
+            2,
+            "step {step}: expected two disjoint damage rects, got {:?}",
+            partial_scene.damage.rects
+        );
+        let damage_before = partial_scene.damage.clone();
+        filter_scene_text_to_damage_bounds(&mut partial_scene, &text_layout, false);
+        let batch = partial_scene.text_batch().expect("text batch");
+        let retained_rows: std::collections::BTreeSet<u16> =
+            batch.cells.iter().map(|cell| cell.row).collect();
+        assert_eq!(
+            retained_rows,
+            [0u16, 1, 2].into_iter().collect(),
+            "step {step}: bbox rows 0..=2 (incl. static middle row) must be retained; damage={damage_before:?}"
+        );
+        let partial_pixels_before = read_target_rgba8(&gpu.device, &gpu.queue, &partial_target)
+            .expect("read previous partial target");
+        render(
+            &mut partial_renderer,
+            &mut partial_images,
+            &partial_target,
+            &partial_scene,
+            text_layout,
+        );
+        let partial_pixels = read_target_rgba8(&gpu.device, &gpu.queue, &partial_target)
+            .expect("read partial target");
+        assert_ne!(
+            partial_pixels, partial_pixels_before,
+            "step {step}: partial update must change pixels"
+        );
+        // Independent full oracle uses a fresh renderer/target and full damage.
+        frame.full = true;
+        frame.damage.clear();
+        let full_scene = build_scene(&frame, text_layout);
+        render(
+            &mut full_renderer,
+            &mut full_images,
+            &full_target,
+            &full_scene,
+            text_layout,
+        );
+        let full_pixels =
+            read_target_rgba8(&gpu.device, &gpu.queue, &full_target).expect("read full target");
+        assert_eq!(
+            partial_pixels, full_pixels,
+            "step {step}: partial render diverged from full oracle (damage={damage_before:?})"
+        );
+        // The static middle row must keep visible ink (not be wiped by bbox clear).
+        let y0 = (text_layout.cell_height).floor() as u32;
+        let y1 = ((y0 as f32) + text_layout.cell_height).ceil() as u32;
+        let mut ink = 0usize;
+        for y in y0..y1.min(height) {
+            for x in 0..width {
+                let off = ((y * width + x) * 4) as usize;
+                if partial_pixels[off..off + 3] != BG_PIXEL[..3] {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 0, "step {step}: static middle row lost all ink");
+    }
 }
 
 /// R4 helper: a glyph bitmap may overhang its cell (italic faces, fallback
@@ -3623,7 +3815,10 @@ fn svg_shared_document_glyphs_render_own_colors_and_shapes_on_gpu() {
     let cell_w = text_layout.cell_width;
     let cell_h = text_layout.cell_height;
 
-    for (ch, label) in [('\u{1F600}', "shared-glyph3"), ('\u{1F601}', "shared-glyph4")] {
+    for (ch, label) in [
+        ('\u{1F600}', "shared-glyph3"),
+        ('\u{1F601}', "shared-glyph4"),
+    ] {
         let mut batch = TextBatch::new(1);
         batch.push(cell(
             0,
@@ -3663,12 +3858,21 @@ fn svg_shared_document_glyphs_render_own_colors_and_shapes_on_gpu() {
         let counts = color_pixel_counts(&gpu_pixels);
         if ch == '\u{1F600}' {
             assert!(counts.red > 50, "{label}: red field missing: {counts:?}");
-            assert!(counts.white > 0, "{label}: white circle missing: {counts:?}");
+            assert!(
+                counts.white > 0,
+                "{label}: white circle missing: {counts:?}"
+            );
             assert_eq!(counts.green, 0, "{label}: leaked glyph4 green: {counts:?}");
             assert_eq!(counts.blue, 0, "{label}: leaked glyph4 blue: {counts:?}");
         } else {
-            assert!(counts.green > 50, "{label}: green field missing: {counts:?}");
-            assert!(counts.blue > 10, "{label}: blue triangle missing: {counts:?}");
+            assert!(
+                counts.green > 50,
+                "{label}: green field missing: {counts:?}"
+            );
+            assert!(
+                counts.blue > 10,
+                "{label}: blue triangle missing: {counts:?}"
+            );
             assert_eq!(counts.red, 0, "{label}: leaked glyph3 red: {counts:?}");
             assert_eq!(counts.white, 0, "{label}: leaked glyph3 white: {counts:?}");
         }
@@ -3696,8 +3900,8 @@ fn svg_shared_document_glyphs_render_own_colors_and_shapes_on_gpu() {
             &geometry,
             fixture.renderer.atlas(),
         );
-        let diff =
-            compare_rgba(96, 64, &reference.rgba, &gpu_pixels).expect("shared SVG reference compare");
+        let diff = compare_rgba(96, 64, &reference.rgba, &gpu_pixels)
+            .expect("shared SVG reference compare");
         assert_tight_match(&diff, label);
         assert!(reference.glyph_pixels > 5);
     }
@@ -3765,15 +3969,27 @@ fn svg_defs_document_glyphs_render_own_colors_and_shapes_on_gpu() {
             read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
                 .expect("read defs SVG frame");
         let counts = color_pixel_counts(&gpu_pixels);
-        assert_eq!(counts.magenta, 0, "{label}: leaked top-level decoy: {counts:?}");
+        assert_eq!(
+            counts.magenta, 0,
+            "{label}: leaked top-level decoy: {counts:?}"
+        );
         if ch == '\u{1F600}' {
             assert!(counts.red > 40, "{label}: gradient red missing: {counts:?}");
-            assert!(counts.blue > 40, "{label}: gradient blue missing: {counts:?}");
-            assert!(counts.white > 0, "{label}: shared <use> dot missing: {counts:?}");
+            assert!(
+                counts.blue > 40,
+                "{label}: gradient blue missing: {counts:?}"
+            );
+            assert!(
+                counts.white > 0,
+                "{label}: shared <use> dot missing: {counts:?}"
+            );
             assert_eq!(counts.green, 0, "{label}: leaked glyph4 green: {counts:?}");
         } else {
             assert!(counts.green > 50, "{label}: CSS green missing: {counts:?}");
-            assert!(counts.blue > 10, "{label}: CSS blue triangle missing: {counts:?}");
+            assert!(
+                counts.blue > 10,
+                "{label}: CSS blue triangle missing: {counts:?}"
+            );
             assert_eq!(counts.red, 0, "{label}: leaked glyph3 red: {counts:?}");
             assert_eq!(counts.white, 0, "{label}: leaked glyph3 white: {counts:?}");
         }
@@ -3801,8 +4017,8 @@ fn svg_defs_document_glyphs_render_own_colors_and_shapes_on_gpu() {
             &geometry,
             fixture.renderer.atlas(),
         );
-        let diff =
-            compare_rgba(128, 64, &reference.rgba, &gpu_pixels).expect("defs SVG reference compare");
+        let diff = compare_rgba(128, 64, &reference.rgba, &gpu_pixels)
+            .expect("defs SVG reference compare");
         assert_tight_match(&diff, label);
         assert!(reference.glyph_pixels > 5);
     }
@@ -3859,12 +4075,8 @@ fn abusive_marker_svg_falls_back_to_monochrome_on_gpu() {
     assert_eq!(stats.color_svg, 0);
     assert_eq!(fixture.renderer.atlas().color_gpu_bytes(), 0);
     assert!(geometry.glyphs.iter().all(|g| g.color_mode == 0));
-    let pixels = read_target_rgba8(
-        &fixture.gpu.device,
-        &fixture.gpu.queue,
-        &fixture.target,
-    )
-    .expect("read marker SVG fallback");
+    let pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read marker SVG fallback");
     assert_eq!(color_pixel_counts(&pixels).colored, 0);
 }
 

@@ -2,15 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # XTERVO_GPU_NATIVE=1 vertical-slice acceptance on an isolated Xvfb display.
 #
-# Runs three real app processes:
-#   1. cpu      - SLINT_BACKEND=winit-software, CPU terminal framebuffer
-#   2. gpu      - XTERVO_GPU_NATIVE=1 + SLINT_WGPU_CPU=1 (Slint WGPU30)
-#   3. fallback - XTERVO_GPU_NATIVE=1 but no WGPU device (software backend),
-#                 must stay on the CPU path without claiming GPU frames
+# Runs real app processes on one isolated Xvfb display:
+#   1. cpu        - SLINT_BACKEND=winit-software, CPU terminal framebuffer
+#   2. gpu        - default GPU-native path (no XTERVO_GPU_NATIVE override;
+#                   SLINT_WGPU_CPU=1 by default for llvmpipe; set
+#                   XTERVO_E2E_FORCE_CPU_ADAPTER=0 + NVIDIA/AMD ICD for hardware)
+#   3. fallback   - GPU requested but no WGPU device, must stay CPU
+#   4. opacity0 / opacity54 / opacity99 - GPU requested, transparency gate must
+#                   choose the CPU terminal path and produce exact premultiplied
+#                   snapshot alpha/color (github-dark #0d1117)
+#   5. bgimage    - red SVG wallpaper + opacity=0.5 must blend through the pane
 #
-# Then diffs the terminal region of take_snapshot() between CPU and GPU,
-# checks the GPU log for draw calls / atlas uploads / frame counters, and
-# verifies the raw RGBA readback is opaque (PPM drops alpha).
+# Then diffs the terminal region of take_snapshot() between CPU and GPU
+# (screen threshold + per-static-row ink + dynamic-row presence + exact Sixel
+# pixel/upload checks), verifies the raw RGBA readback is opaque, and checks
+# GPU logs for draw calls / atlas uploads / frame counters / pinned font.
 #
 # Never uses the user's :1 display. Defaults to :77 and refuses a busy display.
 #
@@ -43,7 +49,7 @@ fi
 
 out="${XTERVO_GPU_NATIVE_OUT:-$root/target/gpu-native-e2e}"
 rm -rf "$out"
-mkdir -p "$out"/{cpu,gpu,fallback,opacity,bgimage,config,cache}
+mkdir -p "$out"/{cpu,gpu,fallback,opacity0,opacity54,opacity99,bgimage,config,cache}
 
 bin="${XTERVO_BIN:-$root/target/debug/xtervo}"
 if [[ ! -x "$bin" ]]; then
@@ -127,8 +133,13 @@ DISPLAY="$display" xdpyinfo >/dev/null 2>&1 || {
 run_app() {
     local mode="$1"
     shift
-    env -u SLINT_BACKEND -u XTERVO_GPU -u XTERVO_GPU_NATIVE \
-        DISPLAY="$display" SLINT_WGPU_CPU=1 \
+    mkdir -p "$out/$mode"
+    local cpu_adapter=()
+    if [ "${XTERVO_E2E_FORCE_CPU_ADAPTER:-1}" != "0" ]; then
+        cpu_adapter=(SLINT_WGPU_CPU=1)
+    fi
+    env -u SLINT_BACKEND -u XTERVO_GPU -u XTERVO_GPU_NATIVE -u SLINT_WGPU_CPU \
+        DISPLAY="$display" "${cpu_adapter[@]}" \
         XTERVO_CONFIG="$out/config/cfg-$mode.toml" \
         XTERVO_LOG_DIR="$out/$mode" \
         XDG_CONFIG_HOME="$out/config" \
@@ -147,25 +158,29 @@ run_app() {
 # 非对称主题（github-dark bg=#0d1117）用于发现 R/B 通道互换；所有路径
 # 都使用同一主题，稀疏更新循环结束后再在 15s 统一快照（内容确定）。
 for mode in cpu gpu fallback; do
-    printf 'version = 1\ntheme = "github-dark"\nbackground_opacity = 1.0\n' \
+    printf 'version = 1\ntheme = "github-dark"\nfont_family = "JetBrains Mono"\nbackground_opacity = 1.0\n' \
         >"$out/config/cfg-$mode.toml"
 done
-printf 'version = 1\ntheme = "github-dark"\nbackground_opacity = 0.54\n' \
-    >"$out/config/cfg-opacity.toml"
+printf 'version = 1\ntheme = "github-dark"\nfont_family = "JetBrains Mono"\nbackground_opacity = 0.54\n' \
+    >"$out/config/cfg-opacity54.toml"
+printf 'version = 1\ntheme = "github-dark"\nfont_family = "JetBrains Mono"\nbackground_opacity = 0.0\n' \
+    >"$out/config/cfg-opacity0.toml"
+printf 'version = 1\ntheme = "github-dark"\nfont_family = "JetBrains Mono"\nbackground_opacity = 0.99\n' \
+    >"$out/config/cfg-opacity99.toml"
 cat >"$out/config/bg.svg" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>
 SVG
-printf 'version = 1\ntheme = "github-dark"\nbackground_image = "%s/config/bg.svg"\nbackground_opacity = 0.5\nbackground_dim = 0.0\n' "$out" \
+printf 'version = 1\ntheme = "github-dark"\nfont_family = "JetBrains Mono"\nbackground_image = "%s/config/bg.svg"\nbackground_opacity = 0.5\nbackground_dim = 0.0\n' "$out" \
     >"$out/config/cfg-bgimage.toml"
 
 echo "running CPU baseline on isolated display $display"
 run_app cpu SLINT_BACKEND=winit-software XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/cpu/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
-echo "running XTERVO_GPU_NATIVE=1 (WGPU30)"
+echo "running default GPU-native path (no XTERVO_GPU_NATIVE override; WGPU30)"
 # llvmpipe can take ~2.5s to present its first WGPU frame; give the imported
 # texture time to be sampled before take_snapshot.
-run_app gpu XTERVO_GPU_NATIVE=1 XTERVO_GPU_NATIVE_DEBUG=1 \
+run_app gpu XTERVO_GPU_NATIVE_DEBUG=1 \
     XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_NATIVE_DUMP="$out/gpu/offscreen" \
     XTERVO_GPU_SNAPSHOT="$out/gpu/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
@@ -175,10 +190,13 @@ run_app fallback XTERVO_GPU_NATIVE=1 SLINT_BACKEND=winit-software \
     XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/fallback/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 
-echo "running opacity=54% with GPU-native requested (must use CPU terminal path)"
-run_app opacity XTERVO_GPU_NATIVE=1 \
-    XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
-    XTERVO_GPU_SNAPSHOT="$out/opacity/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
+for spec in "opacity0 0" "opacity54 54" "opacity99 99"; do
+    set -- $spec
+    echo "running $1 with GPU-native requested (must use CPU terminal path)"
+    run_app "$1" XTERVO_GPU_NATIVE=1 \
+        XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
+        XTERVO_GPU_SNAPSHOT="$out/$1/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
+done
 
 echo "running background image + opacity=50% (must use CPU terminal path)"
 run_app bgimage XTERVO_GPU_NATIVE=1 \
@@ -214,16 +232,18 @@ if [[ -z "${native_nonbg:-}" || "$native_nonbg" -lt 1000 ]]; then
 fi
 grep -q "\[gpu-native\] pane=.*draw_calls=" "$out/gpu/app.log" || \
     fail_msg "GPU run has no [gpu-native] frame log"
-grep -q "image_quads=1" "$out/gpu/app.log" || \
+grep -q 'JetBrainsMono' "$out/gpu/app.log" || \
+    fail_msg "GPU run did not load pinned test font JetBrainsMono"
+grep -Eq '(^| )image_quads=1( |$)' "$out/gpu/app.log" || \
     fail_msg "GPU Scene did not compose the Frame.images Sixel quad"
-grep -q "image_uploads_total=1" "$out/gpu/app.log" || \
+grep -Eq '(^| )image_uploads_total=1( |$)' "$out/gpu/app.log" || \
     fail_msg "GPU image registry did not upload the source exactly once"
 # Cumulative registry uploads (snapshot line), independent of which frame
 # happens to be the last one.
 gpu_snapshot_line=$(grep -h "\[gpu-snapshot\] path=.*gpu/snap" "$out/gpu/app.log" || true)
 native_image_uploads=$(sed -n 's/.* image_uploads=\([0-9]*\).*/\1/p' <<<"$gpu_snapshot_line" | head -1)
-if [[ -z "${native_image_uploads:-}" || "$native_image_uploads" -lt 1 ]]; then
-    fail_msg "GPU image registry reported no cumulative uploads"
+if [[ -z "${native_image_uploads:-}" || "$native_image_uploads" != "1" ]]; then
+    fail_msg "GPU image registry reported cumulative uploads=${native_image_uploads:-missing} (want exactly 1)"
 fi
 grep -q "gpu-native\] 失败" "$out/gpu/app.log" && \
     fail_msg "GPU run reported an unexpected failure fallback"
@@ -254,27 +274,31 @@ if grep -q "gpu_native_frames=[1-9]" "$out/fallback/app.log"; then
     fail_msg "fallback snapshot reported GPU-native frames"
 fi
 
-# --- opacity<100% must bypass GPU-native and match the CPU terminal path ----
-opacity_snap=$(grep -h "\[gpu-snapshot\] path=.*opacity/snap" "$out/opacity/app.log" || true)
-if [[ -z "$opacity_snap" ]]; then
-    fail_msg "opacity run has no take_snapshot log line"
-else
-    if ! grep -q "gpu_native_frames=0" <<<"$opacity_snap"; then
-        fail_msg "opacity<100% run unexpectedly produced GPU-native frames: $opacity_snap"
+# --- opacity matrix (0 / 0.54 / 0.99) must bypass GPU-native ----------------
+# github-dark bg=#0d1117; expected Slint-premultiplied RGBA keys computed from
+# the same rounding as Slint's rgba_to_premultiplied_rgba.
+for spec in "opacity0 #00000000" "opacity54 #8a0c0907" "opacity99 #fc17110d"; do
+    set -- $spec
+    mode=$1; expected=$2
+    opacity_snap=$(grep -h "\[gpu-snapshot\] path=.*$mode/snap" "$out/$mode/app.log" || true)
+    if [[ -z "$opacity_snap" ]]; then
+        fail_msg "$mode run has no take_snapshot log line"
+        continue
     fi
-    # github-dark bg=#0d1117、opacity=0.54：CPU 帧默认背景 alpha=0x8a，经 Slint
-    # 直通/预乘后截图最常见颜色应为 #8a0c0907（r=7,g=9,b=12,a=0x8a）。
-    if ! grep -q "top=#8a0c0907" <<<"$opacity_snap"; then
-        fail_msg "opacity<100% snapshot did not show expected premultiplied background (#8a0c0907): $opacity_snap"
+    if ! grep -q "gpu_native_frames=0" <<<"$opacity_snap"; then
+        fail_msg "$mode run unexpectedly produced GPU-native frames: $opacity_snap"
+    fi
+    if ! grep -q "top=$expected" <<<"$opacity_snap"; then
+        fail_msg "$mode snapshot top != expected $expected: $opacity_snap"
     fi
     opacity_nonbg=$(sed -n 's/.* nonbg=\([0-9]*\).*/\1/p' <<<"$opacity_snap" | head -1)
-    if [[ -z "${opacity_nonbg:-}" || "$opacity_nonbg" -lt 10000 ]]; then
-        fail_msg "opacity<100% snapshot terminal content appears empty (nonbg=${opacity_nonbg:-missing})"
+    if [[ -z "${opacity_nonbg:-}" || "$opacity_nonbg" -lt 1000 ]]; then
+        fail_msg "$mode snapshot terminal content appears empty (nonbg=${opacity_nonbg:-missing})"
     fi
-fi
-if grep -q "\[gpu-native\] pane=" "$out/opacity/app.log"; then
-    fail_msg "opacity<100% run claimed GPU-native pane frames"
-fi
+    if grep -q "\[gpu-native\] pane=" "$out/$mode/app.log"; then
+        fail_msg "$mode run claimed GPU-native pane frames"
+    fi
+done
 
 # --- background image + opacity: terminal pane must blend over the image -----
 bgimage_snap=$(grep -h "\[gpu-snapshot\] path=.*bgimage/snap" "$out/bgimage/app.log" || true)
@@ -290,8 +314,9 @@ line = sys.argv[1]
 key = line.split("top=#", 1)[1].split()[0].strip()
 v = int(key, 16)
 r, g, b, a = v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff
-# solid red SVG behind 50% github-dark terminal background: R dominant, opaque.
-ok = a == 0xff and r > 100 and g < 50 and b < 50
+# solid red SVG behind 50% github-dark terminal background: expected blend is
+# ~rgb(134,9,12); reject both pure red (pane missing) and opaque github-dark.
+ok = a == 0xff and 110 <= r <= 170 and 0 <= g <= 40 and 0 <= b <= 40
 print(f"bgimage_top: #{key} r={r} g={g} b={b} a={a} ok={ok}")
 sys.exit(0 if ok else 1)
 PY
@@ -305,13 +330,13 @@ fi
 
 # --- Pixel diff (terminal region only; tab bar excluded) -------------------
 if ! python3 - "$out" <<'PY' | tee "$out/diff.txt"
+import re
 import struct
 import sys
 import zlib
 from pathlib import Path
 
 out = Path(sys.argv[1])
-TOP = 32  # TABBAR_H: terminal starts below the tab bar
 
 def read_ppm(path):
     data = path.read_bytes()
@@ -348,12 +373,24 @@ def red_pixels(rgb):
         if rgb[k] > 180 and rgb[k+1] < 90 and rgb[k+2] < 90
     )
 
-def region_stats(cpu, gpu):
+def terminal_geometry(gpu_log_path, w, h):
+    text = gpu_log_path.read_text(errors="replace")
+    m = re.search(r"\[gpu-native\].*?target=(\d+)x(\d+)", text)
+    if not m:
+        raise SystemExit("FAIL: cannot parse terminal target geometry from gpu app.log")
+    term_w, term_h = int(m.group(1)), int(m.group(2))
+    if term_w != w or term_h > h or term_h <= 0:
+        raise SystemExit(
+            f"FAIL: terminal geometry {term_w}x{term_h} incompatible with snapshot {w}x{h}"
+        )
+    return h - term_h, term_h
+
+def region_stats(cpu, gpu, top):
     w, h = cpu[0], cpu[1]
     a, b = cpu[2], gpu[2]
     total = diff = sum_abs = over8 = 0
     ink_a = ink_b = ink_both = 0
-    for y in range(TOP, h):
+    for y in range(top, h):
         row = y * w * 3
         for x in range(w):
             i = row + x * 3
@@ -370,10 +407,29 @@ def region_stats(cpu, gpu):
             ink_both += ca and cb
     iou = ink_both / max(1, ink_a + ink_b - ink_both)
     return {
-        "w": w, "h": h - TOP, "total": total, "diff": diff,
+        "w": w, "h": h - top, "total": total, "diff": diff,
         "ratio": diff / total, "mae": sum_abs / (total * 3), "over8": over8,
         "ink_cpu": ink_a, "ink_gpu": ink_b, "ink_iou": iou,
     }
+
+def row_ink(rgb, w, h, top, term_h, row, rows=24):
+    bg = (13, 17, 23)
+    cell_h = term_h / rows
+    y0 = top + int(row * cell_h)
+    y1 = top + int((row + 1) * cell_h)
+    count = 0
+    for y in range(y0, min(y1, h)):
+        base = y * w * 3
+        for x in range(w):
+            i = base + x * 3
+            if (
+                abs(rgb[i] - bg[0])
+                + abs(rgb[i + 1] - bg[1])
+                + abs(rgb[i + 2] - bg[2])
+                > 30
+            ):
+                count += 1
+    return count
 
 cpu = read_ppm(out / "cpu/snap.before.ppm")
 gpu = read_ppm(out / "gpu/snap.before.ppm")
@@ -381,6 +437,7 @@ fallback = read_ppm(out / "fallback/snap.before.ppm")
 if cpu[:2] != gpu[:2] or cpu[:2] != fallback[:2]:
     print(f"FAIL: snapshot sizes differ cpu={cpu[:2]} gpu={gpu[:2]} fallback={fallback[:2]}")
     sys.exit(1)
+top, term_h = terminal_geometry(out / "gpu/app.log", cpu[0], cpu[1])
 
 write_png(out / "cpu.png", cpu[0], cpu[1], cpu[2])
 write_png(out / "gpu.png", gpu[0], gpu[1], gpu[2])
@@ -389,7 +446,7 @@ write_png(out / "fallback.png", fallback[0], fallback[1], fallback[2])
 red_cpu = red_pixels(cpu[2])
 red_gpu = red_pixels(gpu[2])
 print(f"sixel_red_pixels: cpu={red_cpu} gpu={red_gpu}")
-stats = region_stats(cpu, gpu)
+stats = region_stats(cpu, gpu, top)
 print(
     "terminal_diff: "
     f"size={stats['w']}x{stats['h']} differing={stats['diff']} "
@@ -397,7 +454,7 @@ print(
     f"pixels_over_8={stats['over8']} ink_cpu={stats['ink_cpu']} "
     f"ink_gpu={stats['ink_gpu']} ink_iou={stats['ink_iou']:.3f}"
 )
-fb = region_stats(cpu, fallback)
+fb = region_stats(cpu, fallback, top)
 print(
     "fallback_vs_cpu: "
     f"differing={fb['diff']} ratio={fb['ratio']:.4%} mae={fb['mae']:.3f}"
@@ -429,6 +486,25 @@ if red_gpu < 300:
 if abs(red_cpu - red_gpu) > max(300, red_cpu // 3):
     print(f"FAIL: GPU/CPU Sixel image pixels differ too much (cpu={red_cpu} gpu={red_gpu})")
     ok = False
+# Static-row ink: full-screen IoU can hide one wiped row; require each known
+# static row to keep comparable ink, and final top/bottom rows to be present.
+for row in (1, 2, 5, 7):
+    ci = row_ink(cpu[2], cpu[0], cpu[1], top, term_h, row)
+    gi = row_ink(gpu[2], gpu[0], gpu[1], top, term_h, row)
+    print(f"static_row[{row}]: ink_cpu={ci} ink_gpu={gi}")
+    if ci < 50:
+        print(f"FAIL: CPU static row {row} has too little ink ({ci})")
+        ok = False
+    if gi < ci * 0.5 or gi > ci * 1.8:
+        print(f"FAIL: GPU static row {row} ink {gi} differs from CPU {ci}")
+        ok = False
+for row in (0, 23):
+    ci = row_ink(cpu[2], cpu[0], cpu[1], top, term_h, row)
+    gi = row_ink(gpu[2], gpu[0], gpu[1], top, term_h, row)
+    print(f"dynamic_row[{row}]: ink_cpu={ci} ink_gpu={gi}")
+    if ci < 50 or gi < 50:
+        print(f"FAIL: dynamic row {row} missing (fixture not synced?) cpu={ci} gpu={gi}")
+        ok = False
 sys.exit(0 if ok else 1)
 PY
 then

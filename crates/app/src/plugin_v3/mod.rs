@@ -1583,8 +1583,7 @@ impl PluginStore {
         // 最近一次请求；多窗口各自展示不同权限时不会串批。
         if expected_permissions != permissions.as_slice() {
             return Err(
-                "插件在确认弹窗打开期间发生变化（权限/版本），请重新 Enable 并确认"
-                    .to_string(),
+                "插件在确认弹窗打开期间发生变化（权限/版本），请重新 Enable 并确认".to_string(),
             );
         }
         self.state.approve(&manifest.id, permissions);
@@ -1859,7 +1858,8 @@ impl PluginStore {
                 }
             }
         }
-        self.entries.push(parse_package_dir(&target, self.require_signature));
+        self.entries
+            .push(parse_package_dir(&target, self.require_signature));
         self.entries.sort_by(|a, b| {
             a.name
                 .to_lowercase()

@@ -211,8 +211,7 @@ impl InstallMeta {
         if self.signature == "verified" {
             // v2 之前的元数据只写 "verified"，无法区分清单/整包范围；不要
             // 把它显示成正式的整包验证。
-            "verified · legacy metadata (scope unknown; reinstall for payload proof)"
-                .to_string()
+            "verified · legacy metadata (scope unknown; reinstall for payload proof)".to_string()
         } else if self.signature == "verified-payload" {
             let scope = "verified · payload";
             if self.signature_key_id.is_empty() {
@@ -363,9 +362,7 @@ fn install_inner(
         installed_at_unix,
         signature: match &signature {
             SignatureStatus::Verified { .. } => "verified-payload".to_string(),
-            SignatureStatus::VerifiedManifestOnly { .. } => {
-                "verified-manifest-only".to_string()
-            }
+            SignatureStatus::VerifiedManifestOnly { .. } => "verified-manifest-only".to_string(),
             _ => "unsigned".to_string(),
         },
         signature_key_id: match &signature {

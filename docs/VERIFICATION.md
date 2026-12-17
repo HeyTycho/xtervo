@@ -29,13 +29,16 @@ check_doc_links:   checked: broken=0
 ```bash
 cargo build --release -p xtervo-app
 cargo test -p xtervo-core                 # 含 VT 兼容套件与 fuzz（约 1s 默认轮次）
-cargo test -p xtervo-app --bin xtervo      # 期望 798 passed / 2 ignored（共 800，以实际输出为准）
+cargo test -p xtervo-app --bin xtervo      # 期望 891 passed / 2 ignored（共 893，以实际输出为准）
 ./scripts/selfcheck.sh                   # 构建 + 单测 + 启动预算
 RUN_IME=1 ./scripts/selfcheck.sh         # 加中文冒烟
 ```
 
 注意：`plugin_v3` 里有 1–2 个既有时序用例在机器高负载时会偶发失败（wasmtime epoch 超时），
 单跑或复跑即过；判定前先看失败用例名，别把它算成本轮回归。
+
+> 门禁测试的完整嵌套关系、每项测什么与测试原则见
+> [`TEST_GATES.md`](TEST_GATES.md)。
 
 ## 3. 内存门禁（2m/15m）
 

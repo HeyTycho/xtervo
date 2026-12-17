@@ -34,7 +34,6 @@ mod ssh_native;
 #[cfg(test)]
 mod image_layer_diff_tests;
 mod platform;
-mod wayland_dnd;
 #[allow(dead_code)]
 mod plugin_v3;
 mod plugin_wasm;
@@ -56,6 +55,7 @@ mod tabby_import;
 #[cfg(test)]
 mod test_support;
 mod themes;
+mod wayland_dnd;
 // Transport 数据面/权限骨架（ACT-052 F3/F4）：纯函数与门禁数据结构，
 // 产品启用流程尚未接它；接线前保持显式 allow(dead_code)。
 #[allow(dead_code)]
@@ -4631,9 +4631,8 @@ fn sync_reload_ui(st: &mut AppState) {
         .set_cfg_bold_color(st.cfg.borrow().bold_color.clone().into());
     st.ui
         .set_cfg_bold_color_same_as_fg(st.cfg.borrow().bold_color_same_as_fg);
-    st.ui.set_labs_persistent_reconnect(
-        st.cfg.borrow().labs_persistent_reconnect,
-    );
+    st.ui
+        .set_labs_persistent_reconnect(st.cfg.borrow().labs_persistent_reconnect);
     st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
     st.ui
         .set_tabbar_position(st.cfg.borrow().tabbar_pos().as_str().into());
@@ -5964,7 +5963,11 @@ fn window_id_for_xid(xid: u32) -> Option<WindowId> {
     let registry = runtime::registry()?;
     let runtimes = registry.borrow().runtimes();
     for rt in runtimes {
-        let native = rt.ui.window().with_winit_window(winit_window_x11_id).flatten();
+        let native = rt
+            .ui
+            .window()
+            .with_winit_window(winit_window_x11_id)
+            .flatten();
         if native == Some(xid) {
             return Some(rt.id);
         }
@@ -13509,8 +13512,20 @@ fn parse_font_families(output: &str) -> Vec<String> {
     // 有基础族名时去掉这些变体，字重交给上面的 Weight。没有基础族的独立
     // 字体（例如某些只有 Light 一档的字体）保留。
     const STYLES: [&str; 14] = [
-        "Thin", "ExtraLight", "UltraLight", "Light", "Regular", "Medium", "SemiBold",
-        "DemiBold", "Bold", "ExtraBold", "UltraBold", "Black", "Heavy", "Oblique",
+        "Thin",
+        "ExtraLight",
+        "UltraLight",
+        "Light",
+        "Regular",
+        "Medium",
+        "SemiBold",
+        "DemiBold",
+        "Bold",
+        "ExtraBold",
+        "UltraBold",
+        "Black",
+        "Heavy",
+        "Oblique",
     ];
     set.iter()
         .filter(|family| {
@@ -13543,7 +13558,8 @@ fn font_family_choices() -> Vec<String> {
 fn sync_font_families(st: &AppState) {
     let families: Vec<slint::SharedString> =
         font_family_choices().into_iter().map(Into::into).collect();
-    st.ui.set_font_families(ModelRc::from(Rc::new(VecModel::from(families))));
+    st.ui
+        .set_font_families(ModelRc::from(Rc::new(VecModel::from(families))));
 }
 
 /// 同步设置页的字体外观 mirror（Rust 侧改完 config 后调用）。
@@ -18011,19 +18027,14 @@ fn poll_connections(st: &mut AppState) {
             Duration::from_secs(5),
             move || {
                 let _ = runtime::with_window(window_id, |st| {
-                    let still_connected = st
-                        .panes
-                        .get(&pane)
-                        .is_some_and(|rt| {
-                            rt.connection.state == connection::ConnectionState::Connected
-                        });
+                    let still_connected = st.panes.get(&pane).is_some_and(|rt| {
+                        rt.connection.state == connection::ConnectionState::Connected
+                    });
                     st.stable_connection_timers.remove(&pane);
                     if still_connected {
                         st.reconnect_attempts.remove(&pane);
                         st.reconnect_timers.remove(&pane);
-                        eprintln!(
-                            "[connection] pane={pane} stable 5s; reconnect attempts reset"
-                        );
+                        eprintln!("[connection] pane={pane} stable 5s; reconnect attempts reset");
                     }
                 });
             },
@@ -21792,10 +21803,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     ui.on_tab_drag_native(move |from| {
-        runtime::with_window(window_id, |st| {
-            wayland_dnd::start_native_tab_drag(st, from)
-        })
-        .unwrap_or(false)
+        runtime::with_window(window_id, |st| wayland_dnd::start_native_tab_drag(st, from))
+            .unwrap_or(false)
     });
 
     ui.on_tab_drag_cancelled(move || {
@@ -21949,10 +21958,9 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         sync_font_form_ui(st);
         sync_font_families(st);
         st.ui.set_scrollback(st.cfg.borrow().scrollback as i32);
-        st.ui.set_labs_persistent_reconnect(
-        st.cfg.borrow().labs_persistent_reconnect,
-    );
-    st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
+        st.ui
+            .set_labs_persistent_reconnect(st.cfg.borrow().labs_persistent_reconnect);
+        st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
         install_render_hud(st);
     });
 
@@ -24545,13 +24553,15 @@ mod tests {
 
     #[test]
     fn font_families_are_deduped_and_sorted() {
-        let out = "JetBrains Mono\nDejaVu Sans Mono, JetBrains Mono\nmonospace\nNoto Mono,Noto Mono\n";
+        let out =
+            "JetBrains Mono\nDejaVu Sans Mono, JetBrains Mono\nmonospace\nNoto Mono,Noto Mono\n";
         assert_eq!(
             parse_font_families(out),
             vec!["DejaVu Sans Mono", "JetBrains Mono", "Noto Mono"]
         );
         // 有基础族名时去掉字重变体；没有基础族的独立字体保留。
-        let variants = "JetBrains Mono\nJetBrains Mono Medium\nJetBrains Mono ExtraBold\nFira Code Light\n";
+        let variants =
+            "JetBrains Mono\nJetBrains Mono Medium\nJetBrains Mono ExtraBold\nFira Code Light\n";
         assert_eq!(
             parse_font_families(variants),
             vec!["Fira Code Light", "JetBrains Mono"]

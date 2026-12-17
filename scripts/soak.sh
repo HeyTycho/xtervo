@@ -22,6 +22,8 @@
 #   SOAK_XVFB_BIN / SOAK_OPENBOX_BIN / SOAK_XWIN / SOAK_XCLICK / SOAK_XKEY
 #   SOAK_KEY_DELAY       每次 XTest 注入后的等待，默认 0.10s
 #   SOAK_NO_SHOTS=1      不做截图
+#   SOAK_EXPECT_BACKEND  gpu-native 时严格要求真实 GPU-native 帧增长、无 CPU 回退
+#   SOAK_DIAG_TOKEN      soak 内部 live snapshot token（默认固定 soak-token）
 #
 # 退出码：0 = PASS；1 = FAIL（存活/panic/OOM/内存持续增长/场景未覆盖）；
 #         2 = 环境或前置条件错误（不是产品失败）。
@@ -369,13 +371,18 @@ export HOME="$OUT/home"
 export XDG_CACHE_HOME="$OUT/home/.cache"
 export XDG_STATE_HOME="$OUT/home/.local/state"
 export XMODIFIERS=@im=none
-# XTERVO_GPU=1 时必须让 app 自己 require_wgpu_30；显式 SLINT_BACKEND 会让它
+# GPU-native soak 必须让 app 自己 require_wgpu_30；显式 SLINT_BACKEND 会让它
 # 走 Skia/OpenGL 而不是 WGPU，soak 就测错了路径。
-if [ "${XTERVO_GPU:-0}" = "1" ]; then
+EXPECT_BACKEND=${SOAK_EXPECT_BACKEND:-}
+if [ "${XTERVO_GPU:-0}" = "1" ] || [ "${XTERVO_GPU_NATIVE:-0}" = "1" ] || [ "$EXPECT_BACKEND" = "gpu-native" ]; then
     unset SLINT_BACKEND
+    export XTERVO_GPU=${XTERVO_GPU:-1}
+    export XTERVO_GPU_NATIVE=${XTERVO_GPU_NATIVE:-1}
 else
     export SLINT_BACKEND=${SLINT_BACKEND:-winit-software}
 fi
+SOAK_DIAG_TOKEN=${SOAK_DIAG_TOKEN:-soak-token}
+export SOAK_DIAG_TOKEN
 export XTERVO_CONFIG="$OUT/config.toml"
 export XTERVO_LOG_DIR
 export TERM=${TERM:-xterm-256color}
@@ -416,6 +423,7 @@ log "启动 xtervo（title=xtervo-Soak，--shell /bin/sh -- shell.sh）"
 APP_START_EPOCH=$(date +%s)
 env DISPLAY="$DISPLAY_NUM" HOME="$HOME" XMODIFIERS=@im=none \
     XTERVO_LOG_DIR="$XTERVO_LOG_DIR" XTERVO_CONFIG="$XTERVO_CONFIG" XTERVO_LOG=1 \
+    XTERVO_DIAG_SOCKET="$OUT/soak-diag.sock" XTERVO_DIAG_TOKEN="$SOAK_DIAG_TOKEN" \
     SOAK_DIR="$OUT" "$BIN" --cols 100 --rows 30 --title xtervo-Soak \
     --shell /bin/sh -- "$OUT/shell.sh" >"$APP_LOG" 2>&1 &
 APP_PID=$!
@@ -482,11 +490,36 @@ max_tabs_log() {
     grep -ao 'tabs=[0-9]*' "$XTERVO_LOG" 2>/dev/null | sed 's/tabs=//' | sort -n | tail -1
 }
 
+probe_gpu() {
+    local tag="$1"
+    [ -S "$OUT/soak-diag.sock" ] || return 0
+    python3 - "$OUT/soak-diag.sock" "$OUT/gpu-probe-$tag.json" "$tag" "$SOAK_DIAG_TOKEN" <<'PYPROBE'
+import json, socket, sys
+sock, out, tag, token = sys.argv[1:5]
+data = {"ok": False, "tag": tag}
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(3)
+    s.connect(sock)
+    s.sendall((json.dumps({"token": token, "cmd": "snapshot", "args": {}}) + "\n").encode())
+    reply = json.loads(s.makefile().readline())
+    s.close()
+    if reply.get("ok"):
+        data = {"ok": True, "tag": tag, "gpu": reply.get("data", {}).get("gpu", {})}
+    else:
+        data["error"] = reply.get("error")
+except Exception as e:
+    data["error"] = str(e)
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+PYPROBE
+}
+
 # ---------------------------------------------------------------------------
 # 采样器：RSS/PSS/CPU/线程/FD/子进程/存活/日志错误
 # ---------------------------------------------------------------------------
 sampler() {
-    local prev_ticks= prev_ns= log_off=0 fatal=0 errs=0
+    local prev_ticks= prev_ns= log_off=0 fatal=0 errs=0 probe_tick=0
     printf 'elapsed_s,ts,rss_kb,pss_kb,cpu_pct,threads,fds,children,app_alive,xvfb_alive,win_alive,log_fatal,log_errors,mem_available_kb,phase\n' > "$CSV"
     while [ ! -f "$STOP_FILE" ]; do
         local now_epoch now_ns elapsed alive=0 xalive=0 walive=0
@@ -539,6 +572,10 @@ sampler() {
             "$elapsed" "$(awk -v v="$rss" 'BEGIN{printf "%.1f", v/1024}')" \
             "$(awk -v v="$pss" 'BEGIN{printf "%.1f", v/1024}')" \
             "$cpu" "$threads" "$fds" "$children" "$fatal" "$errs" "$alive" "$xalive" "$(cat "$PHASE_FILE" 2>/dev/null)"
+        if [ $((probe_tick % 6)) -eq 0 ]; then
+            probe_gpu "$elapsed"
+        fi
+        probe_tick=$((probe_tick + 1))
         sleep "$SAMPLE_INTERVAL"
     done
 }
@@ -780,6 +817,7 @@ for _ in $(seq 1 50); do
     kill -0 "$APP_PID" 2>/dev/null || break
     sleep 0.1
 done
+probe_gpu "final"
 kill_own "$APP_PID" KILL
 wait "$APP_PID" 2>/dev/null
 APP_EXIT=$?
@@ -808,12 +846,14 @@ export SOAK_OUT="$OUT" SOAK_ROOT="$ROOT" SOAK_DURATION_S="$DURATION_S" SOAK_WARM
     SOAK_COPIES="$COPIES" SOAK_FATAL="$FATAL_MARKERS" SOAK_LOG_ERRORS="$LOG_ERRORS" \
     SOAK_XVFB_ERRORS="$XVFB_ERRORS" SOAK_INTERRUPTED="$INTERRUPTED" SOAK_LAST_ELAPSED="$LAST_ELAPSED" \
     SOAK_SAMPLE_INTERVAL="$SAMPLE_INTERVAL" SOAK_CYCLES="$CYCLE" \
-    SOAK_XTERVO_LOG="$XTERVO_LOG"
+    SOAK_XTERVO_LOG="$XTERVO_LOG" SOAK_EXPECT_BACKEND="$EXPECT_BACKEND" \
+    SOAK_DIAG_TOKEN="$SOAK_DIAG_TOKEN"
 python3 - <<'PY'
 import csv
 import json
 import math
 import os
+import pathlib
 import re
 import statistics
 import sys
@@ -852,6 +892,28 @@ interrupted = os.environ["SOAK_INTERRUPTED"] == "1"
 last_elapsed = int(os.environ["SOAK_LAST_ELAPSED"])
 cycles = int(os.environ["SOAK_CYCLES"])
 xtervo_log = os.environ["SOAK_XTERVO_LOG"]
+expect_backend = os.environ.get("SOAK_EXPECT_BACKEND", "")
+gpu_probes = []
+probe_errors = []
+for probe_path in pathlib.Path(out).glob("gpu-probe-*.json"):
+    try:
+        gpu_probes.append(json.loads(probe_path.read_text(encoding="utf-8")))
+    except Exception as exc:
+        probe_errors.append(f"无法解析 {probe_path.name}: {exc}")
+def _probe_order(p):
+    tag = str(p.get("tag", ""))
+    return (0, int(tag)) if tag.isdigit() else (1, tag)
+gpu_probes.sort(key=_probe_order)
+app_log_path = pathlib.Path(out) / "app.log"
+app_log_text = app_log_path.read_text(errors="replace") if app_log_path.exists() else ""
+m_adapter = re.search(
+    r'\[gpu-native\].*?adapter="([^"]+)".*?backend=(\w+).*?device_type=(\w+)',
+    app_log_text,
+)
+gpu_adapter = m_adapter.group(1) if m_adapter else None
+gpu_backend_kind = m_adapter.group(2) if m_adapter else None
+gpu_device_type = m_adapter.group(3) if m_adapter else None
+gpu_native_frames = None
 
 try:
     with open(csv_path, newline="", encoding="utf-8") as f:
@@ -897,6 +959,31 @@ def regress(points):
 
 issues = []
 warnings = []
+warnings.extend(probe_errors)
+if expect_backend == "gpu-native":
+    valid = [p for p in gpu_probes if p.get("ok") and isinstance(p.get("gpu"), dict)]
+    if not gpu_adapter:
+        issues.append("GPU soak 未在 app.log 找到 [gpu-native] adapter/backend 初始化日志")
+    if not valid:
+        issues.append("GPU soak 没有获得 diagnostics snapshot GPU 探针")
+    else:
+        native_vals = [int(p["gpu"].get("native_frames", 0)) for p in valid]
+        present_vals = [int(p["gpu"].get("present_frames", 0)) for p in valid]
+        gpu_native_frames = native_vals[-1]
+        ready_ok = any(
+            p["gpu"].get("native_ready") and p["gpu"].get("present_ready") for p in valid
+        )
+        if not ready_ok:
+            issues.append("GPU soak 探针从未同时 native_ready/present_ready")
+        if max(native_vals) <= 0:
+            issues.append("GPU soak native_frames 始终为 0（发生 CPU 回退）")
+        if len(native_vals) >= 2 and native_vals[-1] <= native_vals[0]:
+            issues.append(f"GPU soak native_frames 未增长：{native_vals[0]} -> {native_vals[-1]}")
+        # present_frames counts stage0 CPU-texture uploads; in GPU-native mode
+        # Slint WGPU30 composites the native texture directly, so it may stay 0.
+        # Record it as evidence but only native_frames proves GPU-native progress.
+    if "[gpu-native] pane=" not in app_log_text:
+        issues.append("GPU soak app.log 没有 [gpu-native] pane 帧日志")
 
 if not rows:
     issues.append("没有采样数据（app 可能未启动/采样器失败）")
@@ -1016,7 +1103,21 @@ lines.append(f"- 分支 / commit：`{branch}` / `{commit}`")
 lines.append(f"- 二进制：`{bin_path}`")
 lines.append(f"- SHA256：`{bin_sha}`（{bin_size} bytes）")
 lines.append(f"- 显示：`{display}`（Xvfb {screen}，无 :1、无 Xephyr、无 pkill）")
-lines.append(f"- 配置：22 Tab、4 pane、scrollback=2000、winit-software、Sixel+IIP 开")
+backend_desc = "gpu-native" if expect_backend == "gpu-native" else (
+    "gpu" if os.environ.get("XTERVO_GPU", "0") == "1" else "winit-software"
+)
+lines.append(f"- 配置：22 Tab、4 pane、scrollback=2000、{backend_desc}、Sixel+IIP 开")
+if expect_backend == "gpu-native":
+    valid_probes = [p for p in gpu_probes if p.get("ok")]
+    probe_vals = [int(p["gpu"].get("native_frames", 0)) for p in valid_probes]
+    present_vals = [int(p["gpu"].get("present_frames", 0)) for p in valid_probes]
+    lines.append(
+        f"- GPU-native 证据：adapter=`{gpu_adapter}` backend={gpu_backend_kind} "
+        f"device_type={gpu_device_type}；diagnostics probes={len(valid_probes)} "
+        f"native_frames={probe_vals if probe_vals else 'none'} "
+        f"present_frames={present_vals if present_vals else 'none'}"
+        f"（要求 native_frames 持续增长且无 CPU 回退；GPU-native 直接合成时 stage0 present_frames 可为 0）"
+    )
 lines.append(f"- 时长：请求 {duration_s}s，实际采样到 {last_elapsed}s；完成 {cycles} 个压力 cycle")
 lines.append(f"- 采样：{len(rows)} 次，每 {interval}s；预热基线取 t≥{warmup_s}s 的前 5 个样本")
 lines.append("")
@@ -1081,7 +1182,7 @@ lines.append("")
 lines.append("## 5. 限制")
 lines.append("")
 lines.append("- 未运行 24h；不能把本次结果当作 24h/72h 稳定性结论。")
-lines.append("- headless Xvfb + Mesa/llvmpipe + `winit-software`；未验证真实 GPU、Wayland/compositor、IME、音频。")
+lines.append(f"- headless Xvfb + {backend_desc}；未验证真实 GPU、Wayland/compositor、IME、音频。")
 lines.append("- 单窗口 22 Tab + 4 pane；未覆盖多窗口、SSH/SFTP/Serial/Telnet、插件、Vault 解锁等外部 I/O。")
 lines.append("- 滚动/复制/搜索通过 XTest 注入；Xvfb 没有真实输入设备/剪贴板管理器，复制只验证应用日志与堆栈，不等价于真机剪贴板体验。")
 lines.append("- 内存判定是启发式阈值（RSS/PSS + 线性斜率 + R²），短跑波动会被标注为 WARN；泄漏最终需更长跑 + 堆分析确认。")
@@ -1150,6 +1251,12 @@ summary = {
     "log_errors": log_errors,
     "xvfb_errors": xvfb_errors,
     "app_exit": app_exit,
+    "expect_backend": expect_backend,
+    "gpu_adapter": gpu_adapter,
+    "gpu_backend": gpu_backend_kind,
+    "gpu_device_type": gpu_device_type,
+    "gpu_native_frames": gpu_native_frames,
+    "gpu_probe_count": len(gpu_probes),
 }
 with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
     json.dump(summary, f, ensure_ascii=False, indent=2)

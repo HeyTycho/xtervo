@@ -75,8 +75,9 @@ pub use reference::{
     rasterize_text_into, write_ppm, ImageSourceView, PixelDiff, ReferenceImage,
 };
 pub use text::{
-    read_target_rgba8, FrameStats, GlyphInstance, GpuTextRenderer, PreparedText, SolidInstance,
-    TextGeometry, TextLayout, TextRenderError, TextSection, TextTarget,
+    filter_scene_text_to_damage_bounds, read_target_rgba8, FrameStats, GlyphInstance,
+    GpuTextRenderer, PreparedText, SolidInstance, TextGeometry, TextLayout, TextRenderError,
+    TextSection, TextTarget,
 };
 
 /// Pixel format of the offscreen terminal frame texture.

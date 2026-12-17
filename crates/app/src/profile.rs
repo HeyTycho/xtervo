@@ -1057,11 +1057,9 @@ impl ProfileStore {
                     .map_err(|e| format!("创建 {} 失败: {e}", dir.display()))?;
             }
         }
-        let text = toml::to_string_pretty(self)
-            .map_err(|e| format!("序列化失败: {e}"))?;
+        let text = toml::to_string_pretty(self).map_err(|e| format!("序列化失败: {e}"))?;
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)
-            .map_err(|e| format!("写入 {} 失败: {e}", tmp.display()))?;
+        std::fs::write(&tmp, text).map_err(|e| format!("写入 {} 失败: {e}", tmp.display()))?;
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("替换 {} 失败: {e}", path.display()));
@@ -1498,7 +1496,11 @@ auth = "agent"
     fn future_store_is_read_only() {
         let dir = tmpdir("profile-future-readonly");
         let path = dir.join("profiles.toml");
-        std::fs::write(&path, format!("version = {}\nprofiles = []\nnext_id = 1\n", VERSION + 1)).unwrap();
+        std::fs::write(
+            &path,
+            format!("version = {}\nprofiles = []\nnext_id = 1\n", VERSION + 1),
+        )
+        .unwrap();
         let before = std::fs::read(&path).unwrap();
         let store = ProfileStore::load_from(&path);
         assert!(store.load_error.is_some());

@@ -1,0 +1,107 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # 02:00 Asia/Shanghai
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  nightly-render-gpu:
+    name: Nightly - render contracts + GPU e2e + 15m GPU-native soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_BACKEND: vulkan
+      SLINT_SCALE_FACTOR: "1"
+      SLINT_WGPU_CPU: "1"
+      XTERVO_WGPU_FONT: /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+      XTERVO_TEST_STRICT_FONTS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake ninja-build python3 \
+            ca-certificates curl libudev-dev openssh-client \
+            xvfb x11-utils x11-apps openbox \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            sway grim wayland-utils dbus dbus-x11 \
+            fontconfig fonts-dejavu-core fonts-dejavu-extra \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono \
+            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
+            libfontconfig1-dev libfreetype6-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-render-gpu
+
+      - name: Render-wgpu contracts (extended serial run)
+        run: |
+          set -o pipefail
+          cargo test --locked -p xtervo-render-wgpu --lib --tests -- \
+            --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/wgpu-nightly.log"
+          grep -Ei 'adapter: .*llvmpipe.*backend=Vulkan' "$RUNNER_TEMP/wgpu-nightly.log"
+
+      - name: Build debug app + helpers
+        run: cargo build --locked -p xtervo-app --bin xtervo --bin xwin --bin xclick --bin xkey
+
+      - name: GPU-native e2e
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          export XTERVO_INSTANCE_DIR="$RUNNER_TEMP/xtervo-gpu-inst"
+          install -d -m 700 "$XTERVO_INSTANCE_DIR"
+          export XTERVO_GPU_NATIVE_OUT="$RUNNER_TEMP/gpu-e2e"
+          DISPLAY_NUM=:77 ./scripts/e2e_gpu_native.sh 2>&1 | tee "$RUNNER_TEMP/gpu-e2e.log"
+
+      - name: Multi-window GPU isolation
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          E2E_DISPLAY=:153 E2E_OUT="$RUNNER_TEMP/multi-window-gpu" \
+            ./scripts/e2e_multi_window_gpu.sh 2>&1 | tee "$RUNNER_TEMP/multi-window-gpu.log"
+
+      - name: Compositor transparency (headless sway + grim)
+        run: |
+          set -uo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          export ALPHA_E2E_OUT="$RUNNER_TEMP/compositor-alpha"
+          ./scripts/e2e_compositor_alpha.sh 2>&1 | tee "$RUNNER_TEMP/compositor-alpha.log"
+
+      - name: Build release binary + helpers for GPU soak
+        run: cargo build --locked --release -p xtervo-app --bin xtervo --bin xwin --bin xclick --bin xkey
+
+      - name: 15m GPU-native soak (strict backend proof)
+        run: |
+          set -euo pipefail
+          export XTERVO_INSTANCE_DIR="$RUNNER_TEMP/soak-inst"
+          install -d -m 700 "$XTERVO_INSTANCE_DIR"
+          env -u SLINT_BACKEND -u XTERVO_CPU \
+            XTERVO_GPU=1 XTERVO_GPU_NATIVE=1 \
+            SOAK_EXPECT_BACKEND=gpu-native SOAK_STRICT=1 \
+            SOAK_DISPLAY=:143 SOAK_OUT="$RUNNER_TEMP/soak-gpu" \
+            DURATION=15m BIN="$PWD/target/release/xtervo" \
+            SOAK_XWIN="$PWD/target/release/xwin" \
+            SOAK_XCLICK="$PWD/target/release/xclick" \
+            SOAK_XKEY="$PWD/target/release/xkey" \
+            ./scripts/soak.sh 2>&1 | tee "$RUNNER_TEMP/soak-gpu.log"

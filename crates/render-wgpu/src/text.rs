@@ -24,13 +24,71 @@ use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use xtervo_scene::{DamageRect, PhysicalSize, TextBatch, TextCell};
+use xtervo_scene::{DamageRect, DrawItem, PhysicalSize, Scene, TextBatch, TextCell};
 
 use crate::atlas::{
     discover_font_path, AtlasConfig, AtlasError, AtlasStats, FontMetrics, FontStyle, GlyphAtlas,
     GlyphSlot,
 };
 use crate::{BackendError, FRAME_FORMAT, FRAME_USAGE};
+
+/// Keep only text cells intersecting the **bounding rectangle** of the current
+/// scene damage.
+///
+/// `GpuImageRenderer::render_scene` clears/scissors the bounding rectangle of
+/// all damage rects, so app-side text filtering must use that same rectangle.
+/// Filtering against each disjoint damage rect individually drops cells between
+/// rects; the bbox clear then erases them and they are never redrawn until a
+/// later full frame.
+///
+/// `whole_rows = true` keeps every cell on a row that has any intersecting
+/// cell, so shaped ligature clusters spanning adjacent cells stay grouped.
+pub fn filter_scene_text_to_damage_bounds(
+    scene: &mut Scene,
+    layout: &TextLayout,
+    whole_rows: bool,
+) {
+    if scene.damage.full || scene.damage.rects.is_empty() {
+        return;
+    }
+    let Some(bounds) = scene.damage.bounds().filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let bounds_left = bounds.x as f32;
+    let bounds_top = bounds.y as f32;
+    let bounds_right = (bounds.x + bounds.w) as f32;
+    let bounds_bottom = (bounds.y + bounds.h) as f32;
+    for layer in &mut scene.layers {
+        for item in &mut layer.items {
+            let DrawItem::Text(batch) = item else {
+                continue;
+            };
+            let cell_rect = |cell: &TextCell| {
+                let x = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
+                let y = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
+                let span = if cell.attributes.wide { 2.0 } else { 1.0 };
+                let right = x + layout.cell_width * span;
+                let bottom = y + layout.cell_height;
+                (x, y, right, bottom)
+            };
+            let hit = |cell: &TextCell| {
+                let (x, y, right, bottom) = cell_rect(cell);
+                right > bounds_left && x < bounds_right && bottom > bounds_top && y < bounds_bottom
+            };
+            if whole_rows {
+                let mut rows = std::collections::HashSet::new();
+                for cell in &batch.cells {
+                    if hit(cell) {
+                        rows.insert(cell.row);
+                    }
+                }
+                batch.cells.retain(|cell| rows.contains(&cell.row));
+            } else {
+                batch.cells.retain(hit);
+            }
+        }
+    }
+}
 
 /// Vertex data for a solid rectangle (cell background or underline).
 #[derive(Clone, Copy, Debug, PartialEq)]

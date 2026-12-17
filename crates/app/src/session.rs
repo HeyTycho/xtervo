@@ -1201,8 +1201,7 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
     // 做解析校验；只有解析和 fsync 都成功才原子替换 .bak。这样既避免检查/复制
     // 之间的竞态，也不会在备份 fsync 失败时用可能未落盘的文件替换好备份。
     if path.is_file() {
-        static BACKUP_SEQ: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(0);
+        static BACKUP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let backup = backup_path(path);
         let seq = BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let backup_tmp = backup.with_file_name(format!(
@@ -1555,10 +1554,9 @@ mod tests {
         assert_eq!((cols, rows), (150, 48));
 
         // 旧 v2/v3 快照没有 scale_factor：按 1.0 处理，保持旧行为。
-        let legacy: WindowGeometry = serde_json::from_str(
-            r#"{"x":10,"y":20,"w":800,"h":600,"position_known":true}"#,
-        )
-        .unwrap();
+        let legacy: WindowGeometry =
+            serde_json::from_str(r#"{"x":10,"y":20,"w":800,"h":600,"position_known":true}"#)
+                .unwrap();
         assert_eq!(legacy.scale_factor, 1.0);
         assert_eq!(legacy.logical_size(), Some((800.0, 600.0)));
         let plain = serde_json::to_string(&legacy).unwrap();
@@ -2137,11 +2135,7 @@ mod tests {
         let good_backup = std::fs::read(backup_path(&path)).unwrap();
         std::fs::write(&path, b"{corrupt").unwrap();
         save_v2_to(&path, &third).unwrap();
-        assert_eq!(
-            load_v2_from(&path),
-            Some(third),
-            "新主快照应正常写入"
-        );
+        assert_eq!(load_v2_from(&path), Some(third), "新主快照应正常写入");
         assert_eq!(
             std::fs::read(backup_path(&path)).unwrap(),
             good_backup,
@@ -3077,7 +3071,10 @@ mod tests {
         let blob_b = ScrollbackBlob::encode(&snapshot_b, &mut encode_budget).unwrap();
         let len_a = decoded_json_len(&blob_a);
         let len_b = decoded_json_len(&blob_b);
-        assert!(len_b > 1 && len_b > len_a / 2, "test needs a larger second leaf");
+        assert!(
+            len_b > 1 && len_b > len_a / 2,
+            "test needs a larger second leaf"
+        );
 
         let make_tree = |blob: ScrollbackBlob| {
             let mut tree = leaf(Some("/win"), Some(3));
@@ -3104,21 +3101,13 @@ mod tests {
         // 既不扣成负数也不丢窗口/标签布局。
         let initial = len_a + len_b / 2;
         let mut shared = ScrollbackDecodeBudget::from_remaining_bytes(initial);
-        let first = decode_leaf_scrollbacks(
-            &multi.windows[0].tabs[0].tree,
-            true,
-            &mut shared,
-        );
+        let first = decode_leaf_scrollbacks(&multi.windows[0].tabs[0].tree, true, &mut shared);
         assert_eq!(first[0].as_ref().map(|s| s.history.len()), Some(3));
         assert_eq!(shared.remaining_bytes(), initial - len_a);
         let remaining_before = shared.remaining_bytes();
         assert!(remaining_before > 0 && remaining_before < len_b);
 
-        let second = decode_leaf_scrollbacks(
-            &multi.windows[1].tabs[0].tree,
-            true,
-            &mut shared,
-        );
+        let second = decode_leaf_scrollbacks(&multi.windows[1].tabs[0].tree, true, &mut shared);
         assert_eq!(second, vec![None]);
         assert_eq!(
             shared.remaining_bytes(),
@@ -3140,11 +3129,7 @@ mod tests {
             })
         ));
         assert_eq!(exhausted.remaining_bytes(), 0);
-        let later = decode_leaf_scrollbacks(
-            &multi.windows[1].tabs[0].tree,
-            true,
-            &mut exhausted,
-        );
+        let later = decode_leaf_scrollbacks(&multi.windows[1].tabs[0].tree, true, &mut exhausted);
         assert_eq!(later, vec![None]);
     }
 

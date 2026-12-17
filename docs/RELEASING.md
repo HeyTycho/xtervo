@@ -141,11 +141,25 @@ git tag -s v0.6.0 -m "xtervo 0.6.0"
 2. 跑完整门禁：
 
 ```bash
-cargo test --workspace --locked
-./scripts/e2e_all.sh   # 如存在；否则按 RETEST_CHECKLIST 的 e2e 列表
-DURATION=2m ./scripts/soak.sh
-# 大型改动/渲染/终端核心：15m；发布候选：30m
+# 完整门禁说明/原则/嵌套关系见 docs/TEST_GATES.md
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+export WGPU_BACKEND=vulkan SLINT_SCALE_FACTOR=1 SLINT_WGPU_CPU=1
+export XTERVO_TEST_STRICT_FONTS=1 XTERVO_TEST_STRICT_GPU=1
+cargo test --workspace --locked -- --test-threads=1
+cargo build --locked -p xtervo-app --bin xtervo --bin xwin --bin xclick --bin xkey
+DISPLAY_NUM=:77 ./scripts/e2e_gpu_native.sh
+E2E_DISPLAY=:290 ./scripts/e2e_tab_tearoff.sh
+E2E_DISPLAY=:153 ./scripts/e2e_multi_window_gpu.sh
+./scripts/e2e_compositor_alpha.sh   # headless sway+grim；缺工具直接失败
+SOAK_EXPECT_BACKEND=gpu-native SOAK_STRICT=1 DURATION=2m \
+  XTERVO_GPU=1 XTERVO_GPU_NATIVE=1 ./scripts/soak.sh
+# 大型改动/渲染/终端核心：15m；发布候选：30m（Release workflow package-gate 强制 30m）
 ```
+
+打 tag 后 Release workflow 的嵌套门禁：
+`gate-tests + gate-compositor → build（打包/校验和/SHA 记录）→ package-gate
+（下载产物并核对哈希；对打包后的二进制跑 GPU e2e + 合成器透明 + 30m GPU-native
+soak）→ publish`；任一 gate 失败或哈希不一致都不会上传 GitHub Release 资产。
 
 3. 更新 `CHANGELOG.md`，把 `Unreleased` 收到版本号下。
 4. 更新 `docs/RETEST_CHECKLIST.md` 的预期版本与已知限制。

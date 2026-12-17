@@ -1135,7 +1135,10 @@ impl ColorFontSource {
     fn bytes(&mut self) -> Option<&[u8]> {
         if !self.checked {
             self.checked = true;
-            let bytes = self.path.as_deref().and_then(|path| std::fs::read(path).ok());
+            let bytes = self
+                .path
+                .as_deref()
+                .and_then(|path| std::fs::read(path).ok());
             if let Some(bytes) = bytes {
                 if let Some(formats) = color::color_font_formats(&bytes, self.index) {
                     self.formats = Some(formats);
@@ -1493,8 +1496,8 @@ impl GlyphAtlas {
         let source = source.as_ref();
         // Retain the bytes only for shaping/color; disabled paths stay lean.
         let shape_bytes = config.ligatures.then(|| bytes.clone());
-        let color_bytes = (config.color_emoji && color::has_color_support(&bytes, 0))
-            .then(|| bytes.clone());
+        let color_bytes =
+            (config.color_emoji && color::has_color_support(&bytes, 0)).then(|| bytes.clone());
         let regular = Font::from_bytes(bytes, FontSettings::default()).map_err(|message| {
             AtlasError::FontParse {
                 path: source.to_path_buf(),
@@ -2105,20 +2108,14 @@ impl GlyphAtlas {
             return None;
         }
 
-        let mut selected: Option<(
-            color::ColorGlyphImage,
-            color::ColorGlyphFormat,
-            usize,
-        )> = None;
+        let mut selected: Option<(color::ColorGlyphImage, color::ColorGlyphFormat, usize)> = None;
         for (source_index, source) in self.color_fonts.iter_mut().enumerate() {
             let index = source.index;
             let outcome = {
                 let Some(bytes) = source.bytes() else {
                     continue;
                 };
-                color::rasterize_color_glyph_with_format(
-                    bytes, index, ch, span, cell_w, cell_h,
-                )
+                color::rasterize_color_glyph_with_format(bytes, index, ch, span, cell_w, cell_h)
             };
             if let Some((found, format)) = outcome {
                 source.hits += 1;
@@ -2170,7 +2167,10 @@ impl GlyphAtlas {
             self.color_serial = self.color_serial.wrapping_add(1);
         }
         let queue = self.queue.clone();
-        let atlas = self.color_atlas.as_mut().expect("color atlas created above");
+        let atlas = self
+            .color_atlas
+            .as_mut()
+            .expect("color atlas created above");
         let allocation = match atlas.allocator.allocate(w, h) {
             Ok(allocation) => allocation,
             Err(AllocError::Full) => {
