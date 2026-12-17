@@ -272,7 +272,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
 - `python3 scripts/check_doc_links.py`：broken=0；`check_docs_counts.py`：PASS
 - `cargo fmt --all -- --check`：PASS
 - `cargo test --workspace --locked --offline -- --test-threads=1`：全绿
-  （app **891 passed / 2 ignored**；core 193；render-wgpu lib 46；
+  （app **892 passed / 2 ignored**；core 193；render-wgpu lib 46；
   gpu_color_font_env 1；gpu_images 10 + 1 ignored；gpu_text 38；scene 13+12；
   graphics/render/diagnostics 等其余套件均 0 failed）
 - `e2e_gpu_native.sh`（llvmpipe）：**PASS**

@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_BACKEND: vulkan
       SLINT_SCALE_FACTOR: "1"
       SLINT_WGPU_CPU: "1"
@@ -54,6 +53,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: nightly-render-gpu
+
+      - name: Resolve Vulkan ICD
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -r "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
 
       - name: Render-wgpu contracts (extended serial run)
         run: |

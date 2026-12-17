@@ -11320,9 +11320,77 @@ fn sync_terminal_focus(st: &mut AppState, window_focused: bool) {
     }
 }
 
-/// 关闭前是否需要确认：开着开关且不止一个会话时弹窗，避免误关杀掉一堆 shell。
-fn needs_close_confirm(tabs: usize, panes: usize, enabled: bool) -> bool {
-    enabled && (tabs > 1 || panes > 1)
+/// 关闭前是否需要确认：开着开关且不止一个会话，或检测到正在运行的终端进程时
+/// 弹窗，避免误关杀掉 shell/正在执行的命令。
+fn needs_close_confirm(tabs: usize, panes: usize, enabled: bool, running_processes: usize) -> bool {
+    enabled && (tabs > 1 || panes > 1 || running_processes > 0)
+}
+
+/// Linux：判断 `pid` 是否有仍存活的直接子进程，或前台进程组是否已交给子命令。
+/// 仅用于关闭确认这种低频操作，直接扫描 `/proc` 即可，不引入平台依赖。
+#[cfg(target_os = "linux")]
+fn pid_has_running_process(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if let Ok(rd) = std::fs::read_dir("/proc") {
+        for entry in rd.flatten() {
+            let Some(candidate) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if candidate == pid {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some(end) = stat.rfind(')') else { continue };
+            let mut fields = stat[end + 1..].split_whitespace();
+            let _state = fields.next();
+            if let Some(ppid) = fields.next().and_then(|v| v.parse::<u32>().ok()) {
+                if ppid == pid {
+                    return true;
+                }
+            }
+        }
+    }
+    // 没有直接子进程时，检查 shell 自己的 stat：tpgid 与 pgrp 不同说明前台
+    // 已经切给某个命令（适用于 exec/子进程快速切换的窗口）。
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if let Some(end) = stat.rfind(')') {
+            let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
+            // fields[0]=state, [1]=ppid, [2]=pgrp, [3]=session, [4]=tty_nr, [5]=tpgid
+            if let (Some(pgrp), Some(tpgid)) = (
+                fields.get(2).and_then(|v| v.parse::<u32>().ok()),
+                fields.get(5).and_then(|v| v.parse::<u32>().ok()),
+            ) {
+                if tpgid != 0 && tpgid != pgrp {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_has_running_process(_pid: u32) -> bool {
+    false
+}
+
+/// 当前窗口所有 pane 中正在运行命令/子进程的数量（去重 pane 级别）。
+fn running_process_count(st: &AppState) -> usize {
+    st.panes
+        .values()
+        .filter(|rt| {
+            rt.shell.phase == ShellPhase::Output
+                || rt.handle.pid().is_some_and(pid_has_running_process)
+        })
+        .count()
 }
 
 /// 关闭确认弹窗里列出的会话名（UI-WIN-008）。
@@ -11404,16 +11472,25 @@ fn request_close(st: &mut AppState) {
     let tabs = st.ws.tabs.len();
     let panes: usize = st.ws.tabs.iter().map(|t| t.panes().len()).sum();
     let window_id = st.window_id;
+    let running = running_process_count(st);
     eprintln!(
-        "[ui] close requested: window={window_id} tabs={tabs} panes={panes} confirm={}",
+        "[ui] close requested: window={window_id} tabs={tabs} panes={panes} running={running} confirm={}",
         st.cfg.borrow().confirm_close
     );
-    if needs_close_confirm(tabs, panes, st.cfg.borrow().confirm_close) {
-        let text = if runtime::window_count() > 1 {
+    if needs_close_confirm(tabs, panes, st.cfg.borrow().confirm_close, running) {
+        let mut text = if runtime::window_count() > 1 {
             format!("将结束该窗口的 {tabs} 个标签、{panes} 个终端会话（其它窗口保留）。")
         } else {
             format!("将结束 {tabs} 个标签、{panes} 个终端会话，子进程会被终止。")
         };
+        if running > 0 {
+            text.push(' ');
+            text.push_str(&if app_lang(st) == "zh" {
+                format!("检测到 {running} 个正在运行的终端进程。")
+            } else {
+                format!("{running} running terminal process(es) detected.")
+            });
+        }
         // 列出具体会话名，用户能确认自己关的是哪几个 shell（多窗格的 Tab 标数量）。
         let sessions: Vec<(String, usize)> = st
             .ws
@@ -15763,20 +15840,10 @@ fn install_native_window_events(ui: &MainWindow, window_id: WindowId) {
                 });
             }
             winit::event::WindowEvent::CloseRequested => {
-                // 多窗口：关闭 B 只销毁 B 的 PTY/UI/GPU surface，A 继续运行。
-                // close_window_now 会立即保存剩余窗口布局；最后一个显式退出，
-                // 让主流程完成最终 save + mark_clean。
-                if runtime::window_count() > 1 {
-                    eprintln!("[ui] {window_id} close requested（多窗口，保留其它窗口）");
-                    close_window_now(window_id, "wm-close");
-                } else {
-                    eprintln!("[ui] {window_id} close requested（最后一个窗口，退出）");
-                    if let Some(ui) = weak.upgrade() {
-                        let _ = ui.hide();
-                    }
-                    let _ = slint::quit_event_loop();
-                }
-                return EventResult::Propagate;
+                // WM/OS 关闭按钮必须与 Slint 关闭按钮走同一条确认路径：否则
+                // confirm_close 会被完全绕过，多会话/运行中进程直接被杀。
+                runtime::with_window(window_id, |st| request_close(st));
+                return EventResult::PreventDefault;
             }
             winit::event::WindowEvent::ScaleFactorChanged { .. } => {
                 // DPR 变化后逻辑尺寸可能还没更新；强制按新 scale 重发 spot。
@@ -25649,13 +25716,41 @@ mod tests {
 
     #[test]
     fn close_confirm_policy() {
-        // 单标签单 pane：直接关，不打扰
-        assert!(!needs_close_confirm(1, 1, true));
+        // 单标签单 pane 且无运行进程：直接关，不打扰
+        assert!(!needs_close_confirm(1, 1, true, 0));
+        // 单标签单 pane 但检测到正在运行的进程：确认
+        assert!(needs_close_confirm(1, 1, true, 1));
         // 多标签或多 pane：确认
-        assert!(needs_close_confirm(2, 2, true));
-        assert!(needs_close_confirm(1, 3, true));
+        assert!(needs_close_confirm(2, 2, true, 0));
+        assert!(needs_close_confirm(1, 3, true, 0));
         // 用户在配置里关掉确认
-        assert!(!needs_close_confirm(5, 9, false));
+        assert!(!needs_close_confirm(5, 9, false, 3));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pid_has_running_process_detects_child() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 3; true"])
+            .spawn()
+            .expect("spawn test shell");
+        let pid = child.id();
+        let mut seen = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if pid_has_running_process(pid) {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            seen,
+            "shell with running sleep child must be reported as running"
+        );
+        assert!(!pid_has_running_process(u32::MAX));
     }
 
     #[test]

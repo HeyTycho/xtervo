@@ -134,24 +134,32 @@ DISPLAY="$display" xdpyinfo >/dev/null 2>&1 || {
 run_app() {
     local mode="$1"
     shift
-    mkdir -p "$out/$mode"
+    mkdir -p "$out/$mode" "$out/$mode/runtime" "$out/$mode/state"
+    chmod 700 "$out/$mode/runtime"
     local cpu_adapter=()
     if [ "${XTERVO_E2E_FORCE_CPU_ADAPTER:-1}" != "0" ]; then
         cpu_adapter=(SLINT_WGPU_CPU=1)
     fi
+    set +e
     env -u SLINT_BACKEND -u XTERVO_GPU -u XTERVO_GPU_NATIVE -u SLINT_WGPU_CPU \
         DISPLAY="$display" "${cpu_adapter[@]}" \
         XTERVO_CONFIG="$out/config/cfg-$mode.toml" \
         XTERVO_LOG_DIR="$out/$mode" \
+        XTERVO_SINGLE_INSTANCE=0 \
+        XTERVO_SESSION="$out/$mode/session.json" \
         XDG_CONFIG_HOME="$out/config" \
         XDG_DATA_HOME="$out/config" \
         XDG_CACHE_HOME="$out/cache" \
+        XDG_RUNTIME_DIR="$out/$mode/runtime" \
+        XDG_STATE_HOME="$out/$mode/state" \
         "$@" \
         timeout 60 "$bin" --shell "$out/fixture.sh" --cols 80 --rows 24 \
         --title "gpu-native-$mode" >"$out/$mode/app.log" 2>&1
     local rc=$?
+    set -e
     if [[ $rc -ne 0 ]]; then
-        echo "app mode=$mode exited rc=$rc; see $out/$mode/app.log" >&2
+        echo "app mode=$mode exited rc=$rc; app.log tail:" >&2
+        tail -60 "$out/$mode/app.log" >&2 || true
         exit 4
     fi
 }

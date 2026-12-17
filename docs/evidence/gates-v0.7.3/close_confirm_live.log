@@ -1,0 +1,2 @@
+[ui] close requested: window=window-1 tabs=1 panes=1 running=1 confirm=true
+[ui] close confirm: window=window-1 tabs=1 panes=1 names=["Terminal 1"]

@@ -16,6 +16,18 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
   统一为线性 Path；新增 `scripts/check_settings_icons.py`（接入 CI）防止卡片
   漏配或重复图标回归。
 
+### Fixed
+
+- 窗口关闭确认：WM/OS 窗口关闭事件（`WindowEvent::CloseRequested`）现在与
+  Slint 关闭按钮走同一 `request_close` 路径，不再绕过 `confirm_close`；单 Tab/
+  单 pane 在检测到运行中子进程或 OSC 133 `Output` 阶段时也会弹出确认并列出
+  会话；`confirm_close = false` 保持直接关闭。
+- 发布门禁环境：Ubuntu 24.04 runner 动态解析 lavapipe ICD（`lvp_icd.json`，
+  22.04 为 `lvp_icd.x86_64.json`）；`e2e_gpu_native.sh` 为每个模式隔离
+  `XDG_RUNTIME_DIR/XDG_STATE_HOME` 并设置 `XTERVO_SINGLE_INSTANCE=0`，应用
+  非零退出时打印 app.log 尾部；CI/Release 失败步骤输出 `::error` 摘要便于
+  无日志权限时定位。
+
 ### Tests / Gates
 
 - 新增 `docs/TEST_GATES.md`：梳理 L0–L4 门禁嵌套关系、每道门禁测试内容、测试

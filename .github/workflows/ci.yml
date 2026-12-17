@@ -61,7 +61,6 @@ jobs:
     env:
       XTERVO_TEST_STRICT_FONTS: "1"
       XTERVO_TEST_STRICT_GPU: "1"
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_BACKEND: vulkan
       SLINT_SCALE_FACTOR: "1"
       SLINT_WGPU_CPU: "1"
@@ -94,6 +93,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: test-${{ matrix.os }}
+
+      - name: Resolve Vulkan ICD
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -r "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
 
       - name: Verify required test fonts and Vulkan ICD
         run: |
@@ -133,7 +138,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_BACKEND: vulkan
       SLINT_SCALE_FACTOR: "1"
       SLINT_WGPU_CPU: "1"
@@ -163,6 +167,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: render-contracts
+
+      - name: Resolve Vulkan ICD
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -r "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
 
       - name: Verify deterministic GPU/font environment
         run: |
@@ -199,7 +209,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_BACKEND: vulkan
       SLINT_SCALE_FACTOR: "1"
       SLINT_WGPU_CPU: "1"
@@ -229,18 +238,34 @@ jobs:
         with:
           shared-key: gpu-xvfb
 
+      - name: Resolve Vulkan ICD
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -r "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+
       - name: Build debug app + X11 helpers
         run: cargo build --locked -p xtervo-app --bin xtervo --bin xwin --bin xclick --bin xkey
 
       - name: Run enhanced GPU-native e2e (sparse updates, opacity matrix, background image)
         run: |
-          set -euo pipefail
+          set -uo pipefail
           test -r "$VK_ICD_FILENAMES"
           export XTERVO_BIN="$PWD/target/debug/xtervo"
           export XTERVO_INSTANCE_DIR="$RUNNER_TEMP/xtervo-gpu-inst"
           install -d -m 700 "$XTERVO_INSTANCE_DIR"
           export XTERVO_GPU_NATIVE_OUT="$RUNNER_TEMP/gpu-e2e"
           DISPLAY_NUM=:77 ./scripts/e2e_gpu_native.sh 2>&1 | tee "$RUNNER_TEMP/gpu-e2e.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            tail -80 "$RUNNER_TEMP/gpu-e2e.log" || true
+            for f in "$XTERVO_GPU_NATIVE_OUT"/*/app.log; do
+              [ -f "$f" ] && { echo "===== $f"; tail -60 "$f"; }
+            done
+            msg=$(tail -20 "$RUNNER_TEMP/gpu-e2e.log" | tr '\n' ' ' | cut -c1-1000)
+            echo "::error title=GPU e2e failed (rc=$rc)::$msg"
+            exit "$rc"
+          fi
           grep -Ei 'adapter=.*llvmpipe.*backend=Vulkan' \
             "$XTERVO_GPU_NATIVE_OUT/gpu/app.log"
 
