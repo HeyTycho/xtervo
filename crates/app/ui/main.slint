@@ -2840,6 +2840,8 @@ export component MainWindow inherits Window {
     property <length> drag-start: 0px;
     property <length> drag-start-y: 0px;
     property <bool> drag-active: false;
+    /// 指针已离开源窗口：Rust 接管独立预览浮窗，隐藏窗口内 ghost。
+    in-out property <bool> drag-external: false;
     /// 一次拖拽只尝试一次原生 Wayland 跨窗口 DnD（失败/非 Wayland 退回旧逻辑）。
     property <bool> drag-native-tried: false;
     property <length> drag-win-x: 0px;
@@ -2855,7 +2857,8 @@ export component MainWindow inherits Window {
     in property <int> pinned-count: 0;
     // 第 4 个参数：释放点是否在窗口外（Wayland 近似 tear-off 用；X11 忽略）。
     callback tab-reorder(int, length, length, bool);
-    callback tab-drag-move(int, length, length);
+    // 第 4 个参数：指针当前是否在源窗口外（X11 独立预览浮窗 / Wayland 近似用）。
+    callback tab-drag-move(int, length, length, bool);
     /// 指针离开窗口时尝试启动原生 Wayland DnD；返回 true 表示已接管拖拽。
     callback tab-drag-native(int) -> bool;
     callback tab-drag-cancelled();
@@ -3082,6 +3085,7 @@ export component MainWindow inherits Window {
         if (root.drag-tab >= 0 || root.drag-active) {
             root.drag-tab = -1;
             root.drag-active = false;
+            root.drag-external = false;
             root.drag-native-tried = false;
             root.drop-index = -1;
             root.drop-gap = -1;
@@ -3801,6 +3805,7 @@ export component MainWindow inherits Window {
                                     root.drag-title = tab.title;
                                     root.drag-pinned = tab.pinned;
                                     root.drag-active = false;
+                                    root.drag-external = false;
                                     root.drag-native-tried = false;
                                     root.drop-index = -1;
                                     root.drop-gap = -1;
@@ -3834,7 +3839,8 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         // Rust 只算落点并写 3 个标量属性，不重建 Tab 模型。
-                                        root.tab-drag-move(i, root.drag-x, root.drag-strip-w);
+                                        // outside 交给 Rust 决定是否弹 X11 独立预览浮窗。
+                                        root.tab-drag-move(i, root.drag-x, root.drag-strip-w, outside);
                                         return EventResult.accept;
                                     }
                                     return EventResult.accept;
@@ -3851,6 +3857,7 @@ export component MainWindow inherits Window {
                                         || up-win-x > root.width || up-win-y > root.height;
                                     root.drag-tab = -1;
                                     root.drag-active = false;
+                                    root.drag-external = false;
                                     root.drag-native-tried = false;
                                     root.drop-index = -1;
                                     root.drop-gap = -1;
@@ -12234,7 +12241,7 @@ export component MainWindow inherits Window {
     // ---------------- Tab 拖拽 ghost ----------------
     // 半透明 Tab 副本跟随鼠标；只是普通 Rectangle 覆盖层，不挂 TouchArea，
     // 不抢指针事件，也不改动 Tab 模型/布局。
-    if root.drag-active : Rectangle {
+    if root.drag-active && !root.drag-external : Rectangle {
         width: Math.max(52px, root.drag-w);
         height: 22px;
         x: Math.max(4px, Math.min(root.drag-win-x - self.width / 2, root.width - self.width - 4px));

@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod config_watch;
 mod diag;
+mod drag_preview;
 mod feedback;
 mod glyph;
 mod gpu_native;
@@ -5973,6 +5974,85 @@ fn window_id_for_xid(xid: u32) -> Option<WindowId> {
         }
     }
     None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerDropTarget {
+    Source,
+    Window(WindowId),
+    Outside,
+}
+
+/// 根据根指针坐标命中当前进程的 xtervo 窗口（按窗口几何，不依赖 XQueryPointer
+/// 的顶层 child）：拖拽预览浮窗本身是 override-redirect 窗口，位于指针下，
+/// 用几何判断才能穿透它正确识别源窗口/目标窗口。失败时返回 None 供旧路径回落。
+fn x11_pointer_drop_target(source: WindowId) -> Option<PointerDropTarget> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+
+    let (conn, screen) = xconn::connect().ok()?;
+    let root = conn.setup().roots[screen].root;
+    let ptr = conn.query_pointer(root).ok()?.reply().ok()?;
+    if !ptr.same_screen {
+        return None;
+    }
+    let (px, py) = (ptr.root_x as i32, ptr.root_y as i32);
+    let ids: Vec<WindowId> = runtime::registry()
+        .map(|reg| reg.borrow().runtimes().iter().map(|rt| rt.id).collect())
+        .unwrap_or_default();
+    let mut source_inside = false;
+    let mut target = None;
+    for id in ids {
+        let Some(xid) = window_x11_id_for(id) else {
+            continue;
+        };
+        let attrs = match conn
+            .get_window_attributes(xid)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            Some(attrs) => attrs,
+            None => continue,
+        };
+        if attrs.map_state != MapState::VIEWABLE {
+            continue;
+        }
+        let geom = match conn
+            .get_geometry(xid)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            Some(geom) => geom,
+            None => continue,
+        };
+        let trans = match conn
+            .translate_coordinates(xid, root, 0, 0)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            Some(trans) => trans,
+            None => continue,
+        };
+        let (x0, y0) = (trans.dst_x as i32, trans.dst_y as i32);
+        if px >= x0
+            && px < x0 + geom.width as i32
+            && py >= y0
+            && py < y0 + geom.height as i32
+        {
+            if id == source {
+                source_inside = true;
+            } else {
+                target = Some(id);
+            }
+        }
+    }
+    if source_inside {
+        Some(PointerDropTarget::Source)
+    } else if let Some(target) = target {
+        Some(PointerDropTarget::Window(target))
+    } else {
+        Some(PointerDropTarget::Outside)
+    }
 }
 
 /// 拖入已有窗口：延后到当前 `with_window` 借用退出后执行迁移。
@@ -21787,11 +21867,13 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     ui.on_tab_reorder(move |from, drag_x, strip_w, released_outside| {
+        drag_preview::hide();
         runtime::with_window(window_id, |st| {
             let n = st.ws.tabs.len();
             st.ui.set_drop_index(-1);
             st.ui.set_drop_gap(-1);
             st.ui.set_drop_valid(false);
+            st.ui.set_drag_external(false);
             if from < 0 {
                 return;
             }
@@ -21826,32 +21908,47 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     );
                 }
             }
-            // 跨窗口使用 X11 指针下的真实窗口判定，而不是标签内容宽度：
+            // 跨窗口使用 X11 根指针 + xtervo 窗口几何判定（不被独立预览浮窗遮挡）：
             // 拖到源窗口右侧空白处仍应排序；拖到另一窗口/窗口外才迁移。
-            if let Some(source_xid) = window_x11_id_for(source) {
-                let under = xconn::window_under_pointer();
-                if let Some(target) = under.and_then(window_id_for_xid).filter(|t| *t != source) {
+            let x11_target = window_x11_id_for(source).map(|source_xid| {
+                match x11_pointer_drop_target(source) {
+                    Some(target) => target,
+                    None => {
+                        // X11 连接失败时的旧路径回落。
+                        let under = xconn::window_under_pointer();
+                        if let Some(target) =
+                            under.and_then(window_id_for_xid).filter(|t| *t != source)
+                        {
+                            PointerDropTarget::Window(target)
+                        } else if under == Some(source_xid) {
+                            PointerDropTarget::Source
+                        } else {
+                            PointerDropTarget::Outside
+                        }
+                    }
+                }
+            });
+            if let Some(PointerDropTarget::Window(target)) = x11_target {
+                let tab_key = st.ws.tabs[from].tab_key;
+                eprintln!(
+                    "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
+                );
+                move_tab_to_existing_window(source, target, tab_key);
+                return;
+            }
+            if x11_target == Some(PointerDropTarget::Outside) {
+                if st.ws.tabs.len() >= 2 {
                     let tab_key = st.ws.tabs[from].tab_key;
                     eprintln!(
-                        "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
+                        "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
                     );
-                    move_tab_to_existing_window(source, target, tab_key);
-                    return;
+                    move_tab_to_new_window(source, tab_key);
+                } else {
+                    eprintln!(
+                        "[ui] tab drop outside ignored: last tab (from={from} tabs={n})"
+                    );
                 }
-                if under != Some(source_xid) {
-                    if st.ws.tabs.len() >= 2 {
-                        let tab_key = st.ws.tabs[from].tab_key;
-                        eprintln!(
-                            "[ui] tab tear-off from={from} x={drag_x:.1} strip={strip_w:.1}"
-                        );
-                        move_tab_to_new_window(source, tab_key);
-                    } else {
-                        eprintln!(
-                            "[ui] tab drop outside ignored: last tab (from={from} tabs={n})"
-                        );
-                    }
-                    return;
-                }
+                return;
             }
             let target =
                 Some(drag_target(drag_x, strip_w, n)).filter(|target| *target != from);
@@ -21868,13 +21965,15 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     // 拖拽过程中只更新落点属性；不重建 Tab 模型/TouchArea，避免每帧重排。
-    ui.on_tab_drag_move(move |from, drag_x, strip_w| {
+    ui.on_tab_drag_move(move |from, drag_x, strip_w, outside| {
         runtime::with_window(window_id, |st| {
             let n = st.ws.tabs.len();
             if from < 0 || from as usize >= n {
                 st.ui.set_drop_index(-1);
                 st.ui.set_drop_gap(-1);
                 st.ui.set_drop_valid(false);
+                drag_preview::hide();
+                st.ui.set_drag_external(false);
                 return;
             }
             let from = from as usize;
@@ -21893,6 +21992,34 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     target.map(|t| t.to_string()).unwrap_or_else(|| "blocked".into())
                 );
             }
+            // X11：指针离开源窗口立即显示独立预览浮窗（可跨出源窗口跟随根指针）；
+            // 回到源窗口或 Wayland 走窗口内 ghost/原生 DnD。
+            let external = outside && platform::backend() == platform::UiBackend::X11;
+            if external {
+                let drop_target = x11_pointer_drop_target(st.window_id)
+                    .unwrap_or(PointerDropTarget::Outside);
+                if matches!(drop_target, PointerDropTarget::Source) {
+                    drag_preview::hide();
+                    st.ui.set_drag_external(false);
+                } else {
+                    let mode = match drop_target {
+                        PointerDropTarget::Window(_) => drag_preview::DragPreviewMode::Merge,
+                        _ if n >= 2 => drag_preview::DragPreviewMode::TearOff,
+                        _ => drag_preview::DragPreviewMode::NeedOtherWindow,
+                    };
+                    let title = st
+                        .ws
+                        .tabs
+                        .get(from)
+                        .map(|tab| tab.title.clone())
+                        .unwrap_or_default();
+                    drag_preview::update(&title, mode, app_lang(st) == "zh");
+                    st.ui.set_drag_external(true);
+                }
+            } else {
+                drag_preview::hide();
+                st.ui.set_drag_external(false);
+            }
         });
     });
 
@@ -21902,10 +22029,12 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     ui.on_tab_drag_cancelled(move || {
+        drag_preview::hide();
         runtime::with_window(window_id, |st| {
             st.ui.set_drop_index(-1);
             st.ui.set_drop_gap(-1);
             st.ui.set_drop_valid(false);
+            st.ui.set_drag_external(false);
         });
         eprintln!("[ui] tab drag cancelled");
     });
