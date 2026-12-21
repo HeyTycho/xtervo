@@ -33,6 +33,7 @@ export XTERVO_CONFIG=$OUT/cfg.toml XTERVO_LOG_DIR=$OUT/logs XTERVO_INSTANCE_DIR=
 export XTERVO_DIAG_SOCKET=$OUT/live.sock XTERVO_DIAG_TOKEN=t XTERVO_DIAG_ALLOW_WRITE=1 XTERVO_DIAG_ALLOW_DESTRUCTIVE=1
 export XTERVO_SINGLE_INSTANCE=0 XTERVO_SESSION=$OUT/session.json XTERVO_PROFILES=$OUT/profiles.toml
 export SLINT_BACKEND=winit-software XMODIFIERS=@im=none
+export OUT_DIR="$OUT"
 "$XVFB" $D -screen 0 1900x1000x24 -ac -nolisten tcp >"$OUT/xvfb.log" 2>&1 & XP=$!
 for _ in $(seq 1 100); do DISPLAY=$D xdpyinfo >/dev/null 2>&1 && break; sleep .05; done
 OB=$ROOT/.perf/openbox/usr/bin/openbox
