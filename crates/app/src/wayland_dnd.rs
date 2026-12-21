@@ -355,7 +355,7 @@ fn handle_drop(target: WindowId, data: &[u8], x: f64, y: f64, source_drag_id: u6
         "[dnd] drop target={target} source={source} tab_key={} x={x:.1} y={y:.1}",
         payload.tab_key
     );
-    match crate::move_tab_to_window(source, target, payload.tab_key, false) {
+    match crate::move_tab_to_window(source, target, payload.tab_key, false, None) {
         Ok(()) => eprintln!(
             "[dnd] moved tab_key={} source={source} → target={target}",
             payload.tab_key

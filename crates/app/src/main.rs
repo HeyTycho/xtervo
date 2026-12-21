@@ -5932,7 +5932,7 @@ fn move_tab_to_new_window(source: WindowId, tab_key: i32) {
         PENDING.store(false, Ordering::Release);
         match secondary::create_inproc_window_empty() {
             Ok(target) => {
-                if let Err(error) = move_tab_to_window(source, target, tab_key, true) {
+                if let Err(error) = move_tab_to_window(source, target, tab_key, true, None) {
                     eprintln!("[ui] move tab to new window failed: {error}");
                     // 空初始化窗口没有用户会话；迁移被拒绝时不要留下空窗/timer。
                     close_window_now(target, "move-rejected");
@@ -5983,10 +5983,19 @@ enum PointerDropTarget {
     Outside,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PointerDropInfo {
+    target: PointerDropTarget,
+    px: i32,
+    py: i32,
+    /// 命中目标窗口时的根窗口矩形 (x, y, w, h)。
+    target_rect: Option<(i32, i32, u32, u32)>,
+}
+
 /// 根据根指针坐标命中当前进程的 xtervo 窗口（按窗口几何，不依赖 XQueryPointer
 /// 的顶层 child）：拖拽预览浮窗本身是 override-redirect 窗口，位于指针下，
 /// 用几何判断才能穿透它正确识别源窗口/目标窗口。失败时返回 None 供旧路径回落。
-fn x11_pointer_drop_target(source: WindowId) -> Option<PointerDropTarget> {
+fn x11_pointer_drop_info(source: WindowId) -> Option<PointerDropInfo> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
 
@@ -6002,6 +6011,7 @@ fn x11_pointer_drop_target(source: WindowId) -> Option<PointerDropTarget> {
         .unwrap_or_default();
     let mut source_inside = false;
     let mut target = None;
+    let mut target_rect = None;
     for id in ids {
         let Some(xid) = window_x11_id_for(id) else {
             continue;
@@ -6034,31 +6044,121 @@ fn x11_pointer_drop_target(source: WindowId) -> Option<PointerDropTarget> {
             None => continue,
         };
         let (x0, y0) = (trans.dst_x as i32, trans.dst_y as i32);
-        if px >= x0
-            && px < x0 + geom.width as i32
-            && py >= y0
-            && py < y0 + geom.height as i32
-        {
+        if px >= x0 && px < x0 + geom.width as i32 && py >= y0 && py < y0 + geom.height as i32 {
             if id == source {
                 source_inside = true;
             } else {
                 target = Some(id);
+                target_rect = Some((x0, y0, geom.width as u32, geom.height as u32));
             }
         }
     }
-    if source_inside {
-        Some(PointerDropTarget::Source)
+    let target = if source_inside {
+        PointerDropTarget::Source
     } else if let Some(target) = target {
-        Some(PointerDropTarget::Window(target))
+        PointerDropTarget::Window(target)
     } else {
-        Some(PointerDropTarget::Outside)
+        PointerDropTarget::Outside
+    };
+    Some(PointerDropInfo {
+        target,
+        px,
+        py,
+        target_rect: if matches!(target, PointerDropTarget::Window(_)) {
+            target_rect
+        } else {
+            None
+        },
+    })
+}
+
+fn x11_pointer_drop_target(source: WindowId) -> Option<PointerDropTarget> {
+    x11_pointer_drop_info(source).map(|info| info.target)
+}
+
+static EXTERNAL_DROP_HOVER: std::sync::Mutex<Option<WindowId>> = std::sync::Mutex::new(None);
+static TAB_DRAG_CURSOR_FORCED: AtomicBool = AtomicBool::new(false);
+
+/// Tab 拖拽跨出源窗口时，Slint/winit 的光标更新可能把系统指针切成文本 I-beam
+/// （外观像两个变形的小三角箭头）。我们在拖拽期间显式恢复默认箭头，并在事件
+/// 循环下一拍再覆盖一次，确保不被同一事件里的 Slint 光标更新写回。
+fn schedule_tab_drag_default_cursor(ui: &MainWindow) {
+    let force = |ui: &MainWindow| {
+        let _ = ui
+            .window()
+            .with_winit_window(|w| w.set_cursor(winit::window::CursorIcon::Default));
+    };
+    force(ui);
+    let weak = ui.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak.upgrade() {
+            let _ = ui
+                .window()
+                .with_winit_window(|w| w.set_cursor(winit::window::CursorIcon::Default));
+        }
+    });
+}
+
+/// 清除目标窗口上的跨窗口插入线状态（切换目标/移回源窗/松手/取消时）。
+fn clear_external_drop_hover() {
+    let prev = EXTERNAL_DROP_HOVER
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    if let Some(id) = prev {
+        runtime::with_window(id, |st| {
+            if st.ui.get_external_drop_active() || st.ui.get_external_drop_gap() >= 0 {
+                st.ui.set_external_drop_active(false);
+                st.ui.set_external_drop_x(-1.0);
+                st.ui.set_external_drop_y(-1.0);
+                st.ui.set_external_drop_gap(-1);
+            }
+        });
     }
 }
 
+/// 把根指针坐标换算成目标窗口本地逻辑坐标并写入 Slint；目标窗口据此按实际
+/// Tab 槽位计算插入 gap（左右半区 → 左/右竖线），松手时读回 gap 插入。
+fn set_external_drop_hover(target: WindowId, rect: (i32, i32, u32, u32), px: i32, py: i32) {
+    let prev = EXTERNAL_DROP_HOVER
+        .lock()
+        .ok()
+        .map(|guard| *guard)
+        .unwrap_or(None);
+    if prev != Some(target) {
+        clear_external_drop_hover();
+        if let Ok(mut guard) = EXTERNAL_DROP_HOVER.lock() {
+            *guard = Some(target);
+        }
+    }
+    runtime::with_window(target, |st| {
+        let scale = st.ui.window().scale_factor();
+        let scale = if scale.is_finite() && scale > 0.1 {
+            scale
+        } else {
+            1.0
+        };
+        let local_x = (px - rect.0) as f32 / scale;
+        let local_y = (py - rect.1) as f32 / scale;
+        let already_active = st.ui.get_external_drop_active();
+        st.ui.set_external_drop_x(local_x);
+        st.ui.set_external_drop_y(local_y);
+        if !already_active {
+            st.ui.set_external_drop_gap(-1);
+            st.ui.set_external_drop_active(true);
+        }
+    });
+}
+
 /// 拖入已有窗口：延后到当前 `with_window` 借用退出后执行迁移。
-fn move_tab_to_existing_window(source: WindowId, target: WindowId, tab_key: i32) {
+fn move_tab_to_existing_window(
+    source: WindowId,
+    target: WindowId,
+    tab_key: i32,
+    insert_gap: Option<usize>,
+) {
     let _ = slint::invoke_from_event_loop(move || {
-        if let Err(error) = move_tab_to_window(source, target, tab_key, false) {
+        if let Err(error) = move_tab_to_window(source, target, tab_key, false, insert_gap) {
             eprintln!("[ui] move tab to existing window failed: {error}");
         }
     });
@@ -6097,6 +6197,7 @@ fn move_tab_to_window(
     target: WindowId,
     tab_key: i32,
     clear_target: bool,
+    insert_gap: Option<usize>,
 ) -> Result<(), String> {
     if source == target {
         return Err("source and target are the same window".to_string());
@@ -6195,7 +6296,7 @@ fn move_tab_to_window(
         for (id, rt) in runtimes {
             tst.panes.insert(id, rt);
         }
-        let moved_active = tst.ws.insert_tab(tab);
+        let moved_active = tst.ws.insert_tab_at(tab, insert_gap);
         tst.ws.active = moved_active;
         // 目标窗口可能开着旧的 tab 右键菜单；下标在插入后已失效，直接关掉。
         tst.ui.set_tabctx_open(false);
@@ -21867,7 +21968,49 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     ui.on_tab_reorder(move |from, drag_x, strip_w, released_outside| {
+        TAB_DRAG_CURSOR_FORCED.store(false, Ordering::Relaxed);
         drag_preview::hide();
+        // 跨窗口落点与插入 gap 必须在清除目标悬停状态之前读取。
+        let x11_info = if platform::backend() == platform::UiBackend::X11 {
+            x11_pointer_drop_info(window_id).or_else(|| {
+                // X11 连接失败时的旧路径回落。
+                window_x11_id_for(window_id).map(|source_xid| {
+                    let under = xconn::window_under_pointer();
+                    let target = if let Some(target) =
+                        under.and_then(window_id_for_xid).filter(|t| *t != window_id)
+                    {
+                        PointerDropTarget::Window(target)
+                    } else if under == Some(source_xid) {
+                        PointerDropTarget::Source
+                    } else {
+                        PointerDropTarget::Outside
+                    };
+                    PointerDropInfo {
+                        target,
+                        px: 0,
+                        py: 0,
+                        target_rect: None,
+                    }
+                })
+            })
+        } else {
+            None
+        };
+        let x11_target = x11_info.map(|info| info.target);
+        let insert_gap = if let Some(PointerDropTarget::Window(target)) = x11_target {
+            runtime::with_window(target, |tst| {
+                let gap = tst.ui.get_external_drop_gap();
+                if gap >= 0 {
+                    Some(gap as usize)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        } else {
+            None
+        };
+        clear_external_drop_hover();
         runtime::with_window(window_id, |st| {
             let n = st.ws.tabs.len();
             st.ui.set_drop_index(-1);
@@ -21910,30 +22053,12 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             }
             // 跨窗口使用 X11 根指针 + xtervo 窗口几何判定（不被独立预览浮窗遮挡）：
             // 拖到源窗口右侧空白处仍应排序；拖到另一窗口/窗口外才迁移。
-            let x11_target = window_x11_id_for(source).map(|source_xid| {
-                match x11_pointer_drop_target(source) {
-                    Some(target) => target,
-                    None => {
-                        // X11 连接失败时的旧路径回落。
-                        let under = xconn::window_under_pointer();
-                        if let Some(target) =
-                            under.and_then(window_id_for_xid).filter(|t| *t != source)
-                        {
-                            PointerDropTarget::Window(target)
-                        } else if under == Some(source_xid) {
-                            PointerDropTarget::Source
-                        } else {
-                            PointerDropTarget::Outside
-                        }
-                    }
-                }
-            });
             if let Some(PointerDropTarget::Window(target)) = x11_target {
                 let tab_key = st.ws.tabs[from].tab_key;
                 eprintln!(
-                    "[ui] tab drop into window={target} from={from} x={drag_x:.1}"
+                    "[ui] tab drop into window={target} from={from} x={drag_x:.1} gap={insert_gap:?}"
                 );
-                move_tab_to_existing_window(source, target, tab_key);
+                move_tab_to_existing_window(source, target, tab_key, insert_gap);
                 return;
             }
             if x11_target == Some(PointerDropTarget::Outside) {
@@ -21964,8 +22089,14 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         });
     });
 
+    ui.on_tab_external_gap(move |gap| {
+        eprintln!("[ui] tab external drop gap={gap} window={window_id}");
+    });
+
     // 拖拽过程中只更新落点属性；不重建 Tab 模型/TouchArea，避免每帧重排。
     ui.on_tab_drag_move(move |from, drag_x, strip_w, outside| {
+        let mut hover: Option<(WindowId, (i32, i32, u32, u32), i32, i32)> = None;
+        let mut external = false;
         runtime::with_window(window_id, |st| {
             let n = st.ws.tabs.len();
             if from < 0 || from as usize >= n {
@@ -21994,9 +22125,11 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             }
             // X11：指针离开源窗口立即显示独立预览浮窗（可跨出源窗口跟随根指针）；
             // 回到源窗口或 Wayland 走窗口内 ghost/原生 DnD。
-            let external = outside && platform::backend() == platform::UiBackend::X11;
+            external = outside && platform::backend() == platform::UiBackend::X11;
             if external {
-                let drop_target = x11_pointer_drop_target(st.window_id)
+                let info = x11_pointer_drop_info(st.window_id);
+                let drop_target = info
+                    .map(|info| info.target)
                     .unwrap_or(PointerDropTarget::Outside);
                 if matches!(drop_target, PointerDropTarget::Source) {
                     drag_preview::hide();
@@ -22015,12 +22148,34 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                         .unwrap_or_default();
                     drag_preview::update(&title, mode, app_lang(st) == "zh");
                     st.ui.set_drag_external(true);
+                    if let Some(info) = info {
+                        if let PointerDropTarget::Window(target) = info.target {
+                            if let Some(rect) = info.target_rect {
+                                hover = Some((target, rect, info.px, info.py));
+                            }
+                        }
+                    }
                 }
             } else {
                 drag_preview::hide();
                 st.ui.set_drag_external(false);
             }
         });
+        if external {
+            if let Some((target, rect, px, py)) = hover {
+                set_external_drop_hover(target, rect, px, py);
+            } else {
+                clear_external_drop_hover();
+            }
+            if !TAB_DRAG_CURSOR_FORCED.swap(true, Ordering::Relaxed) {
+                runtime::with_window(window_id, |st| {
+                    schedule_tab_drag_default_cursor(&st.ui);
+                });
+            }
+        } else {
+            clear_external_drop_hover();
+            TAB_DRAG_CURSOR_FORCED.store(false, Ordering::Relaxed);
+        }
     });
 
     ui.on_tab_drag_native(move |from| {
@@ -22029,7 +22184,9 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
     });
 
     ui.on_tab_drag_cancelled(move || {
+        TAB_DRAG_CURSOR_FORCED.store(false, Ordering::Relaxed);
         drag_preview::hide();
+        clear_external_drop_hover();
         runtime::with_window(window_id, |st| {
             st.ui.set_drop_index(-1);
             st.ui.set_drop_gap(-1);
@@ -25825,10 +25982,16 @@ mod tests {
 
     #[test]
     fn move_tab_source_policy_allows_last_tab_into_existing_window() {
-        assert!(!move_tab_source_allowed(1, true), "不能把最后一个 Tab 拆成新窗口");
+        assert!(
+            !move_tab_source_allowed(1, true),
+            "不能把最后一个 Tab 拆成新窗口"
+        );
         assert!(!move_tab_source_allowed(0, true));
         assert!(move_tab_source_allowed(2, true));
-        assert!(move_tab_source_allowed(1, false), "单 Tab 合并回已有窗口应允许");
+        assert!(
+            move_tab_source_allowed(1, false),
+            "单 Tab 合并回已有窗口应允许"
+        );
         assert!(!move_tab_source_allowed(0, false));
     }
 

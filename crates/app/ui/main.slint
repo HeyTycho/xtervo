@@ -2840,8 +2840,18 @@ export component MainWindow inherits Window {
     property <length> drag-start: 0px;
     property <length> drag-start-y: 0px;
     property <bool> drag-active: false;
+    /// Tab 正在拖拽（按下但未松手）：窗口边缘缩放热区暂时隐藏/禁用缩放光标，
+    /// 否则指针经过窗口边缘时 ResizeHandle 会把鼠标箭头改成双箭头。
+    property <bool> tab-dragging: root.drag-tab >= 0 || root.drag-active;
     /// 指针已离开源窗口：Rust 接管独立预览浮窗，隐藏窗口内 ghost。
     in-out property <bool> drag-external: false;
+    /// 跨窗口拖入时由源窗口 Rust 写入目标窗口本地指针坐标；目标窗口据此
+    /// 点亮左侧/右侧插入竖线，并把 gap 写回 external-drop-gap 供松手插入。
+    in-out property <bool> external-drop-active: false;
+    in-out property <length> external-drop-x: -1px;
+    in-out property <length> external-drop-y: -1px;
+    in-out property <int> external-drop-gap: -1;
+    callback tab-external-gap(int);
     /// 一次拖拽只尝试一次原生 Wayland 跨窗口 DnD（失败/非 Wayland 退回旧逻辑）。
     property <bool> drag-native-tried: false;
     property <length> drag-win-x: 0px;
@@ -3080,7 +3090,13 @@ export component MainWindow inherits Window {
         ime.focus();
     }
 
-    /// Esc / 窗口失焦：取消拖拽，隐藏 ghost/插入线并让让位动画复位。
+    changed external-drop-gap => {
+        if (root.external-drop-gap >= 0) {
+            root.tab-external-gap(root.external-drop-gap);
+        }
+    }
+
+    /// Esc / 窗口失焦：取消拖拽，隐藏 ghost/插入线并让位动画复位。
     public function cancel-drag() {
         if (root.drag-tab >= 0 || root.drag-active) {
             root.drag-tab = -1;
@@ -3488,10 +3504,38 @@ export component MainWindow inherits Window {
                 alignment: start;
 
                 for tab[i] in root.tabs : Rectangle {
+                    // 跨窗口悬停：指针在目标 TabBar 内时按实际槽位算 gap；左右半区
+                    // 分别落在该 Tab 左侧/右侧（末尾 gap == tabs.length 走尾部竖线）。
+                    property <bool> ext-in-bar: root.external-drop-active && !root.tabbar-vertical
+                        && (root.tabbar-bottom
+                            ? (root.external-drop-y >= root.height - root.tabbar-height
+                                && root.external-drop-y <= root.height)
+                            : (root.external-drop-y >= 0px
+                                && root.external-drop-y <= root.tabbar-height));
+                    property <int> ext-side: !self.ext-in-bar ? 0 : (
+                        (root.external-drop-x >= self.absolute-position.x
+                            && root.external-drop-x < self.absolute-position.x + self.width)
+                            ? (root.external-drop-x < self.absolute-position.x + self.width / 2 ? -1 : 1)
+                            : ((i == 0 && root.external-drop-x < self.absolute-position.x) ? -1
+                                : ((i == root.tabs.length - 1
+                                    && root.external-drop-x > self.absolute-position.x + self.width) ? 1 : 0)));
+                    changed ext-side => {
+                        if (self.ext-side != 0) {
+                            root.external-drop-gap = i + (self.ext-side > 0 ? 1 : 0);
+                        }
+                    }
+                    changed ext-in-bar => {
+                        if (!self.ext-in-bar) {
+                            root.external-drop-gap = -1;
+                        }
+                    }
                     // 外层槽位：拖拽落点在本槽时加 8px 间隙，后面的 Tab 由 layout
                     // 平滑让位；内层 tab-box 用 animate x 跟着间隙移动。
-                    property <length> insert-gap: (root.drag-active && root.drop-valid
-                        && root.drop-gap == i) ? 8px : 0px;
+                    // 同窗口拖拽与跨窗口悬停共用同一套插入线/让位动画。
+                    property <bool> drop-line-here: (root.drag-active && root.drop-valid
+                        && root.drop-gap == i)
+                        || (root.external-drop-active && root.external-drop-gap == i);
+                    property <length> insert-gap: drop-line-here ? 8px : 0px;
                     animate insert-gap { duration: 120ms; easing: ease-out; }
                     // Slint 的 HorizontalLayout 会忽略子项显式 width，只认
                     // min/max/preferred；不写 min-width 时 46 个 Tab 会被压到
@@ -3503,9 +3547,9 @@ export component MainWindow inherits Window {
                     height: 22px;
                     background: transparent;
 
-                    // 插入线：画在 8px 间隙里；2px accent，只在合法落点显示。
+                    // 插入线：画在 8px 间隙里；2px accent + 轻微光晕，只在合法落点显示。
                     Rectangle {
-                        visible: root.drag-active && root.drop-valid && root.drop-gap == i;
+                        visible: drop-line-here;
                         x: 3px;
                         y: 3px;
                         width: 2px;
@@ -3736,8 +3780,10 @@ export component MainWindow inherits Window {
 
                         // 拖到最右端（插入边界 == Tab 数）时的尾部插入线。
                         if i == root.tabs.length - 1 : Rectangle {
-                            visible: root.drag-active && root.drop-valid
-                                && root.drop-gap == root.tabs.length;
+                            visible: (root.drag-active && root.drop-valid
+                                && root.drop-gap == root.tabs.length)
+                                || (root.external-drop-active
+                                    && root.external-drop-gap == root.tabs.length);
                             x: parent.width + 1px;
                             y: 3px;
                             width: 2px;
@@ -3747,6 +3793,9 @@ export component MainWindow inherits Window {
                         }
 
                         tab-hit := TouchArea {
+                            // 拖拽期间保持系统默认箭头；避免命中/聚焦的隐藏输入框把
+                            // 指针改成文本 I-beam（看起来像两个变形三角形箭头）。
+                            mouse-cursor: default;
                             clicked => {
                                 root.tabctx-open = false;
                                 // 切到终端时设置只 suspend，Settings Tab 保留在标签栏。
@@ -12277,65 +12326,73 @@ export component MainWindow inherits Window {
     // ---------------- 无边框窗口拖边/拖角缩放 ----------------
     // 自绘命中区：直接改窗口 size/position，不依赖 WM 的 moveresize。
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: 0px; y: 6px; width: 5px; height: root.height - 12px;
         direction: 7;
-        mouse-cursor: ew-resize;
+        mouse-cursor: root.tab-dragging ? default : ew-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: root.width - 5px; y: 6px; width: 5px; height: root.height - 12px;
         direction: 3;
-        mouse-cursor: ew-resize;
+        mouse-cursor: root.tab-dragging ? default : ew-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: 6px; y: 0px; width: root.width - 12px; height: 5px;
         direction: 1;
-        mouse-cursor: ns-resize;
+        mouse-cursor: root.tab-dragging ? default : ns-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: 6px; y: root.height - 5px; width: root.width - 12px; height: 5px;
         direction: 5;
-        mouse-cursor: ns-resize;
+        mouse-cursor: root.tab-dragging ? default : ns-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: 0px; y: 0px; width: 8px; height: 8px;
         direction: 0;
-        mouse-cursor: nwse-resize;
+        mouse-cursor: root.tab-dragging ? default : nwse-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: root.width - 8px; y: 0px; width: 8px; height: 8px;
         direction: 2;
-        mouse-cursor: nesw-resize;
+        mouse-cursor: root.tab-dragging ? default : nesw-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: 0px; y: root.height - 8px; width: 8px; height: 8px;
         direction: 6;
-        mouse-cursor: nesw-resize;
+        mouse-cursor: root.tab-dragging ? default : nesw-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }
     }
     ResizeHandle {
+        visible: !root.tab-dragging;
         x: root.width - 8px; y: root.height - 8px; width: 8px; height: 8px;
         direction: 4;
-        mouse-cursor: nwse-resize;
+        mouse-cursor: root.tab-dragging ? default : nwse-resize;
         begin(d) => { root.start-window-resize(d); }
         drag => { root.window-resize-drag(); }
         stop => { root.end-window-resize(); }

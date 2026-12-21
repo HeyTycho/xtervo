@@ -34,6 +34,7 @@ L2 Headless 应用 E2E（Xvfb + llvmpipe WGPU30 + 真实主循环 + Slint 合成
    e2e_tab_merge_back：单 Tab 的新窗口拖回原窗口合并/空源窗口关闭/PTY PID 保持
    e2e_tab_drag_preview：X11 拖出即时独立预览浮窗（不松手即可出现、跟随、动画、
    合并提示、Esc 取消、松手清理）
+   e2e_tab_drop_insert_line：跨窗口拖到目标 Tab 左右半区点亮插入竖线并按 gap 插入（含光标不变成文本 I-beam）
    e2e_multi_window_gpu：共享 WGPU30 device，关闭 B 后 A 仍继续 native 帧增长
         │  提供：真实 app/Slint/窗口事件循环下的组合正确性
         ▼
@@ -147,6 +148,9 @@ fixture 先打印标题/ASCII/ANSI 颜色/CJK/符号/ANSI 背景/Sixel/`IMAGE-AF
 - **X11 单 Tab 拖回合并**（`scripts/e2e_tab_merge_back.sh`）：把 Tab 拖出成新窗口后，
   再拖新窗口唯一的 Tab 回原窗口；验证源窗口关闭、窗口数回到 1、目标 tabs=2、
   PTY shell PID 不变且输出正常。
+- **X11 跨窗口插入竖线**（`scripts/e2e_tab_drop_insert_line.sh`）：拖到目标窗口 Tab 左/右半区
+  点亮对应插入竖线（gap=0/1），松手按 gap 插入；拖拽悬停期间系统光标保持默认箭头
+  （XFixes 像素比对），不再变形。
 - **X11 拖出即时预览**（`scripts/e2e_tab_drag_preview.sh`）：指针离开源窗口立即出现
   override-redirect 预览浮窗（不等松手），缩放入场并跟随根指针；移回源窗口/ Esc
   取消时隐藏清理；悬停已有窗口切换 merge 提示并完成合并；窗口外松手 tear-off 后
@@ -282,7 +286,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
 - `python3 scripts/check_doc_links.py`：broken=0；`check_docs_counts.py`：PASS
 - `cargo fmt --all -- --check`：PASS
 - `cargo test --workspace --locked --offline -- --test-threads=1`：全绿
-  （app **895 passed / 2 ignored**；core 193；render-wgpu lib 46；
+  （app **896 passed / 2 ignored**；core 193；render-wgpu lib 46；
   gpu_color_font_env 1；gpu_images 10 + 1 ignored；gpu_text 38；scene 13+12；
   graphics/render/diagnostics 等其余套件均 0 failed）
 - `e2e_gpu_native.sh`（llvmpipe）：**PASS**
@@ -297,6 +301,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
 - `e2e_tab_merge_back.sh`：PASS（单 Tab 拖回合并，window count=1，tabs=2，shell PID 不变）
 - `e2e_tab_drag_preview.sh`：PASS（预览窗在源窗口外出现/跟随/缩放 196→248px、移回隐藏、
   Esc 取消、merge 提示合并、tear-off 新建窗口后清理）
+- `e2e_tab_drop_insert_line.sh`：PASS（gap=1/gap=0 竖线点亮与按位置插入、拖拽期间光标图像不变）
 - `e2e_multi_window_gpu.sh`：PASS（present_windows [1,2]→[1]，native_frames 8→10）
 - `e2e_compositor_alpha.sh`（容器 headless sway/grim）：PASS
   - opaque red/blue 均 `(13,17,23)` diff=0；alpha=0.54 red `(124,9,12)` / blue `(7,9,129)` diff=234

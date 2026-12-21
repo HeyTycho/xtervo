@@ -499,15 +499,31 @@ impl Workspace {
 
     /// 按组插入一个 Tab（恢复会话/重开最近关闭用）；返回插入下标。
     /// pinned 插到 pinned 区末尾，unpinned 追加到末尾。未分配 key 时自动补。
-    pub fn insert_tab(&mut self, mut tab: Tab) -> usize {
+    pub fn insert_tab(&mut self, tab: Tab) -> usize {
+        self.insert_tab_at(tab, None)
+    }
+
+    /// 按拖动 gap 插入 Tab（跨窗口拖入的左右竖线位置）；仍保持 pinned 前缀分组。
+    /// `gap` 为 `None` 时沿用旧行为：pinned 插到 pinned 区末尾，unpinned 追加末尾。
+    pub fn insert_tab_at(&mut self, mut tab: Tab, gap: Option<usize>) -> usize {
         self.ensure_tab_key(&mut tab);
-        let index = if tab.pinned {
-            self.tabs
-                .iter()
-                .position(|t| !t.pinned)
-                .unwrap_or(self.tabs.len())
-        } else {
-            self.tabs.len()
+        let pinned_count = self.pinned_count();
+        let index = match gap {
+            Some(g) => {
+                let g = g.min(self.tabs.len());
+                if tab.pinned {
+                    g.min(pinned_count)
+                } else {
+                    g.max(pinned_count).min(self.tabs.len())
+                }
+            }
+            None => {
+                if tab.pinned {
+                    pinned_count
+                } else {
+                    self.tabs.len()
+                }
+            }
         };
         self.tabs.insert(index, tab);
         index
@@ -1014,5 +1030,26 @@ mod tests {
             zoom_layout(99, content, &rects, &dividers).is_none(),
             "陌生 pane 不改布局"
         );
+    }
+
+    #[test]
+    fn insert_tab_at_respects_gap_and_pinned_prefix() {
+        let mut ws = Workspace::new();
+        for i in 1..=3 {
+            ws.tabs.push(Tab::single(i, format!("t{i}")));
+        }
+        let idx = ws.insert_tab_at(Tab::single(9, "gap0"), Some(0));
+        assert_eq!(idx, 0);
+        assert_eq!(
+            ws.tabs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            vec!["gap0", "t1", "t2", "t3"]
+        );
+        let mut pin = Tab::single(10, "pin");
+        pin.pinned = true;
+        let idx = ws.insert_tab_at(pin, Some(2));
+        assert_eq!(idx, 0, "pinned Tab 只能插入 pinned 前缀区");
+        let idx = ws.insert_tab_at(Tab::single(11, "unpinned"), Some(0));
+        assert_eq!(idx, 1, "unpinned Tab 不能插到 pinned 之前");
+        assert!(ws.tabs[0].pinned && !ws.tabs[1].pinned);
     }
 }
