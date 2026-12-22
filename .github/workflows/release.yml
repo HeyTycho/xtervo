@@ -318,7 +318,7 @@ jobs:
           sha256sum dist/*
 
       - name: Upload unsigned release artifacts for package gate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: dist/
@@ -438,7 +438,7 @@ jobs:
 
       - name: Upload package gate evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-gate-evidence
           path: |
