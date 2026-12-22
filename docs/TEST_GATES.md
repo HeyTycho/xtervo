@@ -286,7 +286,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
 - `python3 scripts/check_doc_links.py`：broken=0；`check_docs_counts.py`：PASS
 - `cargo fmt --all -- --check`：PASS
 - `cargo test --workspace --locked --offline -- --test-threads=1`：全绿
-  （app **896 passed / 2 ignored**；core 193；render-wgpu lib 46；
+  （app **897 passed / 2 ignored**；core 193；render-wgpu lib 46；
   gpu_color_font_env 1；gpu_images 10 + 1 ignored；gpu_text 38；scene 13+12；
   graphics/render/diagnostics 等其余套件均 0 failed）
 - `e2e_gpu_native.sh`（llvmpipe）：**PASS**
@@ -299,7 +299,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
   - fallback 与 CPU snapshot 完全一致（differing=0）。
 - `e2e_tab_tearoff.sh`：PASS（window count=2，shell PID 前后一致，源内容保留）
 - `e2e_tab_merge_back.sh`：PASS（单 Tab 拖回合并，window count=1，tabs=2，shell PID 不变）
-- `e2e_tab_drag_preview.sh`：PASS（预览窗在源窗口外出现/跟随/缩放 196→248px、移回隐藏、
+- `e2e_tab_drag_preview.sh`：PASS（预览窗在源窗口外出现/跟随/缩放 188→254px、移回隐藏、
   Esc 取消、merge 提示合并、tear-off 新建窗口后清理）
 - `e2e_tab_drop_insert_line.sh`：PASS（gap=1/gap=0 竖线点亮与按位置插入、拖拽期间光标图像不变）
 - `e2e_multi_window_gpu.sh`：PASS（present_windows [1,2]→[1]，native_frames 8→10）

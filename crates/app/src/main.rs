@@ -22146,7 +22146,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                         .get(from)
                         .map(|tab| tab.title.clone())
                         .unwrap_or_default();
-                    drag_preview::update(&title, mode, app_lang(st) == "zh");
+                    drag_preview::update(&title, mode, app_lang(st) == "zh", st.resolved_theme.ui);
                     st.ui.set_drag_external(true);
                     if let Some(info) = info {
                         if let PointerDropTarget::Window(target) = info.target {
