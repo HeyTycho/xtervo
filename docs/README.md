@@ -100,7 +100,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 | 文档 | 说明 |
 |---|---|
-| [Vendored alacritty_terminal RowId patch](ALACRITTY_ROW_ID.md) | vendor/alacritty_terminal is upstream alacritty_terminal 0.26.1 with one focused change: |
+| [Vendored alacritty_terminal patches](ALACRITTY_ROW_ID.md) | upstream alacritty_terminal 0.26.1 with RowId identity and xterm mouse tracking reset compatibility patches. |
 | [内联图片合成层 v2](IMAGE_COMPOSITING.md) | 当前问题不是单点 bug，而是合成模型错误： |
 | [Image Engine Contract (v1)](IMAGE_ENGINE_CONTRACT.md) | This file is the frozen interface for the image-engine integration. Implementations may not |
 | [字体回退、彩色 emoji 与宽字符渲染](FONT_FALLBACK.md) | 内置候选（按用途分组；只有相关组会被真正解析）： |

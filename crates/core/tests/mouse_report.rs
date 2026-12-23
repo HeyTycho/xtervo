@@ -477,3 +477,35 @@ fn orphaned_mouse_tracking_resets_when_foreground_returns_to_shell() {
     );
     drop(handle);
 }
+
+/// xterm/kitty/Konsole 语义：1000/1002/1003 是互斥的同一组鼠标跟踪模式，
+/// 复位其中任意一个都应关闭整个鼠标跟踪（不仅清除对应 bit）。
+#[test]
+fn resetting_any_mouse_tracking_mode_disables_tracking() {
+    let handle = spawn(PaneConfig {
+        cols: 20,
+        rows: 5,
+        scrollback: 10,
+        shell: Some("/bin/sh".to_string()),
+        args: vec![
+            "-c".to_string(),
+            "printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006h'; sleep 0.2; printf '\\033[?1000l'; sleep 2".to_string(),
+        ],
+        ..PaneConfig::default()
+    })
+    .expect("spawn pane");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !handle.wants_motion() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(handle.wants_motion(), "先应开启 1003");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && handle.wants_mouse() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !handle.wants_mouse() && !handle.wants_motion(),
+        "复位 1000 应关闭整组鼠标跟踪（xterm/kitty 语义）"
+    );
+    drop(handle);
+}

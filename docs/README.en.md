@@ -61,7 +61,7 @@ known limitations.
 
 | Document | Summary |
 |---|---|
-| [Vendored alacritty_terminal RowId patch (English)](ALACRITTY_ROW_ID.md) | The one focused change in `vendor/alacritty_terminal` relative to upstream 0.26.1. |
+| [Vendored alacritty_terminal patches (English)](ALACRITTY_ROW_ID.md) | RowId identity and xterm mouse tracking reset compatibility patches in `vendor/alacritty_terminal` 0.26.1. |
 | [Inline image compositing v2 (Chinese)](IMAGE_COMPOSITING.md) | Why the old compositing model was wrong and how the framebuffer path works. |
 | [Image engine contract v1 (English)](IMAGE_ENGINE_CONTRACT.md) | Frozen interface between the terminal core and the image engine. |
 | [Font fallback, color emoji and wide characters (Chinese)](FONT_FALLBACK.md) | Candidate fonts by purpose and fallback order. |

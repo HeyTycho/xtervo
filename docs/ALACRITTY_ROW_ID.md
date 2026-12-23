@@ -1,6 +1,10 @@
-# Vendored alacritty_terminal RowId patch
+# Vendored alacritty_terminal patches
 
-`vendor/alacritty_terminal` is upstream `alacritty_terminal` 0.26.1 with one focused change:
+`vendor/alacritty_terminal` is upstream `alacritty_terminal` 0.26.1 with two focused changes.
+
+## Stable RowId
+
+- every `Row` has a stable `u64` identity;
 
 - every `Row` has a stable `u64` identity;
 - `Row::reset` assigns a new identity (recycled storage is a new logical line);
