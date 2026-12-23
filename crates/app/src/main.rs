@@ -2190,6 +2190,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 7, section: "profiles", token: "profiles.manage", en: "Profiles", zh: "配置", keywords: "profile connection ssh serial telnet 连接 配置" },
     SettingsCatalogEntry { cat: 8, section: "quickstart", token: "help.quickstart", en: "Quick start / Keyboard shortcuts", zh: "快速开始 / 快捷键", keywords: "help getting started quick start keyboard shortcuts hotkey keybinding ctrl+t ctrl+shift+w ctrl+f f11 settings 帮助 快速开始 快捷键 设置" },
     SettingsCatalogEntry { cat: 8, section: "paths", token: "help.paths.open", en: "Config & log paths", zh: "配置文件与日志", keywords: "help config log logs path directory diagnostic copy 帮助 配置 日志 路径 目录 诊断 复制" },
+    SettingsCatalogEntry { cat: 8, section: "startup", token: "help.startup", en: "Startup flags & environment variables", zh: "启动参数与环境变量", keywords: "help startup flags environment variables env xtervo_settings_legacy modal legacy single instance config log themes 帮助 启动参数 环境变量 启动 回退 模态 单实例 配置 日志 主题" },
     SettingsCatalogEntry { cat: 8, section: "version", token: "help.version", en: "Version information", zh: "版本信息", keywords: "help version commit build time target 帮助 版本 提交 构建 时间 目标" },
     SettingsCatalogEntry { cat: 8, section: "version", token: "help.doctor", en: "Run Doctor", zh: "运行 Doctor", keywords: "doctor diagnostics health check issue evidence 诊断 健康 检查 证据 问题" },
     SettingsCatalogEntry { cat: 8, section: "limits", token: "help.limits", en: "Known limitations / Documentation", zh: "已知限制 / 更多文档", keywords: "help limitations docs documentation ime wayland plugin sandbox soak 帮助 限制 文档 输入法 沙箱 插件" },
@@ -25345,10 +25346,10 @@ mod tests {
     #[test]
     fn settings_help_category_is_indexed_in_both_languages() {
         let en = settings_search_hits("help", "en");
-        assert_eq!(en.len(), 4, "en help hits={}", en.len());
+        assert_eq!(en.len(), 5, "en help hits={}", en.len());
         assert!(en.iter().all(|h| h.cat == 8 && h.line.contains("Help")));
         let zh = settings_search_hits("帮助", "zh");
-        assert_eq!(zh.len(), 4, "zh help hits={}", zh.len());
+        assert_eq!(zh.len(), 5, "zh help hits={}", zh.len());
         assert!(zh.iter().all(|h| h.cat == 8 && h.line.contains("帮助")));
         // 旧分类下标不因新增 Help 改变。
         assert_eq!(settings_cat_label(0, "en"), "Appearance");
@@ -25520,7 +25521,7 @@ mod tests {
         );
     }
 
-    /// 搜索命中必须携带条目 token；用英文名反查可覆盖全部 49 条索引。
+    /// 搜索命中必须携带条目 token；用英文名反查可覆盖全部索引。
     #[test]
     fn settings_search_hits_carry_catalog_control_tokens() {
         for entry in SETTINGS_CATALOG {

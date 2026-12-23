@@ -436,6 +436,8 @@ component ContextMenuEntry inherits Rectangle {
 component ActionBtn inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
+    /// 主操作（如新建配置）：模式色浅底 + 强调描边/文字。
+    in property <bool> primary: false;
     in property <length> font-size: Control.button-font-size;
     /// 设置搜索跳转用的稳定 token；空 = 不参与搜索聚焦。
     in property <string> focus-token: "";
@@ -444,11 +446,13 @@ component ActionBtn inherits Rectangle {
 
     height: Control.button-height;
     border-radius: Control.button-radius;
-    background: hit.has-hover
-        ? (root.danger ? Palette.colors.danger : Palette.colors.hover)
-        : Palette.colors.raise;
+    background: root.primary
+        ? (hit.has-hover ? Palette.colors.hover : Palette.colors.accent.with-alpha(0.16))
+        : (hit.has-hover
+            ? (root.danger ? Palette.colors.danger : Palette.colors.hover)
+            : Palette.colors.raise);
     border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus
+    border-color: fs.has-focus || root.primary
         ? Palette.colors.accent
         : (root.danger ? Palette.colors.danger : Palette.colors.border);
 
@@ -476,7 +480,9 @@ component ActionBtn inherits Rectangle {
     }
     Text {
         text: root.label;
-        color: root.danger && hit.has-hover ? Palette.colors.accent-text : Palette.colors.text;
+        color: root.primary
+            ? Palette.colors.accent
+            : (root.danger && hit.has-hover ? Palette.colors.accent-text : Palette.colors.text);
         font-size: root.font-size;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -2985,6 +2991,8 @@ export component MainWindow inherits Window {
     in-out property <length> theme-anchor-w: 220px;
     /// XTERVO_SETTINGS_LEGACY=1：退回居中 modal；默认 false = 窗口内 Settings Tab。
     in property <bool> settings-legacy: false;
+    /// Advanced → 配置文件：展开「导入/导出/备份/Tabby 迁移」次级面板。
+    in-out property <bool> config-tools-open: false;
     callback settings-filter(string);
     callback settings-open-result(int);
     callback settings-category-changed(int);
@@ -7036,14 +7044,8 @@ export component MainWindow inherits Window {
                             title: Lang.t("Settings window", "设置窗口");
                             icon: SettingsIconKind.window_settings;
                             description: root.settings-legacy
-                                ? Lang.t("Legacy modal mode is active (XTERVO_SETTINGS_LEGACY=1).", "传统模态模式已启用（XTERVO_SETTINGS_LEGACY=1）。")
+                                ? Lang.t("Legacy centered modal mode is active; startup flags live in Help → Startup flags & environment variables.", "当前使用传统居中模态；启动参数说明见 帮助 → 启动参数与环境变量。")
                                 : Lang.t("Settings is a tab inside the main window: close it with ✕, Esc, or by clicking a terminal tab.", "设置是主窗口内的标签页：用 ✕、Esc 或点击终端标签关闭。");
-                            Text {
-                                text: Lang.t("Start with XTERVO_SETTINGS_LEGACY=1 to use the centered modal fallback.", "启动时设置 XTERVO_SETTINGS_LEGACY=1 可使用居中模态回退。");
-                                color: Palette.colors.muted;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                            }
                         }
                     }
                 }
@@ -7087,65 +7089,95 @@ export component MainWindow inherits Window {
                                 ActionBtn {
                                     width: 108px;
                                     label: Lang.t("Open Folder", "打开目录");
+                                    primary: true;
                                     font-size: 10px;
                                     clicked => { root.settings-open-path(); }
                                 }
                                 ActionBtn {
-                                    width: 108px;
-                                    label: Lang.t("Import Tabby", "导入 Tabby");
-                                    font-size: 10px;
-                                    clicked => { root.config-import-tabby(); }
-                                }
-                                ActionBtn {
-                                    width: 118px;
-                                    label: Lang.t("Export Profiles", "导出配置");
-                                    font-size: 10px;
-                                    clicked => { root.config-export-tabby(); }
-                                }
-                            }
-                            SettingActions {
-                                ActionBtn {
-                                    width: 108px;
-                                    label: Lang.t("Export Config", "导出配置");
-                                    font-size: 10px;
-                                    clicked => { root.config-export(); }
-                                }
-                                ActionBtn {
-                                    width: 108px;
+                                    width: 176px;
                                     focus-token: "advanced.config.import";
-                                    label: Lang.t("Import Config", "导入配置");
+                                    label: root.config-tools-open
+                                        ? Lang.t("Hide import/export", "收起导入 / 导出")
+                                        : Lang.t("Import / Export & Backup…", "导入 / 导出与备份…");
                                     font-size: 10px;
-                                    clicked => { root.config-import(); }
-                                }
-                                ActionBtn {
-                                    width: 108px;
-                                    label: Lang.t("Restore Backup", "恢复备份");
-                                    font-size: 10px;
-                                    clicked => { root.config-restore-backup(); }
+                                    clicked => { root.config-tools-open = !root.config-tools-open; }
                                 }
                             }
-                            Text {
+                            if root.config-tools-open : Rectangle {
+                                width: 100%;
+                                height: config-tools-layout.preferred-height + 20px;
+                                border-radius: 8px;
+                                background: Palette.colors.bg;
+                                border-width: 1px;
+                                border-color: Palette.colors.border;
+
+                                config-tools-layout := VerticalLayout {
+                                    width: 100%;
+                                    padding: 10px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: Lang.t("Config file (config.toml)", "配置文件（config.toml）");
+                                        color: Palette.colors.subtext;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                    }
+                                    SettingActions {
+                                        ActionBtn {
+                                            width: 124px;
+                                            label: Lang.t("Export Config", "导出配置");
+                                            font-size: 10px;
+                                            clicked => { root.config-export(); }
+                                        }
+                                        ActionBtn {
+                                            width: 124px;
+                                            label: Lang.t("Import Config", "导入配置");
+                                            font-size: 10px;
+                                            clicked => { root.config-import(); }
+                                        }
+                                        ActionBtn {
+                                            width: 124px;
+                                            label: Lang.t("Restore Backup", "恢复备份");
+                                            font-size: 10px;
+                                            clicked => { root.config-restore-backup(); }
+                                        }
+                                    }
+                                    Text {
+                                        text: Lang.t("Tabby migration", "Tabby 迁移");
+                                        color: Palette.colors.subtext;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                    }
+                                    SettingActions {
+                                        ActionBtn {
+                                            width: 124px;
+                                            label: Lang.t("Import Tabby", "导入 Tabby");
+                                            font-size: 10px;
+                                            clicked => { root.config-import-tabby(); }
+                                        }
+                                        ActionBtn {
+                                            width: 124px;
+                                            label: Lang.t("Export Tabby", "导出 Tabby");
+                                            font-size: 10px;
+                                            clicked => { root.config-export-tabby(); }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.config-report != "" : Text {
                                 text: root.config-report;
                                 color: Palette.colors.subtext;
                                 font-size: 10px;
                                 wrap: word-wrap;
-                                visible: root.config-report != "";
                             }
-                            Text {
+                            if root.config-status != "" : Text {
                                 text: root.config-status;
                                 color: Palette.colors.muted;
                                 font-size: 10px;
                                 wrap: word-wrap;
-                                visible: root.config-status != "";
                             }
                             Text {
-                                text: Lang.t("Import/export use config-export.toml next to config.toml and only touch files; restart xtervo to apply. Migrations always keep a config.toml.v<from>.bak.", "导入/导出使用 config.toml 同目录的 config-export.toml，只改文件；重启 xtervo 后生效。迁移始终保留 config.toml.v<旧版本>.bak。");
-                                color: Palette.colors.muted;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: Lang.t("Passwords and private keys never live in the plain config; SSH passwords go to the encrypted Vault.", "密码与私钥绝不写入明文配置；SSH 密码保存在加密保险库。");
+                                text: Lang.t("Import/export use config-export.toml beside config.toml; files only, restart xtervo to apply. Migrations keep config.toml.v<from>.bak. Passwords and private keys never live in plain config (SSH passwords stay in the encrypted Vault).", "导入/导出使用 config.toml 同目录的 config-export.toml，只改文件，重启 xtervo 后生效；迁移保留 config.toml.v<旧版本>.bak。密码与私钥绝不写入明文配置（SSH 密码保存在加密保险库）。");
                                 color: Palette.colors.muted;
                                 font-size: 10px;
                                 wrap: word-wrap;
@@ -7197,19 +7229,6 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        SettingsCard {
-                            title: Lang.t("Interface", "界面");
-                            icon: SettingsIconKind.monitor;
-                            description: Lang.t("Settings presentation is selected at startup for safety.", "为安全起见，设置页呈现方式在启动时选定。");
-                            Text {
-                                text: root.settings-legacy
-                                    ? Lang.t("Current: legacy centered modal. Remove XTERVO_SETTINGS_LEGACY to return to the Settings Tab.", "当前：传统居中模态。移除 XTERVO_SETTINGS_LEGACY 可回到设置标签页。")
-                                    : Lang.t("Current: in-window Settings Tab. Set XTERVO_SETTINGS_LEGACY=1 before launch to fall back to the centered modal.", "当前：窗口内设置标签页。启动前设置 XTERVO_SETTINGS_LEGACY=1 可回退到居中模态。");
-                                color: Palette.colors.muted;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                            }
-                        }
                     }
                 }
 
@@ -7521,6 +7540,7 @@ export component MainWindow inherits Window {
                                 ActionBtn {
                                     width: 132px;
                                     label: Lang.t("New Profile", "新建配置");
+                                    primary: true;
                                     font-size: 10px;
                                     clicked => { root.profile-new(); }
                                 }
@@ -7532,20 +7552,6 @@ export component MainWindow inherits Window {
                                     clicked => { root.settings-manage-profiles(); }
                                 }
                             }
-                            SettingActions {
-                                ActionBtn {
-                                    width: 148px;
-                                    label: Lang.t("Export profiles…", "导出配置…");
-                                    font-size: 10px;
-                                    clicked => { root.profile-export(); }
-                                }
-                                ActionBtn {
-                                    width: 148px;
-                                    label: Lang.t("Import profiles…", "导入配置…");
-                                    font-size: 10px;
-                                    clicked => { root.profile-import(); }
-                                }
-                            }
                             if root.profile-io-status != "" : Text {
                                 text: root.profile-io-status;
                                 color: Palette.colors.subtext;
@@ -7553,13 +7559,7 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             Text {
-                                text: Lang.t("Export/import uses xtervo's own versioned format (profiles-export.toml). Files never contain passwords: vault-backed credentials are only marked as references and must be re-entered after import.", "导出/导入使用 xtervo 自有版本化格式（profiles-export.toml）。文件绝不含密码：Vault 凭据只标注为引用，导入后需重新输入。");
-                                color: Palette.colors.muted;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: Lang.t("The full Profiles panel adds search, group folding and duplicate; it opens above this page.", "完整配置面板还提供搜索、分组折叠与复制；它会在此页之上打开。");
+                                text: Lang.t("Import/export, search and duplicate live in Manage Profiles. Exports use xtervo's versioned format and never include passwords; vault references must be re-entered after import.", "导出/导入、搜索与复制在「管理配置…」中。导出使用 xtervo 版本化格式且不含密码；Vault 引用导入后需重新输入。");
                                 color: Palette.colors.muted;
                                 font-size: 10px;
                                 wrap: word-wrap;
@@ -8290,6 +8290,8 @@ export component MainWindow inherits Window {
                             self.content-y = 0px;
                         } else if (SettingsFocus.target == "" && root.settings-focus == "paths") {
                             self.content-y = Math.max(min-y, Math.min(0px, -help-paths-card.y + 8px));
+                        } else if (SettingsFocus.target == "" && root.settings-focus == "startup") {
+                            self.content-y = Math.max(min-y, Math.min(0px, -help-startup-card.y + 8px));
                         } else if (SettingsFocus.target == "" && root.settings-focus == "version") {
                             self.content-y = Math.max(min-y, Math.min(0px, -help-version-card.y + 8px));
                         } else if (SettingsFocus.target == "" && root.settings-focus == "limits") {
@@ -8360,6 +8362,39 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: Lang.t("Opening a folder uses xdg-open and never builds a shell command. If xdg-open is missing, the error appears here.", "打开目录使用 xdg-open；绝不拼接 shell 命令。缺少 xdg-open 时错误会显示在这里。");
+                                color: Palette.colors.muted;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        help-startup-card := SettingsCard {
+                            focus-token: "help.startup";
+                            title: Lang.t("Startup flags & environment variables", "启动参数与环境变量");
+                            icon: SettingsIconKind.command;
+                            description: Lang.t("Environment variables are read when xtervo starts. CLI flags are listed by xtervo --help.", "以下环境变量在 xtervo 启动时读取；命令行参数见 xtervo --help。");
+                            highlighted: root.settings-focus == "startup";
+
+                            Text {
+                                text: Lang.t("• XTERVO_SETTINGS_LEGACY=1 — use the centered modal settings window instead of the in-window Settings tab.", "• XTERVO_SETTINGS_LEGACY=1 — 设置页改用居中模态窗口（默认是窗口内设置标签页）。");
+                                color: Palette.colors.text;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: Lang.t("• XTERVO_SINGLE_INSTANCE=0 — start as an independent process instead of handing off to the running primary instance.", "• XTERVO_SINGLE_INSTANCE=0 — 独立启动新进程，不交给正在运行的主实例。");
+                                color: Palette.colors.text;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: Lang.t("• XTERVO_CONFIG / XTERVO_LOG_DIR / XTERVO_THEMES_DIR — override config file, log directory or themes directory.", "• XTERVO_CONFIG / XTERVO_LOG_DIR / XTERVO_THEMES_DIR — 覆盖配置文件、日志目录或主题目录路径。");
+                                color: Palette.colors.text;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: Lang.t("• Debug overlays: XTERVO_RENDER_HUD=1, XTERVO_LINE_NUMBERS=1, XTERVO_FONTLOG=1.", "• 调试开关：XTERVO_RENDER_HUD=1、XTERVO_LINE_NUMBERS=1、XTERVO_FONTLOG=1。");
                                 color: Palette.colors.muted;
                                 font-size: 10px;
                                 wrap: word-wrap;
@@ -9225,6 +9260,44 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
+            x: 144px; y: 320px; width: 62px; height: 28px; border-radius: 6px;
+            background: prof-export-hit.has-hover ? Palette.colors.hover : Palette.colors.raise;
+            border-width: 1px;
+            border-color: Palette.colors.border;
+            prof-export-hit := TouchArea {
+                clicked => { root.profile-export(); }
+            }
+            Text {
+                text: Lang.t("Export", "导出");
+                color: Palette.colors.text;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+
+        Rectangle {
+            x: 214px; y: 320px; width: 62px; height: 28px; border-radius: 6px;
+            background: prof-import-hit.has-hover ? Palette.colors.hover : Palette.colors.raise;
+            border-width: 1px;
+            border-color: Palette.colors.border;
+            prof-import-hit := TouchArea {
+                clicked => { root.profile-import(); }
+            }
+            Text {
+                text: Lang.t("Import", "导入");
+                color: Palette.colors.text;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+
+        Rectangle {
             x: 324px; y: 320px; width: 80px; height: 28px; border-radius: 6px;
             background: prof-close-hit.has-hover ? Palette.colors.hover : Palette.colors.raise;
             border-width: 1px;
@@ -9241,6 +9314,18 @@ export component MainWindow inherits Window {
                 width: 100%;
                 height: 100%;
             }
+        }
+
+        // 导入/导出结果（有内容时显示在底部，默认信息仍保留）。
+        if root.profile-io-status != "" : Text {
+            x: 16px; y: 350px;
+            width: 388px; height: 15px;
+            text: root.profile-io-status;
+            color: Palette.colors.subtext;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
         }
 
         // 新 Tab 默认行为提示（由 Rust 按 config.default_profile_id 解析后下发）。
