@@ -68,10 +68,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/HeyTycho/xtervo.git
-        # Pinned commit on main (3a10cb1) — the v0.6.1 tag predates the
-        # Flatpak packaging files. Update to the release commit/tag when
-        # preparing a Flathub release.
-        commit: c17a019f08916d1c76e13e58c64c2c038437fa71
+        # Pinned release commit (0.7.3) with Flatpak host-shell and app_id fixes.
+        commit: e4c9c73fefd0f7ae011ef6f80c79f69ddea4fd5d
       # Prebuilt Skia archive referenced by skia-bindings 0.153.3 build.rs.
       - type: file
         url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
