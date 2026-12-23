@@ -551,25 +551,24 @@ pub fn screen_size() -> Option<(u32, u32)> {
     Some((root.width_in_pixels as u32, root.height_in_pixels as u32))
 }
 
-/// 把本进程的主窗口置顶（_NET_WM_STATE_ABOVE + STICKY）、激活并聚焦。
-/// Quake 显示时调用；找不到窗口时返回 None。
-pub fn activate_own_window(title: &str) -> Option<u32> {
+fn send_quake_wm_state(
+    conn: &RustConnection,
+    root: u32,
+    win: u32,
+    add: bool,
+) -> bool {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
-        ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
-        StackMode,
+        ClientMessageEvent, ConnectionExt as _, EventMask,
     };
-
-    let (conn, screen_num) = connect().ok()?;
-    let root = conn.setup().roots[screen_num].root;
-    let win = find_own_window(&conn, root, title)?;
-
-    let state_atom = conn
+    let Some(state_reply) = conn
         .intern_atom(false, b"_NET_WM_STATE")
-        .ok()?
-        .reply()
-        .ok()?
-        .atom;
+        .ok()
+        .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    let mut sent = false;
     for name in [
         b"_NET_WM_STATE_ABOVE".as_slice(),
         b"_NET_WM_STATE_STICKY".as_slice(),
@@ -579,15 +578,32 @@ pub fn activate_own_window(title: &str) -> Option<u32> {
             .ok()
             .and_then(|c| c.reply().ok())
         {
-            let event = ClientMessageEvent::new(32, win, state_atom, [1, atom.atom, 0, 1, 0]);
+            let action = if add { 1u32 } else { 0u32 };
+            let event = ClientMessageEvent::new(
+                32,
+                win,
+                state_reply.atom,
+                [action, atom.atom, 0, 1, 0],
+            );
             let _ = conn.send_event(
                 false,
                 root,
                 EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
                 event,
             );
+            sent = true;
         }
     }
+    sent
+}
+
+fn activate_xid_on(conn: &RustConnection, root: u32, win: u32) -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
+        StackMode,
+    };
+    send_quake_wm_state(conn, root, win, true);
 
     if let Ok(cookie) = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW") {
         if let Ok(atom) = cookie.reply() {
@@ -604,10 +620,48 @@ pub fn activate_own_window(title: &str) -> Option<u32> {
     let _ = conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME);
     let _ = conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
     let _ = conn.flush();
-    // 同 maximize：合成事件在连接关闭前必须被 server 处理完。
+    // 合成事件在连接关闭前必须被 server 处理完。
     if let Ok(cookie) = conn.get_input_focus() {
         let _ = cookie.reply();
     }
+    true
+}
+
+/// 按 X11 窗口 id 置顶（_NET_WM_STATE_ABOVE + STICKY）、激活并聚焦。
+/// Quake 显示时用真实窗口 id，多窗口下不会误激活面积更大的其它窗口。
+pub fn activate_window_xid(win: u32) -> bool {
+    use x11rb::connection::Connection;
+    let Ok((conn, screen_num)) = connect() else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    activate_xid_on(&conn, root, win)
+}
+
+/// 退出 Quake 模式时移除置顶/粘滞状态，恢复正常窗口行为。
+pub fn clear_quake_window_state(win: u32) -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Ok((conn, screen_num)) = connect() else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    let sent = send_quake_wm_state(&conn, root, win, false);
+    let _ = conn.flush();
+    if let Ok(cookie) = conn.get_input_focus() {
+        let _ = cookie.reply();
+    }
+    sent
+}
+
+/// 按标题查找本进程可见窗口并置顶/激活（旧兜底入口）。
+#[allow(dead_code)]
+pub fn activate_own_window(title: &str) -> Option<u32> {
+    use x11rb::connection::Connection;
+    let (conn, screen_num) = connect().ok()?;
+    let root = conn.setup().roots[screen_num].root;
+    let win = find_own_window(&conn, root, title)?;
+    activate_xid_on(&conn, root, win);
     Some(win)
 }
 

@@ -4315,6 +4315,7 @@ fn reconfig_summary(old: &Config, new: &Config) -> ReconfigSummary {
     // 菜单表在下一次右键打开时重建，外部编辑 config.toml 无需重启。
     hot(old.terminal_menu != new.terminal_menu, "terminal_menu");
     hot(old.quake_enabled != new.quake_enabled, "quake_enabled");
+    hot(old.quake_hotkey != new.quake_hotkey, "quake_hotkey");
     hot(
         old.quake_width != new.quake_width || old.quake_height != new.quake_height,
         "quake_geometry",
@@ -4346,9 +4347,6 @@ fn reconfig_summary(old: &Config, new: &Config) -> ReconfigSummary {
     }
     if old.cols != new.cols || old.rows != new.rows {
         s.restart.push("cols/rows");
-    }
-    if old.quake_hotkey != new.quake_hotkey {
-        s.restart.push("quake_hotkey");
     }
     // MCP 权限全部热生效：socket supervisor 与每个请求都读运行期权限。
     hot(old.mcp_enabled != new.mcp_enabled, "mcp_enabled");
@@ -4422,6 +4420,8 @@ fn apply_external_config_from(st: &mut AppState, old: Config, new_cfg: Config) {
         || old.mcp_input != new_cfg.mcp_input
         || old.mcp_tabs != new_cfg.mcp_tabs
         || old.mcp_destructive != new_cfg.mcp_destructive;
+    let quake_changed =
+        old.quake_enabled != new_cfg.quake_enabled || old.quake_hotkey != new_cfg.quake_hotkey;
 
     st.cfg.with_mut(|cfg| *cfg = new_cfg);
     wayland_dnd::sync_native_dnd_enabled(st);
@@ -4524,6 +4524,29 @@ fn apply_external_config_from(st: &mut AppState, old: Config, new_cfg: Config) {
     }
 
     sync_reload_ui(st);
+    if quake_changed {
+        let enabled = st.cfg.borrow().quake_enabled;
+        let hotkey = st.cfg.borrow().quake_hotkey.clone();
+        if platform::caps().global_hotkey {
+            if let Err(e) = quake::reconfigure(enabled, &hotkey) {
+                eprintln!("[quake] {e}");
+                let msg = if app_lang(st) == "zh" {
+                    format!("Quake 模式启用失败：{e}")
+                } else {
+                    format!("Failed to enable Quake mode: {e}")
+                };
+                set_status_toast(st, msg.into());
+            }
+        } else if enabled {
+            eprintln!(
+                "[quake] 原生 Wayland 不支持全局热键 {hotkey}；Quake 仅能从命令面板/菜单触发\
+                 （合成器未提供 GlobalShortcuts portal）"
+            );
+        }
+        if !enabled {
+            leave_quake_mode(st);
+        }
+    }
     if language_changed {
         sync_language_ui(st);
     }
@@ -4636,6 +4659,8 @@ fn sync_reload_ui(st: &mut AppState) {
     st.ui
         .set_labs_persistent_reconnect(st.cfg.borrow().labs_persistent_reconnect);
     st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
+    st.ui
+        .set_cfg_quake_hotkey(st.cfg.borrow().quake_hotkey.clone().into());
     st.ui
         .set_tabbar_position(st.cfg.borrow().tabbar_pos().as_str().into());
     sync_mcp_ui(st);
@@ -6554,6 +6579,24 @@ fn toggle_quake() {
     with_app(toggle_quake_inner);
 }
 
+/// 退出 Quake 模式：恢复进入前的普通窗口几何（即使当前处于最小化隐藏态），
+/// 取消最小化并清掉 Quake 的 ABOVE/STICKY 状态，避免普通窗口永久置顶/粘滞。
+fn leave_quake_mode(st: &mut AppState) {
+    let had_window = st.quake_visible || st.quake_saved.is_some();
+    if let Some((pos, size)) = st.quake_saved.take() {
+        st.ui.window().set_minimized(false);
+        st.ui.window().set_size(size);
+        st.ui.window().set_position(pos);
+        st.ui.window().show();
+    }
+    if had_window {
+        if let Some(xid) = window_x11_id_for(st.window_id) {
+            let _ = crate::xconn::clear_quake_window_state(xid);
+        }
+    }
+    st.quake_visible = false;
+}
+
 fn toggle_quake_inner(st: &mut AppState) {
     if !st.cfg.borrow().quake_enabled {
         eprintln!("[quake] 未启用（设置 → Window → Quake mode）");
@@ -6617,9 +6660,15 @@ fn toggle_quake_inner(st: &mut AppState) {
         .window()
         .set_position(slint::PhysicalPosition::new(x, y));
     st.ui.window().show();
-    let _ = crate::xconn::activate_own_window("");
+    // 用真实窗口 id 置顶/激活；多窗口时不再按“面积最大的本进程窗口”误激活别的窗口。
+    let activated = window_x11_id_for(st.window_id)
+        .map(crate::xconn::activate_window_xid)
+        .unwrap_or(false);
+    if !activated {
+        let _ = crate::xconn::activate_own_window("");
+    }
     st.quake_visible = true;
-    eprintln!("[quake] show {w}x{h} at {x},0");
+    eprintln!("[quake] show {w}x{h} at {x},{y}");
 }
 
 /// Profile 候选项文案：`Local · 名字`，绑了热键就加 `  (ctrl+alt+1)`。
@@ -22342,6 +22391,8 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
         st.ui
             .set_labs_persistent_reconnect(st.cfg.borrow().labs_persistent_reconnect);
         st.ui.set_cfg_quake(st.cfg.borrow().quake_enabled);
+    st.ui
+        .set_cfg_quake_hotkey(st.cfg.borrow().quake_hotkey.clone().into());
         install_render_hud(st);
     });
 
@@ -22775,14 +22826,26 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                 set_status_toast(st, "原生 Wayland 不支持 Quake 模式（无全局热键）".into());
                 return;
             }
-            st.cfg.borrow_mut().quake_enabled = !quake_enabled;
-            st.ui.set_cfg_quake(!quake_enabled);
-            if !quake_enabled && st.quake_visible {
-                if let Some((pos, size)) = st.quake_saved.take() {
-                    st.ui.window().set_size(size);
-                    st.ui.window().set_position(pos);
+            let next = !quake_enabled;
+            let hotkey = st.cfg.borrow().quake_hotkey.clone();
+            if platform::caps().global_hotkey {
+                // 开关立即生效：启用马上 grab，禁用立即释放热键，无需重启。
+                if let Err(e) = quake::reconfigure(next, &hotkey) {
+                    eprintln!("[ui] quake hotkey 更新失败: {e}");
+                    st.ui.set_cfg_quake(quake_enabled);
+                    let msg = if app_lang(st) == "zh" {
+                        format!("Quake 模式启用失败：{e}")
+                    } else {
+                        format!("Failed to enable Quake mode: {e}")
+                    };
+                    set_status_toast(st, msg.into());
+                    return;
                 }
-                st.quake_visible = false;
+            }
+            st.cfg.borrow_mut().quake_enabled = next;
+            st.ui.set_cfg_quake(next);
+            if !next {
+                leave_quake_mode(st);
             }
             save_config_or_status(st);
             eprintln!("[ui] quake_enabled={}", st.cfg.borrow().quake_enabled);
@@ -23822,9 +23885,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cfg.quake_hotkey
         );
     } else if cfg.quake_enabled {
-        if let Err(e) = quake::spawn_listener(&cfg.quake_hotkey, || {
-            let _ = slint::invoke_from_event_loop(toggle_quake);
-        }) {
+        if let Err(e) = quake::reconfigure(true, &cfg.quake_hotkey) {
             eprintln!("[quake] {e}");
         }
     } else {
@@ -24696,16 +24757,17 @@ mod tests {
         next.cols = 100;
         next.quake_hotkey = "F11".into();
         let summary = reconfig_summary(&old, &next);
-        assert!(
-            summary.hot.is_empty(),
-            "scrollback/shell/cols 不能假装热更: {summary:?}"
+        assert_eq!(
+            summary.hot,
+            vec!["quake_hotkey"],
+            "Quake 热键应热更新；scrollback/shell/cols 不能假装热更: {summary:?}"
         );
         assert_eq!(
             summary.new_pane,
             vec!["scrollback", "shell", "default_profile_id"],
             "这些字段只影响之后新建的 pane/Tab"
         );
-        assert_eq!(summary.restart, vec!["cols/rows", "quake_hotkey"]);
+        assert_eq!(summary.restart, vec!["cols/rows"]);
         assert!(reconfig_summary(&old, &old).hot.is_empty());
     }
 

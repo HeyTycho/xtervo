@@ -2545,6 +2545,7 @@ export component MainWindow inherits Window {
     /// "delete-sequence" | "ascii-del" | "control-h"
     in-out property <string> cfg-delete-binding: "delete-sequence";
     in-out property <bool> cfg-quake: false;
+    in-out property <string> cfg-quake-hotkey: "F12";
     // GNOME Terminal 外观：光标（形状/闪烁/颜色）+ 粗体
     in-out property <string> cfg-cursor-shape: "block";
     in-out property <string> cfg-cursor-blink: "system";
@@ -7024,8 +7025,8 @@ export component MainWindow inherits Window {
                                 }
                             }
                             SettingRow {
-                                label: Lang.t("Quake mode (F12)", "Quake 模式（F12）");
-                                description: Lang.t("Global drop-down terminal: 70% screen width, 50% height (X11).", "全局下拉终端：屏宽 70%、高 50%（X11）。");
+                                label: Lang.t("Quake mode (\{root.cfg-quake-hotkey})", "Quake 模式（\{root.cfg-quake-hotkey}）");
+                                description: Lang.t("Global drop-down terminal: 70% screen width, 50% height (X11). Toggle applies immediately; hotkey changes in config.toml apply live.", "全局下拉终端：屏宽 70%、高 50%（X11）。开关立即生效；config.toml 中修改热键实时生效。");
                                 SettingsSwitch {
                                     focus-token: "window.quake.enabled";
                                     on: root.cfg-quake;

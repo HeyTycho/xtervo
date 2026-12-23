@@ -254,11 +254,11 @@
 
 | ID | Feature | Upstream evidence | Rust implementation | Status | Test | Result | Limitation |
 |---|---|---|---|---|---|---|---|
-| UI-QUAKE-001 | 全局快捷键显示/隐藏终端窗口 | U-AUDIT / 需求 B10 | X11 被动 grab（`quake::spawn_listener`，config `quake_hotkey`，支持 `Ctrl+Shift+F12` 语法）；热键线程 → `invoke_from_event_loop` → `toggle_quake_inner`；设置 Window 页开关 + 命令 `view.toggle-quake` | implemented | 真机：F12 → `[quake] show 3584x720 at 768,0`；再按 → `[quake] hide (minimized)`，进程存活；再按恢复（X11） | 全局热键可显示/隐藏，状态机正确 | 仅 X11；Wayland 无全局热键；失焦自动隐藏未做 |
-| UI-QUAKE-002 | 窗口按设置停靠屏幕边缘/指定位置（受 OS 限制） | U-AUDIT / 需求 B10 | `xconn::screen_size()` + `quake_width`/`quake_height`（默认 0.7/0.5）→ 顶部居中；`_NET_WM_STATE_ABOVE/STICKY` + `_NET_ACTIVE_WINDOW` 置顶聚焦 | implemented | 真机 5120x1440：Quake 3584x720 at 768,0，置顶后可正常右键/输入 | 顶部居中停靠可用 | 只有顶部居中；不记忆多显示器/指定 edge |
+| UI-QUAKE-001 | 全局快捷键显示/隐藏终端窗口 | U-AUDIT / 需求 B10 | X11 被动 grab（`quake::reconfigure` 进程级热键服务，config `quake_hotkey`，支持 `Ctrl+Shift+F12` 语法）；设置开关/config 热更新立即注册/释放/换键（无需重启）；热键线程 → `invoke_from_event_loop` → `toggle_quake_inner`；设置 Window 页开关 + 命令 `view.toggle-quake` | implemented | `scripts/e2e_quake_mode.sh`（X11 Xvfb）：禁用不 grab、热更新启用注册、F12 show/minimized/恢复、隐藏态禁用释放并恢复几何、F12→F11 热换键；真机：F12 → `[quake] show …` → hide（进程存活）→ 恢复 | 全局热键可显示/隐藏，开关/热键即时生效，状态机正确 | 仅 X11；Wayland 无全局热键；失焦自动隐藏未做 |
+| UI-QUAKE-002 | 窗口按设置停靠屏幕边缘/指定位置（受 OS 限制） | U-AUDIT / 需求 B10 | EWMH workarea + `quake_width`/`quake_height`（默认 0.7/0.5）→ 当前显示器顶部居中；按真实窗口 id 设 `_NET_WM_STATE_ABOVE/STICKY` + `_NET_ACTIVE_WINDOW` 置顶聚焦（多窗口不误激活其它窗）；禁用时恢复进入前几何/取消最小化并清理 ABOVE/STICKY | implemented | 真机 5120x1440：Quake 3584x720 at 768,0，置顶后可正常右键/输入；`e2e_quake_mode.sh` 验证 1120x450@240,0 与禁用恢复 720x560@40,50 | 顶部居中停靠/恢复可用 | 只有顶部居中；不记忆多显示器/指定 edge |
 | UI-QUAKE-003 | 调整窗口高宽、自动隐藏/失焦隐藏（按上游核验） | U-AUDIT（行为待核） | 高宽按屏幕比例配置；隐藏用 `set_minimized(true)`（**不能用 `hide()`**：Slint 最后一个窗口隐藏会退出事件循环，进程直接结束）；F12 恢复 | partial | 真机：F12 show → hide（WM_STATE=Iconic）→ show，进程 PID 不变；隐藏原因写进日志 | 尺寸/手动显隐可用 | 失焦自动隐藏、动画未做；比例只读配置（无设置项） |
 | UI-QUAKE-004 | Quake 下 Tab/Pane/Session 操作与普通窗口一致 | U-AUDIT / 需求 B10 | Quake 复用同一窗口/AppState，不切换模式；Tab、Pane、右键菜单、输入路径完全一致 | implemented | 真机：Quake 内右键 → `[trace] pane-down-right` + `[ui] right click pane=1`，菜单正常；hide/show 后再次右键同样有效 | Quake 内交互与普通窗口一致 | 无独立 Quake 会话/工作区 |
-| UI-QUAKE-005 | 快捷键冲突提示；Wayland 全局快捷键能力检测与回退 | U-AUDIT / 需求 B10 | `grab_key().check()` 失败（BadAccess）→ 日志“已被其他程序占用”；无 DISPLAY/Wayland 时 `connect()` 失败 → 日志；应用其它功能不受影响 | partial | 真机：正常注册 `[quake] 全局热键 F12 已注册`；错误路径为日志提示（无对话框） | 冲突/能力不足有日志可查 | 无 UI 冲突提示/自动改键；Wayland 无原生实现 |
+| UI-QUAKE-005 | 快捷键冲突提示；Wayland 全局快捷键能力检测与回退 | U-AUDIT / 需求 B10 | `grab_key().check()` 失败（BadAccess）→ 日志“已被其他程序占用”，设置页开关失败回滚并弹 toast；热键热更新失败尝试恢复旧键；无 DISPLAY/Wayland 时 `connect()` 失败/不注册 → 日志；应用其它功能不受影响 | partial | 真机：正常注册 `[quake] 全局热键 F12 已注册`；Wayland e2e 验证不假注册；错误路径为日志/ toast | 冲突/能力不足有日志与 toast 可查 | 暂不支持自动改键；Wayland 无原生全局热键 |
 
 ### B11. 插件管理 UI（7 条）
 

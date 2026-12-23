@@ -292,6 +292,13 @@ jobs:
           E2E_DISPLAY=:293 E2E_OUT="$RUNNER_TEMP/tab-drop-insert-line" \
             ./scripts/e2e_tab_drop_insert_line.sh 2>&1 | tee "$RUNNER_TEMP/tab-drop-insert-line.log"
 
+      - name: Run X11 Quake mode e2e
+        run: |
+          set -euo pipefail
+          export XTERVO_BIN="$PWD/target/debug/xtervo"
+          E2E_DISPLAY=:286 E2E_OUT="$RUNNER_TEMP/quake-mode" \
+            ./scripts/e2e_quake_mode.sh 2>&1 | tee "$RUNNER_TEMP/quake-mode.log"
+
       - name: Run X11 tab drag preview e2e
         run: |
           set -euo pipefail

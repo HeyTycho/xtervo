@@ -5,6 +5,9 @@
 //! 热键在独立线程里阻塞等待 KeyPress，再通过 `slint::invoke_from_event_loop`
 //! 回到 UI 线程。自动重复由 [`ToggleGate`] 过滤。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
@@ -71,8 +74,61 @@ impl ToggleGate {
 /// 在 release 后 <30ms 内又按下；X11 repeat 对几乎是连续到达的。
 const REPEAT_PAIR_GAP: Duration = Duration::from_millis(30);
 
-/// 注册全局热键；成功后后台线程一直监听。热键格式：`F12` / `Ctrl+Shift+F12`。
-pub fn spawn_listener(hotkey: &str, on_toggle: impl Fn() + Send + 'static) -> Result<(), String> {
+struct ActiveHotkey {
+    hotkey: String,
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+static ACTIVE: Mutex<Option<ActiveHotkey>> = Mutex::new(None);
+
+fn stop_active(active: Option<ActiveHotkey>) {
+    if let Some(active) = active {
+        active.stop.store(true, Ordering::Relaxed);
+        let _ = active.handle.join();
+    }
+}
+
+/// 进程级 Quake 全局热键服务：启用/禁用、切换热键都立即生效，无需重启。
+///
+/// 禁用或换键时会停止旧监听线程，线程退出前显式 ungrab 并关闭 X 连接，
+/// 立刻把快捷键还给其它程序；旧键解绑后才注册新键，避免同一连接/同一键冲突。
+pub fn reconfigure(enabled: bool, hotkey: &str) -> Result<(), String> {
+    let mut guard = ACTIVE
+        .lock()
+        .map_err(|_| "quake hotkey lock poisoned".to_string())?;
+    if !enabled {
+        stop_active(guard.take());
+        return Ok(());
+    }
+    if guard
+        .as_ref()
+        .is_some_and(|active| active.hotkey == hotkey)
+    {
+        return Ok(());
+    }
+    let previous = guard.take();
+    let previous_hotkey = previous.as_ref().map(|active| active.hotkey.clone());
+    stop_active(previous);
+    match start_listener(hotkey) {
+        Ok(active) => {
+            *guard = Some(active);
+            Ok(())
+        }
+        Err(error) => {
+            // 换键失败时尽量把旧热键恢复回来，避免一次冲突让 Quake 彻底失联。
+            if let Some(old) = previous_hotkey {
+                if let Ok(restored) = start_listener(&old) {
+                    *guard = Some(restored);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+/// 注册全局热键并启动后台监听。热键格式：`F12` / `Ctrl+Shift+F12`。
+fn start_listener(hotkey: &str) -> Result<ActiveHotkey, String> {
     let (mask, keysym) = parse_hotkey(hotkey)?;
     let (conn, screen_num) = xconn::connect()?;
     let root = conn.setup().roots[screen_num].root;
@@ -88,54 +144,71 @@ pub fn spawn_listener(hotkey: &str, on_toggle: impl Fn() + Send + 'static) -> Re
     .map_err(|e| format!("选择 root KeyPress 失败: {e}"))?;
 
     // CapsLock/NumLock 打开时修饰位会变，把常见组合都抓一遍。
-    let mut grabbed = false;
+    let mut grab_masks: Vec<ModMask> = Vec::new();
     for extra in [
         ModMask::default(),
         ModMask::LOCK,
         ModMask::M2,
         ModMask::LOCK | ModMask::M2,
     ] {
+        let combo = mask | extra;
         if let Ok(cookie) = conn.grab_key(
             false,
             root,
-            mask | extra,
+            combo,
             keycode,
             GrabMode::ASYNC,
             GrabMode::ASYNC,
         ) {
             if cookie.check().is_ok() {
-                grabbed = true;
+                grab_masks.push(combo);
             }
         }
     }
-    if !grabbed {
+    if grab_masks.is_empty() {
         return Err(format!("{hotkey} 已被其他程序占用（X11 grab 失败）"));
     }
     conn.flush().map_err(|e| format!("flush 失败: {e}"))?;
     eprintln!("[quake] 全局热键 {hotkey} 已注册");
 
-    std::thread::spawn(move || {
-        let mut gate = ToggleGate::new(Instant::now());
-        loop {
-            match conn.wait_for_event() {
-                Ok(Event::KeyPress(ev)) if ev.detail == keycode => {
-                    eprintln!("[quake] KeyPress state={:?}", ev.state);
-                    if gate.on_press(Instant::now()) {
-                        on_toggle();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let hotkey_owned = hotkey.to_string();
+    let handle = thread::Builder::new()
+        .name("xtervo-quake-hotkey".into())
+        .spawn(move || {
+            let mut gate = ToggleGate::new(Instant::now());
+            while !stop_thread.load(Ordering::Relaxed) {
+                match conn.poll_for_event() {
+                    Ok(Some(Event::KeyPress(ev))) if ev.detail == keycode => {
+                        if gate.on_press(Instant::now()) {
+                            let _ = slint::invoke_from_event_loop(crate::toggle_quake);
+                        }
+                    }
+                    Ok(Some(Event::KeyRelease(ev))) if ev.detail == keycode => {
+                        gate.on_release(Instant::now());
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => thread::sleep(Duration::from_millis(8)),
+                    Err(e) => {
+                        eprintln!("[quake] 监听线程退出: {e}");
+                        break;
                     }
                 }
-                Ok(Event::KeyRelease(ev)) if ev.detail == keycode => {
-                    gate.on_release(Instant::now());
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    eprintln!("[quake] 监听线程退出: {e}");
-                    break;
-                }
             }
-        }
-    });
-    Ok(())
+            // 显式让出被动 grab，再关闭连接；禁用/换键后其它程序可立即收到该键。
+            for combo in &grab_masks {
+                let _ = conn.ungrab_key(keycode, root, *combo);
+            }
+            let _ = conn.flush();
+            eprintln!("[quake] 全局热键 {hotkey_owned} 已释放");
+        })
+        .map_err(|e| format!("启动热键监听线程失败: {e}"))?;
+    Ok(ActiveHotkey {
+        hotkey: hotkey.to_string(),
+        stop,
+        handle,
+    })
 }
 
 fn parse_hotkey(spec: &str) -> Result<(ModMask, u32), String> {
