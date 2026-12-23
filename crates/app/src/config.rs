@@ -490,7 +490,7 @@ pub struct Config {
     /// `bold-color-same-as-fg`，默认 true）。
     pub bold_color_same_as_fg: bool,
     // ---- Quake mode ----
-    /// 启用后 F12（可配置）全局显示/隐藏下拉终端。
+    /// 启用后按 quake_hotkey（默认 super+t，可配置 F12 / Ctrl+Shift+F12 等）全局显示/隐藏下拉终端。
     pub quake_enabled: bool,
     pub quake_hotkey: String,
     /// 屏宽/屏高比例（顶部居中）。
@@ -602,7 +602,7 @@ impl Default for Config {
             bold_color: String::new(),
             bold_color_same_as_fg: true,
             quake_enabled: false,
-            quake_hotkey: "F12".to_string(),
+            quake_hotkey: "super+t".to_string(),
             quake_width: 0.7,
             quake_height: 0.5,
             close_action: "end".to_string(),
@@ -1631,7 +1631,7 @@ mod tests {
         assert_eq!(legacy.effective_right_click(), "off", "显式模式优先");
         assert!(c.paste_on_middle_click);
         assert!(!c.quake_enabled, "Quake 默认关闭");
-        assert_eq!(c.quake_hotkey, "F12");
+        assert_eq!(c.quake_hotkey, "super+t");
         assert_eq!(c.tabbar_position, "top", "默认 TabBar 在上");
         assert!(c.desktop_notifications, "默认允许桌面通知");
         assert!(c.visual_bell, "默认开启视觉铃");

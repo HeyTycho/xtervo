@@ -35,7 +35,7 @@ L2 Headless 应用 E2E（Xvfb + llvmpipe WGPU30 + 真实主循环 + Slint 合成
    e2e_tab_drag_preview：X11 拖出即时独立预览浮窗（不松手即可出现、跟随、动画、
    合并提示、Esc 取消、松手清理）
    e2e_tab_drop_insert_line：跨窗口拖到目标 Tab 左右半区点亮插入竖线并按 gap 插入（含光标不变成文本 I-beam）
-   e2e_quake_mode：Quake 开关/热键热更新立即生效、F12 显示/最小化/恢复、隐藏态禁用恢复几何并释放热键
+   e2e_quake_mode：Quake 默认 super+t 开关/热键热更新立即生效、显示/最小化/恢复、隐藏态禁用恢复几何并释放热键
    e2e_multi_window_gpu：共享 WGPU30 device，关闭 B 后 A 仍继续 native 帧增长
         │  提供：真实 app/Slint/窗口事件循环下的组合正确性
         ▼
@@ -150,8 +150,8 @@ fixture 先打印标题/ASCII/ANSI 颜色/CJK/符号/ANSI 背景/Sixel/`IMAGE-AF
   再拖新窗口唯一的 Tab 回原窗口；验证源窗口关闭、窗口数回到 1、目标 tabs=2、
   PTY shell PID 不变且输出正常。
 - **X11 Quake 模式**（`scripts/e2e_quake_mode.sh`）：禁用时不注册热键；config 热更新启用后
-  立即 grab F12；F12 顶部居中显示 → 最小化隐藏（进程存活）→ 恢复；最小化隐藏态禁用会
-  释放热键、取消最小化并恢复进入前几何；热更新换键 F12→F11 后旧键不再触发。
+  立即 grab 默认 super+t；super+t 顶部居中显示 → 最小化隐藏（进程存活）→ 恢复；最小化
+  隐藏态禁用会释放热键、取消最小化并恢复进入前几何；热更新换键 super+t→F11 后旧键不再触发。
 - **X11 跨窗口插入竖线**（`scripts/e2e_tab_drop_insert_line.sh`）：拖到目标窗口 Tab 左/右半区
   点亮对应插入竖线（gap=0/1），松手按 gap 插入；拖拽悬停期间系统光标保持默认箭头
   （XFixes 像素比对），不再变形。
@@ -306,7 +306,7 @@ JetBrains Mono / DejaVu / Noto CJK 字体；本机沙箱无硬件 GPU 设备透�
 - `e2e_tab_drag_preview.sh`：PASS（预览窗在源窗口外出现/跟随/缩放 188→254px、移回隐藏、
   Esc 取消、merge 提示合并、tear-off 新建窗口后清理）
 - `e2e_tab_drop_insert_line.sh`：PASS（gap=1/gap=0 竖线点亮与按位置插入、拖拽期间光标图像不变）
-- `e2e_quake_mode.sh`：PASS（禁用不占键、热更新启用/换键立即生效、F12 显示/隐藏/恢复、禁用恢复原几何并释放 F12）
+- `e2e_quake_mode.sh`：PASS（默认 super+t；禁用不占键、热更新启用/换键立即生效、显示/隐藏/恢复、禁用恢复原几何并释放热键）
 - `e2e_multi_window_gpu.sh`：PASS（present_windows [1,2]→[1]，native_frames 8→10）
 - `e2e_compositor_alpha.sh`（容器 headless sway/grim）：PASS
   - opaque red/blue 均 `(13,17,23)` diff=0；alpha=0.54 red `(124,9,12)` / blue `(7,9,129)` diff=234

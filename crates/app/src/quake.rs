@@ -127,7 +127,7 @@ pub fn reconfigure(enabled: bool, hotkey: &str) -> Result<(), String> {
     }
 }
 
-/// 注册全局热键并启动后台监听。热键格式：`F12` / `Ctrl+Shift+F12`。
+/// 注册全局热键并启动后台监听。热键格式：`super+t` / `F12` / `Ctrl+Shift+F12`。
 fn start_listener(hotkey: &str) -> Result<ActiveHotkey, String> {
     let (mask, keysym) = parse_hotkey(hotkey)?;
     let (conn, screen_num) = xconn::connect()?;

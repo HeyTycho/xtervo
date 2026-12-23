@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 # Quake 模式 e2e（X11）：
-#   1. 关闭时不注册/不抢占 F12；
+#   1. 默认热键是 super+t；关闭时不注册/不抢占 super+t；
 #   2. config 热更新启用后立即注册热键（无需重启）；
-#   3. F12 显示（顶部居中 70%×50%）→ 再按最小化隐藏 → 再按恢复；
+#   3. super+t 显示（顶部居中 70%×50%）→ 再按最小化隐藏 → 再按恢复；
 #   4. 最小化隐藏态禁用 Quake：释放热键、恢复进入前几何并取消最小化；
-#   5. 热更新换热键 F12 → F11 立即生效，旧键不再触发。
+#   5. 热更新换热键 super+t → F11 立即生效，旧键不再触发。
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -30,7 +30,6 @@ language = "zh"
 confirm_close = false
 desktop_notifications = false
 quake_enabled = false
-quake_hotkey = "F12"
 quake_width = 0.7
 quake_height = 0.5
 EOF
@@ -67,7 +66,11 @@ set_quake_cfg(){ python3 - "$CFG" "$1" "$2" <<'PY'
 import pathlib, re, sys
 p=pathlib.Path(sys.argv[1]); s=p.read_text()
 key,val=sys.argv[2],sys.argv[3]
-s=re.sub(rf'(?m)^{key}\s*=.*$', f'{key} = {val}', s)
+pat=re.compile(rf'(?m)^{key}\s*=.*$')
+if pat.search(s):
+    s=pat.sub(f'{key} = {val}', s, count=1)
+else:
+    s=s.rstrip()+f'\n{key} = {val}\n'
 p.write_text(s)
 PY
 }
@@ -84,44 +87,57 @@ xt.XTestFakeKeyEvent(ctypes.c_void_p(d),kc,1,0); x11.XFlush(ctypes.c_void_p(d));
 xt.XTestFakeKeyEvent(ctypes.c_void_p(d),kc,0,0); x11.XFlush(ctypes.c_void_p(d)); time.sleep(.05)
 PY
 }
-# ---- 1) 关闭状态：F12 不触发，也不占用 ----
+press_super_t(){ python3 - <<'PY'
+import ctypes,ctypes.util,os,time
+x11=ctypes.CDLL(ctypes.util.find_library('X11')); xt=ctypes.CDLL(ctypes.util.find_library('Xtst'))
+x11.XOpenDisplay.restype=ctypes.c_void_p; x11.XOpenDisplay.argtypes=[ctypes.c_char_p]
+x11.XStringToKeysym.restype=ctypes.c_ulong; x11.XStringToKeysym.argtypes=[ctypes.c_char_p]
+x11.XKeysymToKeycode.restype=ctypes.c_ubyte; x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
+d=x11.XOpenDisplay(os.environ['DISPLAY'].encode())
+def kc(name): return x11.XKeysymToKeycode(ctypes.c_void_p(d), x11.XStringToKeysym(name.encode()))
+def key(k,down): xt.XTestFakeKeyEvent(ctypes.c_void_p(d),k,1 if down else 0,0); x11.XFlush(ctypes.c_void_p(d)); time.sleep(.05)
+sup=kc('Super_L'); t=kc('t')
+key(sup,True); key(t,True); key(t,False); key(sup,False); time.sleep(.05)
+PY
+}
+# ---- 1) 关闭状态：super+t 不触发，也不占用 ----
 wait_log '[quake] disabled; global hotkey not registered' 1
-press_key F12; sleep .35
-[ "$(log_count '[quake] show')" -eq 0 ] || { echo "FAIL: 禁用时 F12 触发了 show" >&2; exit 1; }
-[ "$(geom)" = "$IW $IH $IX $IY" ] || { echo "FAIL: 禁用时 F12 改变了窗口几何: $(geom)" >&2; exit 1; }
-echo "[1] disabled: F12 ignored, geometry unchanged"
+press_super_t; sleep .35
+[ "$(log_count '[quake] show')" -eq 0 ] || { echo "FAIL: 禁用时 super+t 触发了 show" >&2; exit 1; }
+[ "$(geom)" = "$IW $IH $IX $IY" ] || { echo "FAIL: 禁用时 super+t 改变了窗口几何: $(geom)" >&2; exit 1; }
+echo "[1] disabled: super+t ignored, geometry unchanged"
 # ---- 2) 热更新启用：立即注册 ----
 set_quake_cfg quake_enabled true
-wait_log '[quake] 全局热键 F12 已注册' 1
-echo "[2] hot-reload enable registered F12 without restart"
-# ---- 3) F12 显示 → 几何为顶部居中 1120x450@240,0 ----
-press_key F12; wait_log '[quake] show 1120x450 at 240,0' 1
+wait_log '[quake] 全局热键 super+t 已注册' 1
+echo "[2] hot-reload enable registered default super+t without restart"
+# ---- 3) super+t 显示 → 几何为顶部居中 1120x450@240,0 ----
+press_super_t; wait_log '[quake] show 1120x450 at 240,0' 1
 sleep .25
 [ "$(geom)" = "1120 450 240 0" ] || { echo "FAIL: Quake 几何异常: $(geom)（期望 1120 450 240 0）" >&2; exit 1; }
-echo "[3] F12 show: $(geom)"
-# ---- 4) F12 隐藏（最小化）→ 再按恢复 ----
-press_key F12; wait_log '[quake] hide (minimized)' 1; sleep .2
+echo "[3] super+t show: $(geom)"
+# ---- 4) super+t 隐藏（最小化）→ 再按恢复 ----
+press_super_t; wait_log '[quake] hide (minimized)' 1; sleep .2
 kill -0 "$AP" 2>/dev/null || { echo "FAIL: Quake 隐藏后进程退出" >&2; exit 1; }
-press_key F12; wait_log '[quake] show 1120x450 at 240,0' 2; sleep .25
+press_super_t; wait_log '[quake] show 1120x450 at 240,0' 2; sleep .25
 [ "$(geom)" = "1120 450 240 0" ] || { echo "FAIL: 恢复后几何异常: $(geom)" >&2; exit 1; }
-echo "[4] F12 hide(process alive) + restore ok"
+echo "[4] super+t hide(process alive) + restore ok"
 # ---- 5) 最小化隐藏态禁用：释放热键、取消最小化并恢复原几何 ----
-press_key F12; wait_log '[quake] hide (minimized)' 2; sleep .2
+press_super_t; wait_log '[quake] hide (minimized)' 2; sleep .2
 set_quake_cfg quake_enabled false
-wait_log '[quake] 全局热键 F12 已释放' 1
+wait_log '[quake] 全局热键 super+t 已释放' 1
 sleep .35
 G=$(geom)
 [ "$G" = "$IW $IH $IX $IY" ] || { echo "FAIL: 禁用 Quake 未恢复原几何/最小化: $(geom)（期望 $IW $IH $IX $IY）" >&2; exit 1; }
 MAP=$(xwininfo -id "$WIN" | awk -F': ' '/Map State/{print $2}')
 [ "$MAP" = "IsViewable" ] || { echo "FAIL: 禁用 Quake 后窗口不可见: Map State=$MAP" >&2; exit 1; }
-BEFORE=$(log_count '[quake] show'); press_key F12; sleep .35
-[ "$(log_count '[quake] show')" -eq "$BEFORE" ] || { echo "FAIL: 禁用后 F12 仍触发 Quake" >&2; exit 1; }
-echo "[5] disable while minimized restored $G and released F12"
-# ---- 6) 热更新换键 F12 → F11：旧键不再触发，新键生效 ----
+BEFORE=$(log_count '[quake] show'); press_super_t; sleep .35
+[ "$(log_count '[quake] show')" -eq "$BEFORE" ] || { echo "FAIL: 禁用后 super+t 仍触发 Quake" >&2; exit 1; }
+echo "[5] disable while minimized restored $G and released super+t"
+# ---- 6) 热更新换键 super+t → F11：旧键不再触发，新键生效 ----
 set_quake_cfg quake_hotkey '"F11"'; set_quake_cfg quake_enabled true
 wait_log '[quake] 全局热键 F11 已注册' 1
-BEFORE=$(log_count '[quake] show'); press_key F12; sleep .3
-[ "$(log_count '[quake] show')" -eq "$BEFORE" ] || { echo "FAIL: 换键后旧 F12 仍触发" >&2; exit 1; }
+BEFORE=$(log_count '[quake] show'); press_super_t; sleep .3
+[ "$(log_count '[quake] show')" -eq "$BEFORE" ] || { echo "FAIL: 换键后旧 super+t 仍触发" >&2; exit 1; }
 press_key F11; wait_log '[quake] show 1120x450 at 240,0' 3; sleep .2
-echo "[6] hotkey switch F12 -> F11 live ok"
+echo "[6] hotkey switch super+t -> F11 live ok"
 echo "PASS: Quake mode e2e"

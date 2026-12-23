@@ -2181,7 +2181,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 1, section: "images", token: "terminal.images.render-hud", en: "Render HUD", zh: "渲染 HUD", keywords: "render hud fps frame rate frame time renderer gpu debug overlay stage0 atlas 帧率 渲染 调试 覆盖层 性能" },
     SettingsCatalogEntry { cat: 1, section: "keys", token: "terminal.keys.backspace", en: "Backspace / Delete binding", zh: "退格 / 删除绑定", keywords: "backspace delete ascii del control-h key encoding 退格 删除 编码" },
     SettingsCatalogEntry { cat: 2, section: "window", token: "window.tabbar.position-bottom", en: "Tab bar at bottom", zh: "标签栏置底", keywords: "tab bar position bottom top 标签栏 位置 底部" },
-    SettingsCatalogEntry { cat: 2, section: "window", token: "window.quake.enabled", en: "Quake mode", zh: "Quake 模式", keywords: "quake drop down hotkey F12 下拉 模式" },
+    SettingsCatalogEntry { cat: 2, section: "window", token: "window.quake.enabled", en: "Quake mode", zh: "Quake 模式", keywords: "quake drop down hotkey super+t win meta F12 下拉 模式" },
     SettingsCatalogEntry { cat: 3, section: "config", token: "advanced.config.path", en: "Config file path", zh: "配置文件路径", keywords: "config path file folder 配置 路径 文件" },
     SettingsCatalogEntry { cat: 3, section: "config", token: "advanced.config.import", en: "Import / export", zh: "导入 / 导出", keywords: "import export tabby profiles 导入 导出" },
     SettingsCatalogEntry { cat: 4, section: "hotkeys", token: "keys.hotkeys.list", en: "Hotkey bindings", zh: "快捷键绑定", keywords: "hotkey shortcut key binding 快捷键 绑定" },
@@ -6574,7 +6574,7 @@ fn clear_default_after_remove(cfg: &mut Config, removed_id: u64) -> bool {
     }
 }
 
-/// Quake Mode：F12 全局显示/隐藏顶部下拉终端。
+/// Quake Mode：全局热键（默认 super+t，可配置）显示/隐藏顶部下拉终端。
 fn toggle_quake() {
     with_app(toggle_quake_inner);
 }
@@ -6611,8 +6611,8 @@ fn toggle_quake_inner(st: &mut AppState) {
     }
     if st.quake_visible {
         // 不能 hide()：Slint 在“最后一个窗口隐藏”时会退出事件循环，进程直接结束，
-        // 全局热键线程也随之消失（表现为第二次 F12 后整个 xtervo 没了）。
-        // 用最小化：窗口仍存在、事件循环/PTY/热键都活着；再由 F12 恢复。
+        // 全局热键线程也随之消失（表现为第二次按热键后整个 xtervo 没了）。
+        // 用最小化：窗口仍存在、事件循环/PTY/热键都活着；再由热键恢复。
         st.ui.window().set_minimized(true);
         st.quake_visible = false;
         eprintln!("[quake] hide (minimized)");
@@ -22817,7 +22817,7 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_toggle_quake(move || {
         runtime::with_window(window_id, |st| {
-            // Wayland 下开启 Quake 只会得到“已启用但 F12 无反应”的假象；明确拒绝
+            // Wayland 下开启 Quake 只会得到“已启用但热键无反应”的假象；明确拒绝
             // 启用（已启用时仍允许关闭，避免用户被困在旧配置里）。
             let quake_enabled = st.cfg.borrow().quake_enabled;
             if !platform::caps().global_hotkey && !quake_enabled {
