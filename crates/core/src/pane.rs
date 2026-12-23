@@ -1846,6 +1846,7 @@ fn spawn_inner(
         shell_pgid,
         current_pgid: shell_pgid,
         keyboard_owner_pgid: 0,
+        pointer_owner_pgid: 0,
         cursor_bits: cursor_bits.clone(),
         scroll: scroll.clone(),
         read_only: read_only.clone(),
@@ -2239,6 +2240,10 @@ struct Actor {
     /// 最近一次声明 kitty/modifyOtherKeys 的 pgrp；只有 owner 退出/回到
     /// shell 才复位，codex→git→codex 返回父 TUI 时不会被误清。
     keyboard_owner_pgid: i32,
+    /// 最近一次启用鼠标/焦点上报（1000/1002/1003/1004/1005/1006）的 pgrp；
+    /// 应用崩溃或被 kill 时常忘记关闭这些模式，前台回到 shell/owner 消失时
+    /// 必须复位，否则鼠标移动会被回显成 `^[[<35;48;10M` 之类可见乱码。
+    pointer_owner_pgid: i32,
     /// 光标快照，供 IME/焦点同步（不依赖 UI 拉帧）。
     cursor_bits: Arc<std::sync::atomic::AtomicU64>,
     /// 滚动位置快照（打包 offset/history），供 UI 无阻塞查询。
@@ -3451,6 +3456,15 @@ impl Actor {
             self.keyboard_owner_pgid = 0;
             self.reset_foreground_keyboard();
         }
+        if should_reset_foreground_keyboard(
+            pgid,
+            self.shell_pgid,
+            self.pointer_owner_pgid,
+            prev_dead,
+        ) {
+            self.pointer_owner_pgid = 0;
+            self.reset_foreground_pointer_modes();
+        }
     }
 
     fn run(mut self) {
@@ -3673,6 +3687,7 @@ impl Actor {
     fn feed_filtered(&mut self, bytes: &[u8]) -> bool {
         let start = Instant::now();
         use std::sync::atomic::Ordering::Relaxed;
+        let mode_before_bits = self.term.mode().bits();
         // 组合音标/ZWJ/VS 是零宽字符，alacritty 把它们挂到前一个格子上但**不标
         // damage**（见 Term::input 的 width == 0 分支）。如果它们单独成批到达，
         // 按脏行拉帧会永远看不到；这里检测到零宽码位就下一帧整屏重取。
@@ -3712,6 +3727,38 @@ impl Actor {
             parsed += chunk_parsed;
         }
 
+        let mut mode_after = *self.term.mode();
+        let mode_before = TermMode::from_bits_truncate(mode_before_bits);
+        // 兼容常见的不完整退出序列：有的 TUI（如 dsh-tui 的
+        // restoreTerminalMinimal）离开备用屏时只发 `?1000l`/`?1006l`，
+        // 漏关当前生效的 1002/1003；残留的鼠标上报会让后续鼠标移动被
+        // shell/readline 回显成 `^[[<35;48;10M` 这类可见乱码。离开备用屏
+        // 且 SGR 编码被关闭、却仍有鼠标跟踪位残留时，按“关闭鼠标上报”处理。
+        if mode_before.contains(TermMode::ALT_SCREEN)
+            && !mode_after.contains(TermMode::ALT_SCREEN)
+            && mode_before.contains(TermMode::SGR_MOUSE)
+            && !mode_after.contains(TermMode::SGR_MOUSE)
+            && mode_after.intersects(TermMode::MOUSE_MODE)
+        {
+            self.advance_vte(b"\x1b[?1002l\x1b[?1003l");
+            mode_after = *self.term.mode();
+            eprintln!("[mouse] 离开备用屏时复位残留鼠标模式");
+        }
+        if mode_after.bits() != mode_before.bits() {
+            let pointer_active = |m: TermMode| {
+                m.intersects(TermMode::MOUSE_MODE) || m.contains(TermMode::FOCUS_IN_OUT)
+            };
+            let before_pointer = pointer_active(mode_before);
+            let after_pointer = pointer_active(mode_after);
+            if !before_pointer && after_pointer {
+                self.pointer_owner_pgid = self.current_pgid;
+            } else if before_pointer && !after_pointer {
+                self.pointer_owner_pgid = 0;
+            }
+            // 模式位变化即使没有画面 damage（例如仅开启/关闭鼠标上报）也要
+            // 立即同步给 UI，否则悬停/点击仍按旧模式处理。
+            self.mode_bits.store(mode_after.bits(), Relaxed);
+        }
         if changed {
             // GNOME scroll-on-output：开启时任何输出都把视口拉回最新（即使已开启
             // scroll_on_output 的用户明确选择“输出即跟随”）。默认 false 时交给
@@ -3720,9 +3767,6 @@ impl Actor {
             if self.scroll_on_output {
                 self.term.scroll_display(Scroll::Bottom);
             }
-            // 鼠标模式（1000/1002/1003）常随 TUI 启动一起打开，UI 需要马上看到，
-            // 不能等下一次拉帧，所以每次解析后刷新快照。
-            self.mode_bits.store(self.term.mode().bits(), Relaxed);
             self.store_cursor();
         }
         let nanos = start.elapsed().as_nanos() as u64;
@@ -4357,6 +4401,7 @@ impl Actor {
         use std::sync::atomic::Ordering::Relaxed;
         self.keyboard_flags.store(0, Relaxed);
         self.modify_other_keys.store(0, Relaxed);
+        self.pointer_owner_pgid = 0;
         self.mode_bits.store(self.term.mode().bits(), Relaxed);
         self.store_cursor();
         self.sync_scroll();
@@ -4380,6 +4425,27 @@ impl Actor {
                 u8::from(had_modify)
             );
         }
+    }
+
+    /// 前台命令退出/切换：崩溃/被 kill 的 TUI 常忘记发送 1000/1002/1003/
+    /// 1005/1006/1004 关闭序列；若残留鼠标上报，后续鼠标移动会被 shell
+    /// 回显成 `^[[<35;48;10M` 这类可见乱码，因此在 owner 消失或回到 shell
+    /// 时复位这些 DEC 私有模式（等价于应用自己发送 disable 序列）。
+    fn reset_foreground_pointer_modes(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mode = self.term.mode();
+        let had_mouse = mode.intersects(TermMode::MOUSE_MODE);
+        let had_focus = mode.contains(TermMode::FOCUS_IN_OUT);
+        if !had_mouse && !had_focus {
+            return;
+        }
+        self.advance_vte(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l");
+        self.mode_bits.store(self.term.mode().bits(), Relaxed);
+        eprintln!(
+            "[mouse] 前台进程变化：复位 mouse={} focus={}",
+            u8::from(had_mouse),
+            u8::from(had_focus)
+        );
     }
 
     /// 全部内容（回滚 + 视口）转成文本；末尾补一个换行（与常见抓取工具一致）。

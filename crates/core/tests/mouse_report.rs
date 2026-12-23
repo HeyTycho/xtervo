@@ -435,3 +435,78 @@ fn wait_file(path: &std::path::Path, count: usize) -> Vec<u8> {
         got.len()
     );
 }
+
+// ------------------------------------- 前台退出后的残留鼠标模式复位
+
+/// 模拟 TUI 开启 1003+1006 后异常退出/交给子进程：
+/// 前台回到 shell 后，xtervo 必须复位残留鼠标模式，避免后续鼠标移动被
+/// shell 回显成可见乱码（如 `^[[<35;48;10M`）。
+#[test]
+fn orphaned_mouse_tracking_resets_when_foreground_returns_to_shell() {
+    let handle = spawn(PaneConfig {
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        shell: Some("/bin/bash".to_string()),
+        args: vec![
+            "--noprofile".to_string(),
+            "--norc".to_string(),
+            "-i".to_string(),
+        ],
+        ..PaneConfig::default()
+    })
+    .expect("spawn interactive bash");
+
+    std::thread::sleep(Duration::from_millis(400));
+    // 子进程打开 1003+1006 后退出，不自行复位；随后前台回到 bash。
+    handle.input(b"/bin/sh -c 'printf \"\\033[?1003h\\033[?1006h\"; sleep 0.6'\n");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !handle.wants_motion() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handle.wants_motion(), "子进程应已开启 1003+1006");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && handle.wants_mouse() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !handle.wants_mouse() && !handle.wants_motion(),
+        "前台回到 shell 后残留鼠标模式未复位"
+    );
+    drop(handle);
+}
+
+/// 兼容不完整的鼠标关闭序列：部分 TUI（例如 dsh-tui 的
+/// restoreTerminalMinimal）只发 `?1000l`/`?1006l`，漏掉 `?1002l`/`?1003l`。
+/// xtervo 在 1000 从开→关时清掉残留的 1002/1003，避免后续悬停被回显成乱码。
+#[test]
+fn partial_mouse_disable_clears_leftover_drag_and_motion_bits() {
+    let handle = spawn(PaneConfig {
+        cols: 20,
+        rows: 5,
+        scrollback: 10,
+        shell: Some("/bin/sh".to_string()),
+        args: vec![
+            "-c".to_string(),
+            "printf '\\033[?1049h\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006h'; sleep 0.2; printf '\\033[?1049l\\033[?1000l\\033[?1006l'; sleep 2".to_string(),
+        ],
+        ..PaneConfig::default()
+    })
+    .expect("spawn pane");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !handle.wants_motion() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(handle.wants_motion(), "先应开启 1003");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && handle.wants_mouse() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !handle.wants_mouse() && !handle.wants_motion(),
+        "仅关闭 1000/1006 后残留的 1002/1003 未清理"
+    );
+    drop(handle);
+}
