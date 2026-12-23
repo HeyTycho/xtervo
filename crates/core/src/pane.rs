@@ -3727,23 +3727,8 @@ impl Actor {
             parsed += chunk_parsed;
         }
 
-        let mut mode_after = *self.term.mode();
+        let mode_after = *self.term.mode();
         let mode_before = TermMode::from_bits_truncate(mode_before_bits);
-        // 兼容常见的不完整退出序列：有的 TUI（如 dsh-tui 的
-        // restoreTerminalMinimal）离开备用屏时只发 `?1000l`/`?1006l`，
-        // 漏关当前生效的 1002/1003；残留的鼠标上报会让后续鼠标移动被
-        // shell/readline 回显成 `^[[<35;48;10M` 这类可见乱码。离开备用屏
-        // 且 SGR 编码被关闭、却仍有鼠标跟踪位残留时，按“关闭鼠标上报”处理。
-        if mode_before.contains(TermMode::ALT_SCREEN)
-            && !mode_after.contains(TermMode::ALT_SCREEN)
-            && mode_before.contains(TermMode::SGR_MOUSE)
-            && !mode_after.contains(TermMode::SGR_MOUSE)
-            && mode_after.intersects(TermMode::MOUSE_MODE)
-        {
-            self.advance_vte(b"\x1b[?1002l\x1b[?1003l");
-            mode_after = *self.term.mode();
-            eprintln!("[mouse] 离开备用屏时复位残留鼠标模式");
-        }
         if mode_after.bits() != mode_before.bits() {
             let pointer_active = |m: TermMode| {
                 m.intersects(TermMode::MOUSE_MODE) || m.contains(TermMode::FOCUS_IN_OUT)
