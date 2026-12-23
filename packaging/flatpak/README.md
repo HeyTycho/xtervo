@@ -128,9 +128,14 @@ flatpak install xtervo io.github.HeyTycho.Xtervo
    `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh` 更新 `cargo-sources.json`。
 2. 本地跑通 `./scripts/test_flatpak_build.sh`（含宿主 shell、metadata 校验、
    Xvfb GUI smoke）并 `./scripts/build_flatpak_bundle.sh` 验证 bundle 安装。
-3. 按 Flathub 当前新应用提交流程（Flathub 网站/官方 submit 入口）提交
-   `packaging/flatpak/io.github.HeyTycho.Xtervo.yaml` 与
-   `cargo-sources.json`；按 Flathub 的 `flatpak-builder-lint`/review 意见修正。
+3. 在 GitHub fork `flathub/flathub`（不要勾选 Copy the master branch only），
+   从 `new-pr` 建分支，把 `io.github.HeyTycho.Xtervo.yaml`、
+   `cargo-sources.json`、`flathub.json`（当前仅 `x86_64`，因为 Skia archive
+   只有 x86_64）复制到提交仓库根目录；向 `flathub/flathub` 的 `new-pr` 分支提
+   PR（不要提到 `master`），按 `flatpak-builder-lint`/review 意见修正。Flathub
+   要求阅读并遵守其 Generative AI policy：AI 工具不得代开/自动提交 PR 或生成
+   PR 文案/回复，manifest 也不能包含 AI 生成/辅助内容，提交前请本人审阅并按
+   政策披露应用中的 AI 生成内容。
    - App id：`io.github.HeyTycho.Xtervo`
    - 需要向 reviewer 说明的权限：`--filesystem=home`（终端需访问用户文件）、
      `--share=network`（SSH/网络 profile）、`--socket=ssh-auth`（SSH agent）、
