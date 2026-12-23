@@ -29,7 +29,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -1891,6 +1891,63 @@ fn spawn_inner(
     })
 }
 
+/// Flatpak 沙箱内是否有 `flatpak-spawn` 可用。
+fn flatpak_spawn_available() -> bool {
+    let in_path = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| dir.join("flatpak-spawn").is_file())
+    });
+    in_path || Path::new("/usr/bin/flatpak-spawn").is_file()
+}
+
+/// Flatpak 沙箱内默认用 `flatpak-spawn --host` 启动宿主 shell，避免终端困在
+/// runtime 的 `/bin/sh` 里；设置 `XTERVO_FLATPAK_SANDBOX_SHELL=1` 可显式回退
+/// 沙箱内 shell。
+fn flatpak_host_shell_enabled() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+        && std::env::var_os("XTERVO_FLATPAK_SANDBOX_SHELL").is_none()
+        && flatpak_spawn_available()
+}
+
+/// 构造 PTY 子进程命令。`host_shell=true` 时经 flatpak-spawn 在宿主运行。
+fn build_pty_command(config: &PaneConfig, shell: &str, host_shell: bool) -> CommandBuilder {
+    if host_shell {
+        let mut cmd = CommandBuilder::new("flatpak-spawn");
+        cmd.arg("--host");
+        cmd.arg("--watch-bus");
+        let cwd = config
+            .cwd
+            .clone()
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        if let Some(cwd) = cwd {
+            cmd.arg(format!("--directory={}", cwd.display()));
+        }
+        for (k, v) in &config.env {
+            cmd.arg(format!("--env={k}={v}"));
+        }
+        cmd.arg("--env=TERM=xterm-256color");
+        cmd.arg("--env=COLORTERM=truecolor");
+        cmd.arg("--");
+        cmd.arg(shell);
+        for arg in &config.args {
+            cmd.arg(arg);
+        }
+        return cmd;
+    }
+    let mut cmd = CommandBuilder::new(shell);
+    for arg in &config.args {
+        cmd.arg(arg);
+    }
+    if let Some(cwd) = &config.cwd {
+        cmd.cwd(cwd);
+    }
+    for (k, v) in &config.env {
+        cmd.env(k, v);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd
+}
+
 /// 打开 PTY + 启动 shell：返回读端/写端/子进程/master。
 ///
 /// 原 `spawn` 的开头部分原样搬入；PTY 尺寸、环境、`TERM` 与关闭 slave 的
@@ -1920,18 +1977,7 @@ fn spawn_pty_io(
         .clone()
         .or_else(|| std::env::var("SHELL").ok())
         .unwrap_or_else(|| "/bin/bash".to_string());
-    let mut cmd = CommandBuilder::new(&shell);
-    for arg in &config.args {
-        cmd.arg(arg);
-    }
-    if let Some(cwd) = &config.cwd {
-        cmd.cwd(cwd);
-    }
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
+    let cmd = build_pty_command(config, &shell, flatpak_host_shell_enabled());
 
     let child = slave
         .spawn_command(cmd)

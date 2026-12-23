@@ -240,6 +240,67 @@ grep -q "/app/bin/xtervo" "$WORK/run.log" &&
     pass "flatpak run 沙箱 /app 安装树可读" ||
     fail "flatpak run 沙箱 /app 检查失败（见 $WORK/run.log）"
 
+# 宿主 shell：Flatpak 内本地 pane 必须经 flatpak-spawn --host 在宿主机运行，
+# 而不是 runtime 的沙箱 shell；同时验证显式回退开关。
+HOST_CHECK_DIR="$HOME_DIR/.flatpak-shell-check"
+rm -rf "$HOST_CHECK_DIR"
+mkdir -p "$HOST_CHECK_DIR"
+cat >"$WORK/host-shell-check.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+export HOME=/home/builder XDG_RUNTIME_DIR=/home/builder/.run
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+Xvfb :98 -screen 0 1280x800x24 -nolisten tcp >/work/target/flatpak-build/xvfb-host.log 2>&1 &
+XPID=$!
+trap 'kill $XPID 2>/dev/null || true' EXIT
+for _ in $(seq 1 100); do
+    [ -S /tmp/.X11-unix/X98 ] && break
+    sleep 0.1
+done
+run_marker() {
+    local marker="$1" cmd="$2" expected="$3"; shift 3
+    rm -f "$marker"
+    DISPLAY=:98 flatpak run --user         --env=SLINT_BACKEND=winit-software         --env=XTERVO_INSTANCE_DIR=/home/builder/.run/xtervo-shell-check         "$@" io.github.HeyTycho.Xtervo --cols 80 --rows 24         --shell /bin/sh -- -c "$cmd"         >/work/target/flatpak-build/host-shell-app.log 2>&1 &
+    local pid=$!
+    for _ in $(seq 1 150); do
+        [ -f "$marker" ] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [ ! -f "$marker" ]; then
+        echo "SHELL_CHECK_FAILED expected=$marker"
+        cat /work/target/flatpak-build/host-shell-app.log || true
+        return 1
+    fi
+    grep -qxF "$expected" "$marker" || { echo "SHELL_CHECK_BAD_MARKER $marker"; return 1; }
+    return 0
+}
+run_marker /home/builder/.flatpak-host-shell-ok \
+    'test ! -e /.flatpak-info && printf HOST_SHELL_OK > /home/builder/.flatpak-host-shell-ok' \
+    HOST_SHELL_OK
+echo HOST_SHELL_CHECK_OK
+run_marker /home/builder/.flatpak-sandbox-shell-ok \
+    'test -e /.flatpak-info && printf SANDBOX_SHELL_OK > /home/builder/.flatpak-sandbox-shell-ok' \
+    SANDBOX_SHELL_OK --env=XTERVO_FLATPAK_SANDBOX_SHELL=1
+echo SANDBOX_SHELL_CHECK_OK
+EOF
+chmod 755 "$WORK/host-shell-check.sh"
+if ! container_exec env HOME=/home/builder XDG_RUNTIME_DIR=/home/builder/.run \
+    dbus-run-session -- bash /work/target/flatpak-build/host-shell-check.sh \
+    >"$WORK/host-shell-check.log" 2>&1; then
+    tail -60 "$WORK/host-shell-check.log" >&2
+    fail "Flatpak host-shell / sandbox-shell 检查失败（日志 $WORK/host-shell-check.log）"
+fi
+grep -q HOST_SHELL_CHECK_OK "$WORK/host-shell-check.log" &&
+    pass "本地 pane 默认经 flatpak-spawn --host 在宿主运行（/.flatpak-info 不存在）" ||
+    fail "宿主 shell 检查缺少 HOST_SHELL_CHECK_OK"
+grep -q SANDBOX_SHELL_CHECK_OK "$WORK/host-shell-check.log" &&
+    pass "XTERVO_FLATPAK_SANDBOX_SHELL=1 回退沙箱 shell 通过" ||
+    fail "沙箱 shell 回退检查失败"
+
 if [[ "$SKIP_GUI" == 1 ]]; then
     skip "SKIP_GUI=1，跳过 Xvfb GUI smoke"
 else

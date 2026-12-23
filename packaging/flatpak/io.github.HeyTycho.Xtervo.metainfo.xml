@@ -6,7 +6,9 @@
   <project_license>GPL-3.0-only</project_license>
   <name>xtervo</name>
   <summary>Native terminal emulator written in Rust and Slint</summary>
-  <developer_name>HeyTycho</developer_name>
+  <developer>
+    <name>HeyTycho</name>
+  </developer>
   <description>
     <p>xtervo is a native Linux terminal emulator focused on low memory use and low input latency. It is built with Rust and Slint and is not affiliated with Tabby or its authors.</p>
     <ul>
@@ -34,6 +36,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.7.3" date="2026-12-23" type="stable">
+      <description>
+        <p>Current release with Flatpak packaging fixes: native host shell via flatpak-spawn, Flatpak app id integration, and runtime Quake hotkey improvements.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-11-25" type="stable">
       <description>
         <p>Patch release fixing the release pipeline on a fresh checkout and CI test environment issues.</p>

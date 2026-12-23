@@ -33,11 +33,12 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # Terminal use: SSH/network and access to the user's files.
+  # Terminal use: SSH/network, SSH agent, and access to the user's files.
   - --share=network
+  - --socket=ssh-auth
   - --filesystem=home
-  # Needed by profiles that explicitly use flatpak-spawn --host. The app does
-  # not currently call it; host-shell integration is a documented blocker.
+  # Local panes launch the user's real shell on the host via
+  # `flatpak-spawn --host --watch-bus` (see crates/core/src/pane.rs).
   - --talk-name=org.freedesktop.Flatpak
 
 modules:

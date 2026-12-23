@@ -18637,7 +18637,7 @@ fn print_diagnostics() {
     }
     let session = platform::SessionFacts::from_env();
     println!("{}", platform::diagnose_summary());
-    println!("xdg_app_id={}", platform::XDG_APP_ID);
+    println!("xdg_app_id={}", platform::xdg_app_id());
     let wayland_hint = session.hint() == platform::UiBackend::Wayland;
     if session.display.as_deref().is_some_and(|v| !v.is_empty()) {
         if wayland_hint {
@@ -23712,12 +23712,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // WM_CLASS ("", "xtervo")，而现有 X11 e2e/WM 习惯是 ("xtervo", "xtervo")，
     // 保持 winit 默认值（argv[0]）以避免 X11 回归。
     if platform::SessionFacts::from_env().hint() == platform::UiBackend::Wayland {
-        match slint::set_xdg_app_id(platform::XDG_APP_ID) {
-            Ok(()) => eprintln!("[platform] xdg_app_id={}", platform::XDG_APP_ID),
-            Err(err) => eprintln!(
-                "[platform] set_xdg_app_id({}) 失败: {err}",
-                platform::XDG_APP_ID
-            ),
+        let app_id = platform::xdg_app_id();
+        match slint::set_xdg_app_id(app_id) {
+            Ok(()) => eprintln!("[platform] xdg_app_id={app_id}"),
+            Err(err) => eprintln!("[platform] set_xdg_app_id({app_id}) 失败: {err}"),
         }
     } else {
         eprintln!("[platform] xdg_app_id 仅在 Wayland 设置；X11 保持 winit 默认 WM_CLASS");
@@ -24301,7 +24299,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Wayland 不允许客户端写窗口图标；桌面项/图标由 app_id 关联。
         eprintln!(
             "[ui] 原生 Wayland 不设置 _NET_WM_ICON：图标由 .desktop + app_id={} 决定",
-            platform::XDG_APP_ID
+            platform::xdg_app_id()
         );
     }
 

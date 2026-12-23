@@ -14,12 +14,33 @@
 //! 都必须走本模块的 `Caps`，不能只看 `DISPLAY`。
 
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
 
 use slint::winit_030::winit;
 
-/// Wayland app_id；必须与打包的 `xtervo.desktop`（`StartupWMClass`、`Icon=xtervo`）
-/// 一致，桌面才能关联图标与启动器。X11 不设置（保持 winit 默认 WM_CLASS）。
+/// 非 Flatpak 安装的 Wayland app_id；必须与打包的 `xtervo.desktop`
+/// （`StartupWMClass`、`Icon=xtervo`）一致，桌面才能关联图标与启动器。
+/// X11 不设置（保持 winit 默认 WM_CLASS）。
 pub const XDG_APP_ID: &str = "xtervo";
+
+/// 解析 Wayland app_id：Flatpak 沙箱里必须与 desktop/AppStream 的
+/// `io.github.HeyTycho.Xtervo` 一致（Flatpak 通过 `FLATPAK_ID` 传入）；
+/// 普通安装继续用 `xtervo`。
+pub fn resolve_xdg_app_id(flatpak_id: Option<&str>) -> &str {
+    match flatpak_id {
+        Some(id) if !id.is_empty() => id,
+        _ => XDG_APP_ID,
+    }
+}
+
+/// 当前进程应使用的 Wayland app_id。
+pub fn xdg_app_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        resolve_xdg_app_id(std::env::var("FLATPAK_ID").ok().as_deref()).to_string()
+    })
+    .as_str()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -309,6 +330,12 @@ mod tests {
     fn app_id_matches_desktop_entry() {
         // packaging/xtervo.desktop: StartupWMClass=xtervo / Icon=xtervo
         assert_eq!(XDG_APP_ID, "xtervo");
+        assert_eq!(resolve_xdg_app_id(None), "xtervo");
+        assert_eq!(resolve_xdg_app_id(Some("")), "xtervo");
+        assert_eq!(
+            resolve_xdg_app_id(Some("io.github.HeyTycho.Xtervo")),
+            "io.github.HeyTycho.Xtervo"
+        );
     }
 
     #[test]
