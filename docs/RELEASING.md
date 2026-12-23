@@ -221,12 +221,14 @@ sha256sum -c dist/SHA256SUMS
    干净容器验证，但尚未接入 release 产物与 `SHA256SUMS`/签名顺序；本地验证命令
    见 `packaging/README.md` 的「本地发布验证状态」。
 6. Flatpak **不在 release workflow 中，也未发布到 Flathub**。本地可复现构建/运行
-   验证用 `scripts/test_flatpak_build.sh`（Docker Fedora 41 容器，不修改宿主）；
-   manifest 目前把 git source pin 在 main commit `3a10cb1`（`v0.6.1` tag 早于
-   Flatpak 打包文件）。发版/提交 Flathub 前需要：把 source 更新到 release tag/commit、
-   重跑 `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh` 核对 `cargo-sources.json`
-   与 Skia archive，并解决默认字体路径、宿主 shell、`xdg_app_id` 等剩余项（见
-   `packaging/flatpak/README.md`）。
+   用 `scripts/test_flatpak_build.sh`（Docker Fedora 41 容器，不修改宿主），
+   `scripts/build_flatpak_bundle.sh` 可导出 `dist/xtervo-<version>-x86_64.flatpak`；
+   2026-12-23 已验证宿主 shell（`flatpak-spawn --host`）、Flatpak `FLATPAK_ID`
+   app_id、metadata 校验与默认字体 GUI smoke。manifest 已把 git source pin 到
+   Flatpak 适配 commit `e4c9c73`；每次发版/提交 Flathub 前仍需要：把 source 更新到
+   新 release commit、重跑 `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh` 核对
+   `cargo-sources.json` 与 Skia archive，并按 `packaging/flatpak/README.md` 提交
+   Flathub 或上传 bundle。
 
 ### 4.6 可选发布签名（GPG detached）
 

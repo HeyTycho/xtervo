@@ -140,12 +140,12 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
   - 发布签名落地：生成真实 key、配置 `XTERVO_GPG_PRIVATE_KEY` secret、发布
     公钥/指纹，并把签名设为 release 常规步骤（见 `docs/RELEASING.md` §4.6）。
   - 自动更新：检查 release → 下载 → 验签 → 调 install.sh --rollback 路径。
-  - Flatpak：本地 `flatpak-builder` 构建、安装 repo、`--version` 与默认字体
-    Xvfb GUI smoke 已验证；仍未发布 Flathub、无 Flatpak CI/`.flatpakrepo`。
-    待测：宿主 shell/文件语义（沙箱 `SHELL=/bin/sh`，无
-    `flatpak-spawn --host` 集成）；`xdg_app_id=xtervo` 与 app id 不一致；
-    Flatpak 下 Wayland/GPU/IME/SSH/Vault 等真实环境验收未做。Snap/APT 仓库后置。
-    不能对外宣称可安装/已发布。
+  - Flatpak：本地 `flatpak-builder` 构建、安装 repo、`--version`、宿主 shell
+    （`flatpak-spawn --host`）、`XTERVO_FLATPAK_SANDBOX_SHELL=1` 回退、`FLATPAK_ID`
+    app_id、默认字体 Xvfb GUI smoke 与 `.flatpak` bundle 安装已验证；仍未提交
+    Flathub、无 release CI/自托管 `.flatpakrepo`。待测：Flatpak 下真实桌面
+    Wayland/GPU/IME/SSH/Vault/Serial 环境验收。Snap/APT 仓库后置。不能对外宣称
+    已上架 Flathub。
 - 验收：干净容器安装/升级/回滚已本地验证；真实 release 上传/下载与签名失败
   拒绝安装仍需在配置维护者账号/密钥后按 `docs/RELEASING.md` 补测；文档已同步
   `packaging/README.md` 与 `packaging/flatpak/README.md`。

@@ -125,10 +125,11 @@ generator) and a pinned prebuilt Skia source exists under `packaging/flatpak/`.
 `scripts/test_flatpak_build.sh` builds it locally in a Docker container
 (flatpak-builder 1.4.4 with `org.freedesktop.Platform/Sdk/rust-stable` 25.08),
 installs from the local repo, and verifies `flatpak run --command=xtervo ...
---version` plus an Xvfb first-frame smoke. The Flatpak is **not published to
-Flathub** (no CI or `.flatpakrepo`); the default-font GUI smoke passes without a
-`font_family` override after adding Freedesktop font paths; host-shell semantics
-(`SHELL=/bin/sh`) and the hard-coded `xdg_app_id=xtervo` also remain unresolved.
+--version`, host-shell execution via `flatpak-spawn --host` (plus the
+`XTERVO_FLATPAK_SANDBOX_SHELL=1` fallback), `FLATPAK_ID`-based Wayland app_id, and
+an Xvfb first-frame smoke with default Font paths. `scripts/build_flatpak_bundle.sh`
+exports `dist/xtervo-<version>-x86_64.flatpak`. The Flatpak is **not yet submitted
+to Flathub** (no release CI or self-hosted `.flatpakrepo`).
 Local verification (`scripts/test_release_local.sh`) covers reproducible AppImage
 builds, clean-container AppImage/tar/.deb runs, and the offline `install-release.sh`
 lifecycle. AUR and Homebrew are **not published yet**, and the AppImage is **not

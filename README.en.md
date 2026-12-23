@@ -230,6 +230,8 @@ With `/dev/dri` xtervo uses the GPU (Skia); otherwise it falls back to `winit-so
 ./scripts/install.sh --rollback       # roll back to the previous version
 ./scripts/test_packaging.sh           # package + clean-prefix install + upgrade/rollback/uninstall
 ./scripts/test_release_local.sh       # local release smoke: AppImage + offline installer + Docker container + Flatpak metadata
+./scripts/test_flatpak_build.sh       # local Flatpak Docker build + host shell + Xvfb smoke
+./scripts/build_flatpak_bundle.sh     # export dist/xtervo-<version>-x86_64.flatpak
 ```
 
 See [`docs/RELEASING.md`](docs/RELEASING.md) and [`packaging/README.md`](packaging/README.md)
@@ -307,8 +309,8 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 > opt-in, COLR v0/v1 and a bounded SVG subset are supported with the edge cases
 > listed in `docs/FONT_FALLBACK.md`), the IME matrix (Ubuntu KVM Wayland fcitx5
 > pinyin/RIME/ibus + Debian X11 verified; other rows unverified), and release
-> (local packaging/container/signature
-> verification done; account publishing and Flatpak build not done). Native
+> (local packaging/container/signature and Flatpak local Docker build/smoke
+> verification done; account publishing and Flathub submission not done). Native
 > Wayland cross-window tab DnD is implemented via a minimal vendored winit
 > 0.30.13 patch (`third_party/winit`, no Slint changes; on by default; see
 > `docs/WAYLAND_DND_DECISION.md` for boundaries). Other bullets below are
@@ -410,9 +412,12 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   (curl | sh with SHA-256 verification), an AppImage build script, and AUR/Homebrew
   packaging files. Release artifacts optionally support detached GPG signatures
   (`SHA256SUMS.asc`; disabled by default, and `install-release.sh` can verify a
-  pinned public key/fingerprint). A Flatpak manifest skeleton with a locally
-  validated AppStream metainfo lives in `packaging/flatpak/`, but is not built or
-  published. Local verification covers reproducible AppImage builds and clean-container
+  pinned public key/fingerprint). A Flatpak manifest with locally validated
+  AppStream metainfo lives in `packaging/flatpak/`; local Docker verification
+  builds it with Flatpak host-shell (`flatpak-spawn --host`) and `FLATPAK_ID` app-id
+  support plus a default-font Xvfb GUI smoke, and `scripts/build_flatpak_bundle.sh`
+  exports `dist/xtervo-<version>-x86_64.flatpak`. It is **not yet published on
+  Flathub**. Local verification covers reproducible AppImage builds and clean-container
   runs, clean-container tar/.deb install/upgrade/rollback/uninstall, and the offline
   `install-release.sh` flow (`scripts/test_release_local.sh`). AUR and Homebrew are
   **not published yet**, and the AppImage is **not uploaded to a release**.

@@ -1,28 +1,35 @@
-# Flatpak（本地 Docker 构建/运行已验证，未发布 Flathub）
+# Flatpak（本地 Docker 构建/宿主 shell/GUI smoke 已验证，可产出 `.flatpak`，待提交 Flathub）
 
-`io.github.HeyTycho.Xtervo.yaml` 是 xtervo 的 Flatpak manifest。2026-12-14 已用
-Docker（Fedora 41 容器，不修改宿主系统包、不需要宿主 sudo）完成一次真实的
-本地构建、从本地 repo 安装并 `flatpak run` 验证。**尚不是受支持的安装方式**：
-未接入 release CI，未上传 Flathub，也未提供 `.flatpakref`/`.flatpakrepo` 仓库；
-当前发布包仍然是 tar.gz / `.deb` / AppImage 构建脚本。
+`io.github.HeyTycho.Xtervo.yaml` 是 xtervo 的 Flatpak manifest。2026-12-23 用
+Docker（Fedora 41 容器，不修改宿主系统包、不需要宿主 sudo）完成了当前版本
+`0.7.3` 的本地构建、宿主 shell 验证、从本地 repo 安装并 `flatpak run` 验证，
+并可通过 `scripts/build_flatpak_bundle.sh` 导出单文件 `.flatpak` bundle（2026-12-23 实测 21 项检查通过；bundle 约 18 MB，已从 bundle 重新安装并验证 `--version`）。
 
-## 已声明
+**发布状态**：本地构建/安装/运行可用；**尚未提交到 Flathub**，也未接入 release
+CI。`packaging/flatpak/README.md` 下方给出 bundle、自托管 repo 与 Flathub 的
+具体发布步骤。
+
+## 已声明与实现
 
 | 项 | 值 |
 |---|---|
 | app id | `io.github.HeyTycho.Xtervo` |
-| runtime | `org.freedesktop.Platform` `25.08`（freedesktop-sdk 25.08.20） |
+| runtime | `org.freedesktop.Platform` `25.08`（freedesktop-sdk 25.08） |
 | SDK | `org.freedesktop.Sdk` + `org.freedesktop.Sdk.Extension.rust-stable` `25.08` |
 | command | `xtervo` |
 | desktop/icon | `packaging/flatpak/io.github.HeyTycho.Xtervo.desktop` + 512/64 图标 |
 | AppStream | `packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml`（安装到 `/app/share/metainfo/`） |
-| 源码 | `type: git`，pinned commit `3a10cb106cda03f86c4821ac6939208bf5ba9af9`（main；`v0.6.1` tag 早于 Flatpak 打包文件，发版时同步到实际 release commit/tag） |
-| cargo 依赖 | `cargo-sources.json`（424 KiB，由 pinned `flatpak-cargo-generator.py` 从 `Cargo.lock` 生成并提交） |
+| 源码 | `type: git`，pinned release commit（修完 Flatpak 适配后的 commit） |
+| cargo 依赖 | `cargo-sources.json`（由 pinned `flatpak-cargo-generator.py` 从 `Cargo.lock` 生成并提交） |
 | Skia 依赖 | 预编译 Skia archive 作为 `type: file` source（URL + SHA-256 固定），通过 `SKIA_BINARIES_URL=file:///run/build/xtervo/skia-binaries.tar.gz` 供离线 `skia-bindings` 构建脚本读取 |
+| 宿主 shell | Flatpak 内本地 PTY pane 默认通过 `flatpak-spawn --host --watch-bus` 启动宿主 shell；`XTERVO_FLATPAK_SANDBOX_SHELL=1` 可回退沙箱内 shell |
+| Wayland app_id | Flatpak 内读取 `FLATPAK_ID` 作为 `xdg_app_id`（`io.github.HeyTycho.Xtervo`）；非 Flatpak 安装保持 `xtervo` |
+| 权限 | Wayland/X11 回退、GPU（`dri`）、网络、SSH agent、`home` 目录、`org.freedesktop.Flatpak` 会话总线名 |
 
-`finish-args`：Wayland/X11 回退、GPU、网络（SSH）、`home` 目录，以及
-`org.freedesktop.Flatpak` 会话总线名（为将来 `flatpak-spawn --host` 预留；
-当前程序不调用它，宿主 shell 问题未解决）。
+说明：宿主 shell 集成只在 Flatpak 沙箱内生效；普通安装的行为不变。本地 pane 的
+shell/cwd/env 会经 `flatpak-spawn --host` 透传；宿主 shell 退出或窗口关闭时
+`--watch-bus` 会让宿主进程退出。SSH/Telnet/Serial 后端走各自传输实现，不经过
+该包装。
 
 ## 本地复现（Docker，不装宿主包）
 
@@ -30,114 +37,128 @@ Docker（Fedora 41 容器，不修改宿主系统包、不需要宿主 sudo）�
 ./scripts/test_flatpak_build.sh
 ```
 
-等价的手动关键步骤（全部在容器内、缓存放在 `target/flatpak-build/`）：
+脚本会：
+1. 构建/复用带 flatpak + flatpak-builder 的 Fedora 41 Docker 镜像；
+2. 用 pinned `flatpak-cargo-generator.py` 从 `Cargo.lock` 重新生成
+   `cargo-sources.json` 并逐字节比对；
+3. 在容器 user 安装 `org.freedesktop.Platform//25.08`、`Sdk//25.08` 与
+   `org.freedesktop.Sdk.Extension.rust-stable//25.08`（`--no-related` 跳过 GPU
+   扩展；缓存在 `target/flatpak-build/home`）；
+4. 运行 `flatpak-builder --repo=...` 构建 manifest（离线 cargo 构建）；
+5. 从本地 repo 安装，验证 `--version`/`--help`/`/app` 安装树；
+6. 在容器 Xvfb 下验证本地 pane 默认运行在宿主（`/.flatpak-info` 不存在）、
+   `XTERVO_FLATPAK_SANDBOX_SHELL=1` 回退沙箱 shell；
+7. 校验 desktop/AppStream 并跑 Xvfb 默认字体首帧 GUI smoke。
+
+常用参数：
 
 ```bash
-IMAGE=xtervo-flatpak-builder:41
-docker build --network host -t "$IMAGE" \
-    -f packaging/docker/Dockerfile.flatpak-builder packaging/docker
-# 容器内（--privileged、uid 1000，HOME 挂载到 target/flatpak-build/home）
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user -y --noninteractive flathub \
-    org.freedesktop.Platform//25.08 \
-    org.freedesktop.Sdk//25.08 \
-    org.freedesktop.Sdk.Extension.rust-stable//25.08
-flatpak-builder --user --force-clean --disable-rofiles-fuse --keep-build-dirs \
-    --repo=/work/target/flatpak-build/repo \
-    --state-dir=/work/target/flatpak-build/state \
-    /work/target/flatpak-build/build-dir \
-    /work/packaging/flatpak/io.github.HeyTycho.Xtervo.yaml
-flatpak --user install --reinstall --noninteractive \
-    /work/target/flatpak-build/repo io.github.HeyTycho.Xtervo
-flatpak run --user --command=xtervo io.github.HeyTycho.Xtervo --version
+REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh   # 重新生成并覆盖 cargo-sources.json
+USE_BUILDER_CACHE=1 ./scripts/test_flatpak_build.sh # 复用 flatpak-builder state
+SKIP_GUI=1 ./scripts/test_flatpak_build.sh        # 跳过 Xvfb GUI smoke
+REBUILD_IMAGE=1 ./scripts/test_flatpak_build.sh   # 重建 Docker 镜像
 ```
 
-容器细节（脚本已处理）：
+## 生成并安装 `.flatpak` bundle
 
-- 镜像 `packaging/docker/Dockerfile.flatpak-builder`（Fedora 41）带 `flatpak`
-  1.16.1、`flatpak-builder` 1.4.4、git/curl、生成器 Python 依赖、
-  `desktop-file-utils`、`appstream`、`dbus-daemon`/`dbus-run-session`、`Xvfb`。
-- Flatpak 1.16 安装 app 时会查询 parental controls，容器里没有 system bus 会报
-  `Could not connect: No such file or directory`；脚本在容器内起一个 user 可写
-  的 D-Bus 并设 `DBUS_SYSTEM_BUS_ADDRESS`，不需要 root。
-- 容器内 `rofiles-fuse` 挂载权限受限，`flatpak-builder` 需加
-  `--disable-rofiles-fuse`；这只影响容器内只读优化，不改变构建内容。
-- SDK/runtime/extension 约 5.8 GiB，首次 `flatpak install` 需要网络；之后复用
-  `target/flatpak-build/home/.local/share/flatpak` 缓存。`target/flatpak-build/`
-  全部被 `.gitignore` 忽略，不提交任何 SDK/构建产物。
+```bash
+./scripts/build_flatpak_bundle.sh
+# → dist/xtervo-0.7.3-x86_64.flatpak（带 SHA-256 输出）
 
-## 本地实测结果（2026-12-14）
+flatpak install --user ./dist/xtervo-0.7.3-x86_64.flatpak
+flatpak run io.github.HeyTycho.Xtervo
+```
 
-环境：宿主 Ubuntu 22.04 + Docker 29.1.3；容器 Fedora 41（`--privileged`）；
-Flatpak 1.16.1 / flatpak-builder 1.4.4；`org.freedesktop.Platform//25.08`、
-`org.freedesktop.Sdk//25.08`、`org.freedesktop.Sdk.Extension.rust-stable//25.08`
-（freedesktop-sdk-25.08.20）。
+bundle 带 `--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo`，
+安装时会提示从 Flathub 获取 `org.freedesktop.Platform//25.08` runtime。
+卸载：`flatpak uninstall io.github.HeyTycho.Xtervo`。
 
-- **`cargo-sources.json` 可复现**：pinned
-  `flatpak-cargo-generator.py`（`flatpak/flatpak-builder-tools` commit
-  `9d86d336a39b9af38b86f114b6ce5820fe260f91`，脚本 SHA-256
-  `0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380`）在离线
-  容器内重新生成，与提交的 424 KiB JSON 逐字节一致（1557 条 source：778 个
-  crates.io archive + 778 个 `.cargo-checksum.json` + vendored source config）。
-- **`flatpak-builder --repo=...` 构建通过**：第一次完整编译
-  `cargo build --locked --release --offline -p xtervo-app --bin xtervo`
-  在容器内耗时约 3m12s（release + thin LTO），`skia-bindings` 使用本地
-  `file://` Skia archive；构建结束导出本地 OSTree repo，并重新导出 debug info。
-  `scripts/test_flatpak_build.sh` 全流程（含重新生成比对 `cargo-sources.json`、
-  构建、安装、`--version`/`--help`、desktop/AppStream 校验、Xvfb GUI smoke）
-  19 项检查全部 PASS。
-- **本地安装与运行通过**：`flatpak --user install --reinstall <repo>
-  io.github.HeyTycho.Xtervo` 成功；
-  `flatpak run --user --command=xtervo io.github.HeyTycho.Xtervo --version` 输出：
+也可以直接用脚本产出的本地 repo（`target/flatpak-build/repo`）：
+`flatpak --user install ./target/flatpak-build/repo io.github.HeyTycho.Xtervo`。
 
-  ```text
-  xtervo 0.6.1
-  commit:  3a10cb106cda
-  built:   2026-12-14T14:39:12Z
-  target:  x86_64-unknown-linux-gnu
-  ```
+## 发布选项
 
-  `--help` 正常；沙箱内 `/app/bin/xtervo`、desktop、metainfo、512/64 图标、
-  LICENSE 均已安装。
-- **元数据校验通过**：构建目录里的 desktop 通过 `desktop-file-validate`；
-  metainfo 通过 `appstreamcli validate --no-net`（仅 info/pedantic：developer
-  tag 提示与 app id 大写 pedantic）。
-- **Xvfb GUI smoke 通过（默认字体）**：容器内 `Xvfb :99` +
-  `dbus-run-session`，`flatpak run --user --env=SLINT_BACKEND=winit-software
-  ... --exit-after-first` 首帧后退出码 0，日志含 `READY TIMING`、
-  `FIRST_DAMAGE_US`，`actual_renderer=winit-software`（headless 无 `/dev/dri`，
-  不验证 GPU）。**不写 `font_family`**，验证 `FONT_SETS` 能找到 Freedesktop
-  runtime 的 `/usr/share/fonts/dejavu/...`。
+### A. GitHub Releases（最省事）
 
-## 已知差距 / 仍阻塞发布项
+1. `./scripts/test_flatpak_build.sh && ./scripts/build_flatpak_bundle.sh`
+2. 把 `dist/xtervo-<version>-x86_64.flatpak` 和对应 SHA-256 上传到 GitHub Release；
+3. 用户下载后 `flatpak install --user ./xtervo-<version>-x86_64.flatpak`。
 
-1. ~~默认字体链不匹配 freedesktop runtime~~ **已修复并验证（2026-12-14）**：
-   `crates/app/src/glyph.rs` 已补 `/usr/share/fonts/dejavu/...` 等 Freedesktop
-   路径；无 `font_family` 的 `flatpak run` GUI smoke 首帧通过。长期仍可改为
-   fontconfig 查询，不再硬编码发行版路径。
-2. **终端宿主 shell/文件语义**：沙箱里 `SHELL=/bin/sh`、`/bin/sh` 来自 runtime，
-   不是用户的宿主 shell；Profile 里写 `/bin/bash`、`/usr/bin/fish` 等宿主路径
-   不会按宿主环境解析。要支持宿主命令需 `flatpak-spawn --host` 集成或明确的
-   产品决策；当前 `finish-args` 里的 `--talk-name=org.freedesktop.Flatpak`
-   只是预留，程序尚未调用。
-3. **app id 与 Wayland app_id 不一致**：程序在 `crates/app` 硬编码
-   `xdg_app_id=xtervo`（日志实测 X11 下仅保持 winit 默认 WM_CLASS），而
-   Flatpak desktop/AppStream 使用 `io.github.HeyTycho.Xtervo`；后续需要统一或
-   接受限制（AppStream 的 `cid-contains-uppercase-letter` pedantic 也来自 app id）。
-4. **未发布 / 无 Flatpak CI**：没有 Flathub 提交、`.flatpakref`/`.flatpakrepo`
-   仓库或 release workflow；`scripts/test_release_local.sh` 仍只做静态校验，
-   真实构建由独立 `scripts/test_flatpak_build.sh` 本地验证。Flathub 审核还需要
-   确认 `--filesystem=home` / `--share=network` 等权限是否符合政策。
-5. **未做真实桌面环境验收**：Flatpak 下的 Wayland、GPU/Skia/llvmpipe 组合、
-   fcitx5 IME、SSH Agent、Vault、Serial/Telnet、插件与自动更新均未在真实 Flatpak
-   运行中测试；现有 e2e 不等价。沙箱无宿主 shell 也会影响这些路径。
-6. **runtime 版本会漂移**：`25.08` 是当前 Flathub 分支；升级 runtime 或
-   `Cargo.lock`（尤其 `skia-bindings` 版本/Slint features）时，需要重新生成
-   `cargo-sources.json` 并核对 Skia archive URL/SHA-256，然后重跑
-   `./scripts/test_flatpak_build.sh`。
+缺点：没有自动更新；每次 release 需要重新运行构建并上传。
 
-在这些项完成前，Flatpak 只能视为“本地可构建/可启动的 manifest”，不要对外
-宣称已发布或受支持。
+### B. 自建 OSTree repo（可自动更新）
+
+需要 GPG key 和 HTTPS 静态托管（GitHub Pages / 对象存储 / 服务器）：
+
+```bash
+KEYID=<gpg-key-id>
+
+flatpak-builder --user --force-clean \
+  --gpg-sign="$KEYID" \
+  --repo=repo \
+  build-dir \
+  packaging/flatpak/io.github.HeyTycho.Xtervo.yaml
+
+flatpak build-update-repo --gpg-sign="$KEYID" --generate-static-deltas repo
+```
+
+上传 `repo/` 到静态站点，并提供 `xtervo.flatpakrepo`：
+
+```ini
+[Flatpak Repo]
+Title=xtervo
+Url=https://<your-host>/flatpak/repo/
+GPGKey=<公钥内容或 URL>
+```
+
+用户：
+
+```bash
+flatpak remote-add --if-not-exists xtervo https://<your-host>/xtervo.flatpakrepo
+flatpak install xtervo io.github.HeyTycho.Xtervo
+```
+
+### C. Flathub 正式发布（推荐给普通用户）
+
+当前 manifest、`cargo-sources.json`、metainfo 与 desktop 已按 Flathub 要求准备；
+尚未提交（需要维护者 GitHub 账号提交并等待人工 review）。流程：
+
+1. 确认 manifest 的 git source `commit:` 指向包含 Flatpak 适配的 release
+   commit，并已 `git push`；`Cargo.lock` 变化时先
+   `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh` 更新 `cargo-sources.json`。
+2. 本地跑通 `./scripts/test_flatpak_build.sh`（含宿主 shell、metadata 校验、
+   Xvfb GUI smoke）并 `./scripts/build_flatpak_bundle.sh` 验证 bundle 安装。
+3. 按 Flathub 当前新应用提交流程（Flathub 网站/官方 submit 入口）提交
+   `packaging/flatpak/io.github.HeyTycho.Xtervo.yaml` 与
+   `cargo-sources.json`；按 Flathub 的 `flatpak-builder-lint`/review 意见修正。
+   - App id：`io.github.HeyTycho.Xtervo`
+   - 需要向 reviewer 说明的权限：`--filesystem=home`（终端需访问用户文件）、
+     `--share=network`（SSH/网络 profile）、`--socket=ssh-auth`（SSH agent）、
+     `--talk-name=org.freedesktop.Flatpak`（本地 shell 经
+     `flatpak-spawn --host` 在宿主运行）；如被要求可进一步拆分或放宽说明。
+   - Skia 预编译 archive 固定了上游 URL + SHA-256；如 review 质疑预编译二进制，
+     需改从源码构建 Skia 或提供来源/许可证说明。
+4. 通过后用户安装：
+   ```bash
+   flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+   flatpak install flathub io.github.HeyTycho.Xtervo
+   flatpak run io.github.HeyTycho.Xtervo
+   ```
+5. 后续发版更新 manifest 的 source commit、metainfo `<releases>` 与
+   `cargo-sources.json`（如有变化），再按 Flathub 仓库流程更新。
+
+## 已知限制 / 待验收项
+
+- 真实桌面环境（GNOME/KDE Wayland、GPU/Skia/llvmpipe、fcitx5 IME、SSH agent、
+  Vault、插件命令、Serial/Telnet）下的 Flatpak 行为未做完整验收；容器内只验证
+  Xvfb + software renderer 首帧与宿主 shell。
+- 终端内运行宿主命令依赖 `flatpak-spawn --host` 与 `org.freedesktop.Flatpak`
+  权限；沙箱内直接访问 `/dev/ttyUSB*` 等串口设备未授权，Serial profile 在
+  Flatpak 下受限；插件若依赖宿主二进制也可能找不到，需要在宿主 shell 中运行。
+- 未接入 release workflow 自动构建/上传 `.flatpak`；`test_flatpak_build.sh` 是
+  本地/CI 可调用的脚本。
+- runtime 升级（`25.08`）或 `Cargo.lock`/`skia-bindings` 变化时，需要重新生成
+  `cargo-sources.json` 并核对 Skia archive URL/SHA-256，再重跑本地构建。
 
 ## 维护 manifest / sources
 
@@ -145,11 +166,11 @@ Flatpak 1.16.1 / flatpak-builder 1.4.4；`org.freedesktop.Platform//25.08`、
   `REGEN_SOURCES=1 ./scripts/test_flatpak_build.sh`；生成器 commit 与脚本 SHA-256
   写死在 `scripts/test_flatpak_build.sh` 顶部，脚本默认会重新生成并逐字节比对，
   不一致即失败。
-- Skia archive：`skia-bindings` build 输出里的 `FROM:` URL 即对应当前 features
-  （当前为 `skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz`，
-  SHA-256 `9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3`）。
-  升级 `skia-bindings`/Slint features 时同步更新 manifest 的 `file` source 与
-  `SKIA_BINARIES_URL`；可先用宿主已有构建的
-  `target/*/build/skia-bindings-*/output` 查看解析出的 URL。
-- 构建产物、日志与 repo 都在 `target/flatpak-build/`（`build.log`、
-  `install.log`、`run.log`、`gui-smoke.log`、`metadata-validate.log` 等），不提交。
+- Skia archive：`skia-bindings` build 输出里的 `FROM:` URL 即对应当前 features；
+  当前 pinned URL/SHA-256 见 manifest；升级 `skia-bindings`/Slint features 时同步
+  更新 manifest 的 `file` source 与 `SKIA_BINARIES_URL`。
+- 默认字体：运行时优先使用 freedesktop runtime 的
+  `/usr/share/fonts/dejavu/...` 等路径（无 `font_family` 的 GUI smoke 已验证）。
+- 构建产物、日志与本地 repo 都在 `target/flatpak-build/`（`build.log`、
+  `install.log`、`run.log`、`host-shell-check.log`、`gui-smoke.log`、
+  `metadata-validate.log` 等），不提交。

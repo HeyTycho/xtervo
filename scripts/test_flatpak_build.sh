@@ -158,7 +158,7 @@ for ref in \
 done
 if [ "${#missing[@]}" -gt 0 ]; then
     flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-    flatpak install --user -y --noninteractive flathub "${missing[@]}"
+    flatpak install --user -y --noninteractive --no-related flathub "${missing[@]}"
 fi
 flatpak --version
 flatpak-builder --version
@@ -261,7 +261,16 @@ done
 run_marker() {
     local marker="$1" cmd="$2" expected="$3"; shift 3
     rm -f "$marker"
-    DISPLAY=:98 flatpak run --user         --env=SLINT_BACKEND=winit-software         --env=XTERVO_INSTANCE_DIR=/home/builder/.run/xtervo-shell-check         "$@" io.github.HeyTycho.Xtervo --cols 80 --rows 24         --shell /bin/sh -- -c "$cmd"         >/work/target/flatpak-build/host-shell-app.log 2>&1 &
+    local inst="/home/builder/.run/xtervo-shell-check-$(basename "$marker")"
+    rm -rf "$inst"
+    mkdir -p "$inst"
+    DISPLAY=:98 flatpak run --user \
+        --env=SLINT_BACKEND=winit-software \
+        --env=XTERVO_SINGLE_INSTANCE=0 \
+        --env=XTERVO_INSTANCE_DIR="$inst" \
+        "$@" io.github.HeyTycho.Xtervo --cols 80 --rows 24 \
+        --shell /bin/sh -- -c "$cmd" \
+        >/work/target/flatpak-build/host-shell-app.log 2>&1 &
     local pid=$!
     for _ in $(seq 1 150); do
         [ -f "$marker" ] && break
@@ -270,6 +279,7 @@ run_marker() {
     done
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    flatpak kill io.github.HeyTycho.Xtervo >/dev/null 2>&1 || true
     if [ ! -f "$marker" ]; then
         echo "SHELL_CHECK_FAILED expected=$marker"
         cat /work/target/flatpak-build/host-shell-app.log || true
@@ -346,4 +356,4 @@ fi
 
 note "完成"
 echo "  $CHECKS 项检查通过；日志与构建产物保留在 target/flatpak-build/"
-echo "  build.log / install.log / run.log / gui-smoke.log / metadata-validate.log"
+echo "  build.log / install.log / run.log / host-shell-check.log / gui-smoke.log / metadata-validate.log"

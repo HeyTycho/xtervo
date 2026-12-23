@@ -226,7 +226,8 @@ export CARGO_HOME=$PWD/.cargo
 ./scripts/install.sh --rollback       # 回滚到上一版
 ./scripts/test_packaging.sh           # 打包 + 干净 prefix 安装 + 升级/回滚/卸载验证
 ./scripts/test_release_local.sh       # 本地发布冒烟：AppImage + 离线安装器 + Docker 容器 + Flatpak 元数据
-./scripts/test_flatpak_build.sh       # Flatpak 本地 Docker 构建/安装/运行/Xvfb GUI smoke（未发布）
+./scripts/test_flatpak_build.sh       # Flatpak 本地 Docker 构建/宿主 shell/运行/Xvfb GUI smoke
+./scripts/build_flatpak_bundle.sh     # 导出 dist/xtervo-<version>-x86_64.flatpak
 ```
 
 发布流程、可复现构建细节见 [`docs/RELEASING.md`](docs/RELEASING.md) 与
@@ -365,11 +366,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；发布包支持可选 GPG 分离签名
   （`SHA256SUMS.asc`，默认未启用；安装器可用固定公钥+指纹验签）。Flatpak
   manifest、已提交的 `cargo-sources.json` 与 Skia 预编译 archive 固定在
-  `packaging/flatpak/`；2026-12-14 用 `scripts/test_flatpak_build.sh` 在 Docker
+  `packaging/flatpak/`；2026-12-23 用 `scripts/test_flatpak_build.sh` 在 Docker
   Fedora 41 容器完成本地 `flatpak-builder --repo=...` 构建、从 repo 安装、
-  `flatpak run --command=xtervo ... --version` 与默认字体的 Xvfb GUI smoke。
-  Flatpak **未发布到 Flathub**，无 CI/`.flatpakrepo`；
-  宿主 shell、`xdg_app_id` 统一与真实桌面环境验收仍未完成。本地已验证 AppImage
+  `flatpak run --command=xtervo ... --version`、宿主 shell（`flatpak-spawn
+  --host`）、`FLATPAK_ID` app_id 与默认字体的 Xvfb GUI smoke；
+  `scripts/build_flatpak_bundle.sh` 可导出 `dist/xtervo-<version>-x86_64.flatpak`。
+  Flatpak **未发布到 Flathub**，无 CI/`.flatpakrepo`，真实桌面环境验收仍未完成。
+  本地已验证 AppImage
   可复现构建与干净容器运行，以及 tar/.deb 干净容器安装/升级/回滚/卸载、
   `install-release.sh` 离线流程（`scripts/test_release_local.sh`）。但
   **AUR/Homebrew 尚未发布，AppImage 尚未上传 release**。自动更新、崩溃报告、

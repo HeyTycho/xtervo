@@ -192,7 +192,8 @@ export CARGO_HOME=$PWD/.cargo
 ./scripts/test_packaging.sh           # package + clean-prefix install + upgrade/rollback/uninstall
 ./scripts/test_release_signing.sh     # offline GPG signing/verification tests
 ./scripts/test_release_local.sh       # AppImage + offline install-release + Docker container + Flatpak metadata
-./scripts/test_flatpak_build.sh       # local Flatpak Docker build/run/Xvfb smoke (unpublished)
+./scripts/test_flatpak_build.sh       # local Flatpak Docker build + host shell + Xvfb smoke
+./scripts/build_flatpak_bundle.sh     # export dist/xtervo-<version>-x86_64.flatpak
 ```
 
 - `scripts/package.sh` builds a release binary, strips a copy, and writes the binary,
@@ -218,14 +219,16 @@ export CARGO_HOME=$PWD/.cargo
   lifecycles in a clean Ubuntu container with `--network none`. It also validates the
   Flatpak manifest, desktop entry and AppStream metainfo without faking a Flatpak
   build. Use `SKIP_CONTAINER=1` without Docker, and `KEEP_TEST=1` to keep logs.
-- `scripts/test_flatpak_build.sh` is the separate local Flatpak build/run smoke:
-  it uses a Docker Fedora 41 image with flatpak + flatpak-builder, installs the
-  25.08 runtime/SDK/rust-stable extension into `target/`, regenerates and compares
+- `scripts/test_flatpak_build.sh` is the local Flatpak build/run smoke: it uses a
+  Docker Fedora 41 image with flatpak + flatpak-builder, installs the 25.08
+  runtime/SDK/rust-stable extension into `target/`, regenerates and compares
   `cargo-sources.json`, runs `flatpak-builder --repo=...`, installs from the local
-  repo, checks `flatpak run --command=xtervo ... --version`, and runs an Xvfb
-  first-frame smoke with software rendering (pre-seeding
-  `font_family = "DejaVu Sans Mono"` because the default built-in font paths do not
-  match the freedesktop runtime). The Flatpak is still not published to Flathub.
+  repo, checks `flatpak run --command=xtervo ... --version`, verifies that local
+  panes launch the host shell through `flatpak-spawn --host` (and that
+  `XTERVO_FLATPAK_SANDBOX_SHELL=1` falls back to the sandbox shell), and runs an
+  Xvfb first-frame smoke with software rendering and the runtime's default fonts.
+  `scripts/build_flatpak_bundle.sh` exports `dist/xtervo-<version>-x86_64.flatpak`;
+  the Flatpak is still not published to Flathub (see `packaging/flatpak/README.md`).
 
 ## Runtime, GPU fallback, first run
 
