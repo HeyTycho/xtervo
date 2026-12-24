@@ -33,13 +33,13 @@ harfrust = { version = "0.12.0", default-features = false, features = ["std"] }
 # rendered from SWASH Outline + CPAL; CBDT/CBLC/sbix PNG color bitmaps are
 # decoded by swash/skrifa. Slice D adds COLR v1 paint graphs via skrifa
 # `ColorGlyph` + tiny-skia, and OpenType `SVG ` table documents via
-# resvg/usvg (bounded size, no text/system fonts/raster images, no external
-# resources). All crates are already present in the workspace lockfile and
-# offline registry cache.
+# resvg/usvg (bounded size, no system fonts, bounded plain text/tspan via
+# resvg's `text` feature only, no external resources). All crates are already
+# present in the workspace lockfile and offline registry cache.
 swash = "0.2.10"
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
-resvg = { version = "0.48.1", default-features = false, features = ["raster-images"] }
+resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "text"] }
 # Same SVG path/IRI parser usvg uses; preflight counts path `d` segments and
 # resolves `<use href>` targets before usvg builds any PathBuilder.
 svgtypes = "0.16"
