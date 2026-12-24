@@ -99,7 +99,6 @@
 调试开关：
 
 ```bash
-XTERVO_LINE_NUMBERS=1            # 终端行号 overlay（会盖住最左约 3 字符）
 XTERVO_FRAME_DUMP=/tmp/frame.txt # 每帧 Frame 文本落盘
 XTERVO_SIXEL_DEBUG=1             # 图片 placement 日志
 ```

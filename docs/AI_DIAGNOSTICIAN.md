@@ -429,7 +429,7 @@ Doctor = 产品主体
 xtervo.diag.v1 env/snapshot/replay/trace
 metrics/observability/scene-diff
 live socket/MCP
-XTERVO_FRAME_DUMP / XTERVO_LINE_NUMBERS
+XTERVO_FRAME_DUMP
 XTERVO_RENDER_PROFILE
 soak/e2e/CI gate
 ```

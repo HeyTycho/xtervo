@@ -201,9 +201,6 @@ export struct PaneView {
     /// Sixel 图片 overlay（按创建顺序，后创建的画在上面）。图片不进终端
     /// cell 文本/选区，也不触发终端帧重绘。
     images: [PaneImage],
-    /// 调试用行号（XTERVO_LINE_NUMBERS=1）。正常为空。
-    line-numbers: [string],
-    line-h: length,
 }
 
 export struct TabView {
@@ -8395,7 +8392,7 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             Text {
-                                text: Lang.t("• Debug overlays: XTERVO_RENDER_HUD=1, XTERVO_LINE_NUMBERS=1, XTERVO_FONTLOG=1.", "• 调试开关：XTERVO_RENDER_HUD=1、XTERVO_LINE_NUMBERS=1、XTERVO_FONTLOG=1。");
+                                text: Lang.t("• Debug overlays: XTERVO_RENDER_HUD=1, XTERVO_FONTLOG=1.", "• 调试开关：XTERVO_RENDER_HUD=1、XTERVO_FONTLOG=1。");
                                 color: Palette.colors.muted;
                                 font-size: 10px;
                                 wrap: word-wrap;

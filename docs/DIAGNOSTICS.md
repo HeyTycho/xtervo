@@ -270,9 +270,6 @@ xtervo diag serve
 ## 排障环境变量（显式 opt-in）
 
 ```bash
-XTERVO_LINE_NUMBERS=1
-# 终端行号 overlay；每行显示 1..N，会盖住最左约 3 个字符，仅调试。
-
 XTERVO_FRAME_DUMP=/tmp/xtervo-frame.txt
 # 每次重绘前把当前 Frame 文本写入该文件；用于区分 Term/Frame 与 Slint 层。
 
