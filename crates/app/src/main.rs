@@ -13615,11 +13615,10 @@ fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
         let _ = std::fs::write(&path, out);
     }
     // XTERVO_GPU_NATIVE=1：真实 Frame -> Scene -> WGPU glyph atlas/背景，先尝试
-    // GPU 出图。成功时**不**碰 CPU framebuffer，也不走 stage 0 纹理上传。
-    // 失败返回 None 才回 CPU，并强制下一帧整屏重绘。
-    let native_background_supported =
-        gpu_native::background_supported(rt.renderer.default_bg_alpha());
-    let native_image = if gpu_native::ready() && native_background_supported {
+    // GPU 出图（含非不透明默认背景，直通 RGBA/alpha 语义由 render-wgpu 复现）。
+    // 成功时**不**碰 CPU framebuffer，也不走 stage 0 纹理上传。失败返回 None
+    // 才回 CPU，并强制下一帧整屏重绘。
+    let native_image = if gpu_native::ready() {
         let (cell_w, cell_h, baseline, font_size) = hidpi_metrics(
             rt.renderer.cell_w,
             rt.renderer.cell_h,
@@ -13638,13 +13637,9 @@ fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
             font_size,
             font_paths: rt.renderer.font_paths(),
             theme_bg: rt.renderer.theme_bg_rgb(),
+            background_alpha: rt.renderer.default_bg_alpha(),
         })
     } else {
-        if gpu_native::ready() && !native_background_supported {
-            // 非不透明默认背景（opacity < 100%）暂不走 GPU-native：丢弃旧
-            // target，避免之后 opacity 回到 100% 时复用带旧 alpha 的缓存。
-            gpu_native::invalidate_pane(id);
-        }
         None
     };
 

@@ -4,8 +4,9 @@
 //! 默认路径：`requested()` 在未设置环境变量时为 true；`XTERVO_CPU=1` /
 //! `XTERVO_GPU=0` / `XTERVO_GPU_NATIVE=0` 关闭；`XTERVO_GPU=1` 的旧 stage 0
 //! CPU framebuffer 纹理上传仅作为显式 `XTERVO_GPU_NATIVE=0` 兼容路径。
-//! 当前仅合成不透明默认背景（clear alpha=255）；`background_opacity < 100%`
-//! 的 pane 由 app 回退 CPU 帧路径。
+//! 默认背景支持任意 alpha（`background_opacity` 0–100%）：Scene clear 使用
+//! 直通 RGBA（主题 RGB + alpha），`render-wgpu` 复现 CPU 帧语义——只有未绘制
+//! 的默认背景像素带 opacity alpha，文字/图片/选区/彩色 cell 背景保持不透明。
 //! - Device/Queue 来自 Slint `RenderingSetup` 的 `GraphicsAPI::WGPU30`
 //!   （`render_probe` 安装，和 `gpu_present` 共用同源 device）。
 //! - 文字来源是 `SceneBuilder::from_frame` 产出的 `TextBatch`，由
@@ -85,6 +86,9 @@ struct PaneTarget {
     dump_written: bool,
     last_selection: Option<Span>,
     last_search: Option<Span>,
+    /// `target_background_key` of the frame whose pixels are in `target`.
+    /// Theme/opacity changes must force a full repaint (and never reuse).
+    last_background: Option<u32>,
 }
 
 // `slint::Image` is deliberately UI-thread-local (it contains `*mut ()`), so
@@ -194,14 +198,6 @@ pub fn totals() -> NativeTotals {
 /// `totals().frames` 为准。
 pub fn ready() -> bool {
     requested() && !failed() && crate::gpu_present::device_queue().is_some()
-}
-
-/// GPU-native 目前只合成不透明默认背景（clear alpha=255）。默认背景带透明度
-/// （`background_opacity < 100%`）时必须回退 CPU 路径：CPU 帧以直通 RGBA 交给
-/// Slint 统一预乘，透明背景、字形/图片 alpha 的混合语义无法用当前不透明
-/// WGPU target 等价表达。
-pub(crate) fn background_supported(default_bg_alpha: u8) -> bool {
-    default_bg_alpha == 255
 }
 
 fn failed() -> bool {
@@ -396,6 +392,9 @@ pub struct PaneFrame<'a> {
     pub font_paths: [&'a str; 4],
     /// 主题默认背景（0x00RRGGBB），同时作为 Scene background/clear。
     pub theme_bg: u32,
+    /// 默认背景 alpha（0..=255，来自 `Renderer::default_bg_alpha`）。
+    /// 仅影响未绘制/默认背景像素；文字、图片、选区、彩色 cell 背景恒不透明。
+    pub background_alpha: u8,
 }
 
 /// Parses `XTERVO_ATLAS_PAGES`: default [`DEFAULT_ATLAS_PAGES`], clamped to
@@ -536,7 +535,8 @@ fn ensure_state(input: &PaneFrame<'_>) -> bool {
     true
 }
 
-fn scene_clear_color(scene: &Scene) -> ([u8; 4], bool) {
+/// Straight-alpha clear color for a Scene background + default background alpha.
+fn scene_clear_color(scene: &Scene, background_alpha: u8) -> ([u8; 4], bool) {
     if let Some(layer) = scene.layer(BACKGROUND_LAYER_Z) {
         for item in &layer.items {
             if let DrawItem::Background(background) = item {
@@ -546,7 +546,7 @@ fn scene_clear_color(scene: &Scene) -> ([u8; 4], bool) {
                         ((color >> 16) & 0xff) as u8,
                         ((color >> 8) & 0xff) as u8,
                         (color & 0xff) as u8,
-                        255,
+                        background_alpha,
                     ],
                     true,
                 );
@@ -554,6 +554,17 @@ fn scene_clear_color(scene: &Scene) -> ([u8; 4], bool) {
         }
     }
     ([0, 0, 0, 255], false)
+}
+
+/// Cache key for what the target's default background pixels depend on:
+/// theme RGB plus the rounded opacity alpha. A change forces a full repaint
+/// because neither partial damage nor target reuse can rewrite every alpha.
+fn target_background_key(theme_bg: u32, background_alpha: u8) -> u32 {
+    (theme_bg & 0x00ff_ffff) | (u32::from(background_alpha) << 24)
+}
+
+fn background_changed(previous: Option<u32>, current: u32) -> bool {
+    previous.is_some_and(|previous| previous != current)
 }
 
 /// damage 契约：只有已有 target、非 full、无行 damage、无图片变化时，
@@ -600,6 +611,19 @@ enum RenderPlan {
 /// texture would keep the previous highlight forever on an idle pane.
 fn selection_or_search_changed(previous: HighlightSignature, frame: &Frame) -> bool {
     previous != HighlightSignature::of(frame)
+}
+
+/// Applies a default-background (theme RGB / opacity alpha) transition to the
+/// reuse decision: the cached pixels carry the old clear alpha everywhere, so
+/// a background change must always repaint fully and must never reuse.
+fn resolve_render_plan(plan: RenderPlan, background_changed: bool) -> RenderPlan {
+    match plan {
+        RenderPlan::Reuse if background_changed => RenderPlan::Render { force_full: true },
+        RenderPlan::Reuse => RenderPlan::Reuse,
+        RenderPlan::Render { force_full } => RenderPlan::Render {
+            force_full: force_full || background_changed,
+        },
+    }
 }
 
 /// Pure reuse decision behind [`render_pane_image`].
@@ -751,7 +775,8 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
         baseline: input.baseline as f32,
         default_background: Some(input.theme_bg & 0x00ff_ffff),
     };
-    let (clear, background_from_scene) = scene_clear_color(&scene);
+    let (clear, background_from_scene) = scene_clear_color(&scene, input.background_alpha);
+    let background = target_background_key(input.theme_bg, input.background_alpha);
 
     let mut guard = STATE
         .lock()
@@ -760,7 +785,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
 
     let target_size = PhysicalSize { width, height };
     let has_image = PANE_IMAGES.with(|images| images.borrow().contains_key(&input.pane));
-    let (previous, target_size_matches) = state
+    let (previous, target_size_matches, last_background) = state
         .panes
         .get(&input.pane)
         .map(|pane| {
@@ -770,9 +795,11 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
                     search: pane.last_search,
                 }),
                 pane.target.size() == target_size,
+                pane.last_background,
             )
         })
-        .unwrap_or((None, false));
+        .unwrap_or((None, false, None));
+    let bg_changed = background_changed(last_background, background);
     if let Some(previous) = previous {
         if selection_or_search_changed(previous, input.frame) {
             // Always-on diagnostic: one line per selection/search transition, never
@@ -792,7 +819,11 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     // 光标闪烁/纯 overlay redraw 没有终端 damage：不要重绘整张 target。
     // 只有已有可复用 GPU image 时才跳过；首帧、resize、图片帧、选区/search
     // 变化、以及回退 CPU 后的旧 target 仍走完整路径。
-    let force_full = match plan_render(previous, has_image, target_size_matches, input.frame) {
+    let plan = resolve_render_plan(
+        plan_render(previous, has_image, target_size_matches, input.frame),
+        bg_changed,
+    );
+    let force_full = match plan {
         RenderPlan::Reuse => {
             if let Some(image) =
                 PANE_IMAGES.with(|images| images.borrow().get(&input.pane).cloned())
@@ -881,6 +912,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
                 dump_written: false,
                 last_selection: None,
                 last_search: None,
+                last_background: None,
             },
         );
     }
@@ -984,6 +1016,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     // was not.
     pane.last_selection = input.frame.selection;
     pane.last_search = input.frame.search;
+    pane.last_background = Some(background);
 
     // 图集满 → reset + retry 是恢复性事件，不是降级；单独记一条，现场能看出
     // “GPU 曾经满过但已经自愈”，不用等进程回退 CPU 才知道。
@@ -1004,7 +1037,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
              wide={} spacer={} hidden={} dim={} selected={} searched={} \
              image_quads={} image_draw_calls={} image_uploads_total={} image_sources={} \
              frame_images={} scene_images={} cursor_overlay_external=true \
-             background_from_scene={} cpu_us={}",
+             background_alpha={} background_from_scene={} cpu_us={}",
             input.pane,
             text.frame,
             scene.revision,
@@ -1046,6 +1079,7 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
             IMAGE_SOURCES.load(Ordering::Relaxed),
             input.frame.images.len(),
             scene.image_count(),
+            input.background_alpha,
             background_from_scene,
             text.cpu_time.as_micros()
                 + stats.below.cpu_time.as_micros()
@@ -1238,10 +1272,87 @@ mod tests {
     }
 
     #[test]
-    fn gpu_native_only_accepts_opaque_default_background() {
-        assert!(background_supported(255));
-        assert!(!background_supported(128));
-        assert!(!background_supported(0));
+    fn scene_clear_color_keeps_theme_rgb_and_applies_background_alpha() {
+        use xtervo_scene::SceneLayer;
+
+        let mut scene = Scene::default();
+        scene.layers.push(SceneLayer {
+            z_index: BACKGROUND_LAYER_Z,
+            items: vec![DrawItem::Background(BackgroundInstance {
+                color: 0x000d_1117,
+            })],
+        });
+        assert_eq!(
+            scene_clear_color(&scene, 255),
+            ([13, 17, 23, 255], true),
+            "opaque backgrounds stay byte-identical"
+        );
+        assert_eq!(
+            scene_clear_color(&scene, 138),
+            ([13, 17, 23, 138], true),
+            "54% opacity keeps straight theme RGB and sets clear alpha"
+        );
+        assert_eq!(
+            scene_clear_color(&scene, 0),
+            ([13, 17, 23, 0], true),
+            "opacity 0 keeps theme RGB with alpha 0 for Slint to premultiply"
+        );
+        assert_eq!(scene_clear_color(&scene, 252), ([13, 17, 23, 252], true));
+
+        let empty = Scene::default();
+        assert_eq!(
+            scene_clear_color(&empty, 138),
+            ([0, 0, 0, 255], false),
+            "without a Scene background item the fallback clear stays opaque black"
+        );
+    }
+
+    #[test]
+    fn background_change_forces_full_repaint_and_breaks_target_reuse() {
+        let opaque = target_background_key(0x000d_1117, 255);
+        let translucent = target_background_key(0x000d_1117, 138);
+        let other_theme = target_background_key(0x0011_2233, 138);
+        assert_ne!(opaque, translucent);
+        assert_eq!(translucent, 0x8a0d_1117);
+        assert_eq!(
+            target_background_key(0xff0d_1117, 138),
+            translucent,
+            "theme key must mask the input color to RGB"
+        );
+        assert_eq!(target_background_key(0x000d_1117, 138), translucent);
+        assert!(!background_changed(Some(translucent), translucent));
+        assert!(background_changed(Some(opaque), translucent));
+        assert!(background_changed(Some(translucent), other_theme));
+        assert!(!background_changed(None, translucent));
+
+        let clean = clean_frame();
+        let reuse = plan_render(Some(HighlightSignature::of(&clean)), true, true, &clean);
+        assert_eq!(reuse, RenderPlan::Reuse);
+        assert_eq!(
+            resolve_render_plan(reuse, true),
+            RenderPlan::Render { force_full: true },
+            "opacity/theme change must not return a cached target with the old alpha"
+        );
+        assert_eq!(resolve_render_plan(reuse, false), RenderPlan::Reuse);
+
+        let mut damaged = clean.clone();
+        damaged.damage.push(LineDamage {
+            line: 0,
+            left: 0,
+            right: 1,
+        });
+        let partial = plan_render(Some(HighlightSignature::of(&damaged)), true, true, &damaged);
+        assert_eq!(
+            partial,
+            RenderPlan::Render { force_full: false },
+            "unchanged background keeps the partial damage path"
+        );
+        assert_eq!(
+            resolve_render_plan(partial, true),
+            RenderPlan::Render { force_full: true },
+            "background change upgrades partial damage to a full repaint"
+        );
+        assert_eq!(resolve_render_plan(partial, false), partial);
     }
 
     #[test]

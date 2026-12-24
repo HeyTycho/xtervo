@@ -453,6 +453,7 @@ pub struct SceneLayerStats {
 pub enum CompositeError {
     Text(TextRenderError),
     Image(ImageError),
+    Backend(crate::BackendError),
 }
 
 impl fmt::Display for CompositeError {
@@ -460,6 +461,7 @@ impl fmt::Display for CompositeError {
         match self {
             Self::Text(error) => write!(f, "text layer: {error}"),
             Self::Image(error) => write!(f, "image layer: {error}"),
+            Self::Backend(error) => write!(f, "scene target: {error}"),
         }
     }
 }
@@ -469,7 +471,14 @@ impl std::error::Error for CompositeError {
         match self {
             Self::Text(error) => Some(error),
             Self::Image(error) => Some(error),
+            Self::Backend(error) => Some(error),
         }
+    }
+}
+
+impl From<crate::BackendError> for CompositeError {
+    fn from(error: crate::BackendError) -> Self {
+        Self::Backend(error)
     }
 }
 
@@ -704,6 +713,11 @@ pub struct GpuImageRenderer {
     pipeline: wgpu::RenderPipeline,
     source_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Straight-alpha finalization pass for translucent scene clears.
+    finalize_pipeline: wgpu::RenderPipeline,
+    finalize_layout: wgpu::BindGroupLayout,
+    finalize_sampler: wgpu::Sampler,
+    finalize_uniform: wgpu::Buffer,
     screen_buffer: wgpu::Buffer,
     screen_bind_group: wgpu::BindGroup,
     screen_size: (u32, u32),
@@ -827,6 +841,89 @@ impl GpuImageRenderer {
             mapped_at_creation: false,
         });
 
+        let finalize_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("xtervo-wgpu-finalize-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("finalize.wgsl").into()),
+        });
+        let finalize_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("xtervo-wgpu-finalize-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let finalize_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("xtervo-wgpu-finalize-pipeline-layout"),
+                bind_group_layouts: &[Some(&finalize_layout)],
+                immediate_size: 0,
+            });
+        let finalize_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("xtervo-wgpu-finalize-pipeline"),
+            layout: Some(&finalize_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &finalize_shader,
+                entry_point: Some("vs_finalize"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &finalize_shader,
+                entry_point: Some("fs_finalize"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FRAME_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let finalize_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("xtervo-wgpu-finalize-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let finalize_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xtervo-wgpu-finalize-uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let registry = ImageTextureRegistry::new(device.clone(), queue.clone());
         Self {
             device,
@@ -834,6 +931,10 @@ impl GpuImageRenderer {
             pipeline,
             source_layout,
             sampler,
+            finalize_pipeline,
+            finalize_layout,
+            finalize_sampler,
+            finalize_uniform,
             screen_buffer,
             screen_bind_group,
             screen_size: (0, 0),
@@ -1067,6 +1168,16 @@ impl GpuImageRenderer {
     /// All source textures referenced by the scene must already be uploaded.
     /// The below/above image pass is submitted separately so the shared queue
     /// order is exactly the draw order; no full-screen copy is involved.
+    ///
+    /// For a translucent `clear` (`clear[3] < 255`), the scene is composited
+    /// into an internal target cleared to `(clear.rgb, 0)`: RGB carries the
+    /// opaque blend result and alpha tracks whether any layer touched a pixel.
+    /// A final pass writes the straight-alpha CPU frame contract into `target`
+    /// (untouched default background keeps `clear[3]`; glyphs, images,
+    /// selection/search overlays, explicit cell backgrounds and underline
+    /// solids become opaque alpha 255). Changing `clear` requires full damage
+    /// (or a new target), because pixels outside the damage scissor keep the
+    /// old straight-alpha bytes.
     pub fn render_scene(
         &mut self,
         text: &mut GpuTextRenderer,
@@ -1075,6 +1186,42 @@ impl GpuImageRenderer {
         sections: &[TextSection<'_>],
         scene: &Scene,
     ) -> Result<SceneLayerStats, CompositeError> {
+        if clear[3] == 255 {
+            let (stats, _) = self.render_scene_with_clear(text, target, clear, sections, scene)?;
+            return Ok(stats);
+        }
+
+        // Translucent default background: the CPU frame contract is
+        // straight-alpha RGBA where only untouched default-background pixels
+        // carry `clear.a`; glyphs, images, selection and explicit cell
+        // backgrounds stay opaque (alpha 255) and blend their RGB against the
+        // opaque theme color. Composite into an internal target cleared to
+        // `(theme.rgb, 0)` (alpha doubles as "touched" coverage), then map the
+        // untouched alpha back to `clear.a` while copying into the exposed
+        // straight-alpha target Slint imports.
+        let mut slot = target
+            .acquire_straight_scene(&self.device)
+            .map_err(CompositeError::Backend)?;
+        let inner = slot
+            .as_mut()
+            .expect("acquire_straight_scene always populates the slot");
+        inner.set_previous_ligature_regions(target.previous_ligature_regions());
+        let internal_clear = [clear[0], clear[1], clear[2], 0];
+        let result = self.render_scene_with_clear(text, inner, internal_clear, sections, scene);
+        let (stats, applied_rect) = result?;
+        target.set_previous_ligature_regions(inner.previous_ligature_regions());
+        self.finalize_straight_alpha(inner.view(), target, clear[3], applied_rect);
+        Ok(stats)
+    }
+
+    fn render_scene_with_clear(
+        &mut self,
+        text: &mut GpuTextRenderer,
+        target: &TextTarget,
+        clear: [u8; 4],
+        sections: &[TextSection<'_>],
+        scene: &Scene,
+    ) -> Result<(SceneLayerStats, Option<[u32; 4]>), CompositeError> {
         let layers = collect_image_layers(scene);
         let size = target.size();
         // Preflight both image layers: a missing upload must fail before the
@@ -1154,11 +1301,99 @@ impl GpuImageRenderer {
         };
         target.set_previous_ligature_regions(next_ligature_regions);
 
-        Ok(SceneLayerStats {
-            text: Some(text_stats),
-            below,
-            above,
-        })
+        Ok((
+            SceneLayerStats {
+                text: Some(text_stats),
+                below,
+                above,
+            },
+            damage_rect,
+        ))
+    }
+
+    /// Copies the internal scene target into the exposed straight-alpha target
+    /// and maps untouched pixels to `background_alpha`. Only `scissor` (the
+    /// same damage rect used for the internal render) is overwritten.
+    fn finalize_straight_alpha(
+        &self,
+        source: &wgpu::TextureView,
+        target: &TextTarget,
+        background_alpha: u8,
+        scissor: Option<[u32; 4]>,
+    ) {
+        let size = target.size();
+        let scissor = match scissor {
+            Some([x, y, w, h]) => {
+                let x = x.min(size.width);
+                let y = y.min(size.height);
+                let w = w.min(size.width.saturating_sub(x));
+                let h = h.min(size.height.saturating_sub(y));
+                if w == 0 || h == 0 {
+                    return;
+                }
+                Some([x, y, w, h])
+            }
+            None => None,
+        };
+        let mut params = Vec::with_capacity(16);
+        for value in [
+            size.width as f32,
+            size.height as f32,
+            f32::from(background_alpha) / 255.0,
+            0.0_f32,
+        ] {
+            params.extend_from_slice(&value.to_le_bytes());
+        }
+        self.queue.write_buffer(&self.finalize_uniform, 0, &params);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xtervo-wgpu-finalize-bind-group"),
+            layout: &self.finalize_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.finalize_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.finalize_uniform.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("xtervo-wgpu-finalize"),
+            });
+        {
+            let color_attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: target.view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("xtervo-wgpu-finalize-pass"),
+                color_attachments: &color_attachments,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some([x, y, w, h]) = scissor {
+                pass.set_scissor_rect(x, y, w, h);
+            }
+            pass.set_pipeline(&self.finalize_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
     }
 
     fn write_screen(&mut self, size: PhysicalSize) {
