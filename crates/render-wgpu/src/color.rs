@@ -25,11 +25,14 @@
 //!   any rendering work; failures return `None`.
 //! - **OpenType `SVG ` table**: a bounded document (raw <= 256 KiB, optional
 //!   gzip decompressed <= 512 KiB, no DTD/entities) is XML-preflighted (no
-//!   patterns/filters/masks/text/images/scripts, bounded element/use-expansion
-//!   count and viewBox), parsed with `usvg` without external resources or
-//!   data-URL images, validated for render-node/segment/gradient/intermediate
-//!   layer/clip budgets, and rasterized with `resvg`/`tiny-skia` directly at
-//!   the fit-to-cell size. In shared documents only the requested `glyph<ID>`
+//!   patterns/filters/masks/text/scripts, bounded element/use-expansion count,
+//!   viewBox and embedded raster-image payloads), parsed with `usvg` without
+//!   external resources, validated for render-node/segment/gradient/image/
+//!   intermediate layer/clip budgets, and rasterized with `resvg`/`tiny-skia`
+//!   directly at the fit-to-cell size. `<image>` accepts only bounded
+//!   `data:image/{png,jpeg,jpg,gif,webp};base64,...` payloads; external/string
+//!   hrefs and `image/svg+xml` are always rejected. `<text>` remains
+//!   unsupported/rejected. In shared documents only the requested `glyph<ID>`
 //!   element is rendered (legacy documents without glyph IDs render the whole
 //!   tree). Malformed/oversized documents return `None`.
 //! - **CBDT/CBLC/sbix color bitmaps**: decoded through `swash`'s color-bitmap
@@ -53,6 +56,7 @@ use skrifa::raw::tables::colr::{Colr as RawColr, Paint as RawPaint};
 use skrifa::raw::types::BoundingBox;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId as SkrifaGlyphId, MetadataProvider};
+use std::sync::Arc;
 use swash::scale::image::Content;
 use swash::scale::{ScaleContext, StrikeWith};
 use swash::zeno::{Fill, Format, Mask, Origin, Scratch, Style};
@@ -105,6 +109,14 @@ const MAX_SVG_CLIP_DEPTH: usize = 8;
 /// the maximum edge of any single temporary group layer.
 const MAX_SVG_INTERMEDIATE_DIM: u32 = 4096;
 const MAX_SVG_INTERMEDIATE_PIXELS: u64 = 8 * 1024 * 1024;
+/// Embedded raster image bounds inside OpenType SVG documents. Only bounded
+/// `data:image/{png,jpeg,jpg,gif,webp};base64,...` URLs are accepted.
+const MAX_SVG_IMAGE_DIM: u32 = MAX_SVG_DOC_DIM as u32;
+const MAX_SVG_IMAGES: usize = 64;
+const MAX_SVG_IMAGE_BYTES: usize = 64 * 1024;
+const MAX_SVG_IMAGE_BASE64_BYTES: usize = 88 * 1024;
+const MAX_SVG_IMAGE_TOTAL_BYTES: usize = 128 * 1024;
+const MAX_SVG_IMAGE_URL_BYTES: usize = MAX_SVG_IMAGE_BASE64_BYTES + 64;
 /// Maximum skrifa COLR v1 traversal depth (matches skrifa's own limit).
 const MAX_COLR_TRAVERSAL_DEPTH: usize = 64;
 
@@ -1605,6 +1617,388 @@ pub(crate) fn decode_svg_document(data: &[u8]) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SvgImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl SvgImageFormat {
+    fn from_mime(mime: &str) -> Option<Self> {
+        if mime.eq_ignore_ascii_case("image/png") {
+            Some(Self::Png)
+        } else if mime.eq_ignore_ascii_case("image/jpeg") || mime.eq_ignore_ascii_case("image/jpg")
+        {
+            Some(Self::Jpeg)
+        } else if mime.eq_ignore_ascii_case("image/gif") {
+            Some(Self::Gif)
+        } else if mime.eq_ignore_ascii_case("image/webp") {
+            Some(Self::Webp)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SvgImageInfo {
+    width: u32,
+    height: u32,
+    pixels: u64,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SvgImageDims {
+    width: u32,
+    height: u32,
+    pixels: u64,
+}
+
+fn svg_image_dims_in_bounds(width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && width <= MAX_SVG_IMAGE_DIM && height <= MAX_SVG_IMAGE_DIM
+}
+
+fn svg_image_dims(width: u32, height: u32) -> Option<SvgImageDims> {
+    if !svg_image_dims_in_bounds(width, height) {
+        return None;
+    }
+    let pixels = u64::from(width).checked_mul(u64::from(height))?;
+    if pixels == 0 || pixels > MAX_COLR_TOTAL_PIXELS {
+        return None;
+    }
+    Some(SvgImageDims {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn svg_png_dimensions(data: &[u8]) -> Option<SvgImageDims> {
+    if data.len() < 33 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    if data.get(8..12) != Some(&13u32.to_be_bytes()[..]) || data.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    let width = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
+    svg_image_dims(width, height)
+}
+
+fn svg_jpeg_dimensions(data: &[u8]) -> Option<SvgImageDims> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
+        return None;
+    }
+    let mut index = 2usize;
+    while index < data.len() {
+        if data[index] != 0xFF {
+            return None;
+        }
+        while index < data.len() && data[index] == 0xFF {
+            index += 1;
+        }
+        let marker = *data.get(index)?;
+        index = index.checked_add(1)?;
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        let len_bytes = data.get(index..index.checked_add(2)?)?;
+        let segment_len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        if segment_len < 2 || index.checked_add(segment_len)? > data.len() {
+            return None;
+        }
+        let is_sof = matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        );
+        if is_sof {
+            if segment_len < 7 {
+                return None;
+            }
+            let height = u32::from(u16::from_be_bytes([
+                *data.get(index + 3)?,
+                *data.get(index + 4)?,
+            ]));
+            let width = u32::from(u16::from_be_bytes([
+                *data.get(index + 5)?,
+                *data.get(index + 6)?,
+            ]));
+            return svg_image_dims(width, height);
+        }
+        index = index.checked_add(segment_len)?;
+    }
+    None
+}
+
+fn svg_gif_dimensions(data: &[u8]) -> Option<SvgImageDims> {
+    if data.len() < 13 || !(data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let logical_w = u32::from(u16::from_le_bytes([data[6], data[7]]));
+    let logical_h = u32::from(u16::from_le_bytes([data[8], data[9]]));
+    let logical = svg_image_dims(logical_w, logical_h)?;
+    let packed = data[10];
+    let mut index = 13usize;
+    if packed & 0x80 != 0 {
+        let entries = 1usize.checked_shl(u32::from(packed & 0x07) + 1)?;
+        let table_bytes = entries.checked_mul(3)?;
+        index = index.checked_add(table_bytes)?;
+        if index > data.len() {
+            return None;
+        }
+    }
+    loop {
+        let block = *data.get(index)?;
+        index = index.checked_add(1)?;
+        match block {
+            0x2C => {
+                let desc = data.get(index..index.checked_add(9)?)?;
+                let frame_w = u32::from(u16::from_le_bytes([desc[4], desc[5]]));
+                let frame_h = u32::from(u16::from_le_bytes([desc[6], desc[7]]));
+                if !svg_image_dims_in_bounds(frame_w, frame_h) {
+                    return None;
+                }
+                let frame_pixels = u64::from(frame_w).checked_mul(u64::from(frame_h))?;
+                if frame_pixels == 0 || frame_pixels > MAX_COLR_TOTAL_PIXELS {
+                    return None;
+                }
+                return Some(SvgImageDims {
+                    width: logical.width,
+                    height: logical.height,
+                    pixels: logical.pixels.max(frame_pixels),
+                });
+            }
+            0x21 => {
+                // Extension block: label byte, then length-prefixed sub-blocks.
+                data.get(index)?;
+                index = index.checked_add(1)?;
+                loop {
+                    let block_len = usize::from(*data.get(index)?);
+                    index = index.checked_add(1)?;
+                    if block_len == 0 {
+                        break;
+                    }
+                    index = index.checked_add(block_len)?;
+                    if index > data.len() {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn svg_webp_dimensions(data: &[u8]) -> Option<SvgImageDims> {
+    if data.len() < 20 || data.get(0..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WEBP") {
+        return None;
+    }
+    let riff_size = usize::try_from(u32::from_le_bytes(data.get(4..8)?.try_into().ok()?)).ok()?;
+    let declared = riff_size.checked_add(8)?;
+    if riff_size < 12 || declared > data.len() {
+        return None;
+    }
+    let chunk_size =
+        usize::try_from(u32::from_le_bytes(data.get(16..20)?.try_into().ok()?)).ok()?;
+    let chunk_end = 20usize.checked_add(chunk_size)?;
+    if chunk_end > data.len() {
+        return None;
+    }
+    match data.get(12..16)? {
+        b"VP8X" => {
+            if chunk_size < 10 || data.len() < 30 {
+                return None;
+            }
+            let width = 1u32
+                + u32::from(data[24])
+                + (u32::from(data[25]) << 8)
+                + (u32::from(data[26]) << 16);
+            let height = 1u32
+                + u32::from(data[27])
+                + (u32::from(data[28]) << 8)
+                + (u32::from(data[29]) << 16);
+            svg_image_dims(width, height)
+        }
+        b"VP8L" => {
+            if chunk_size < 5 || data.len() < 25 || data[20] != 0x2F {
+                return None;
+            }
+            let bits = u32::from_le_bytes(data.get(21..25)?.try_into().ok()?);
+            let width = (bits & 0x3FFF) + 1;
+            let height = ((bits >> 14) & 0x3FFF) + 1;
+            svg_image_dims(width, height)
+        }
+        b"VP8 " => {
+            if chunk_size < 10 || data.len() < 30 || data.get(23..26) != Some(&[0x9D, 0x01, 0x2A]) {
+                return None;
+            }
+            let width = u32::from(u16::from_le_bytes([data[26], data[27]]) & 0x3FFF);
+            let height = u32::from(u16::from_le_bytes([data[28], data[29]]) & 0x3FFF);
+            svg_image_dims(width, height)
+        }
+        _ => None,
+    }
+}
+
+fn svg_image_dimensions(format: SvgImageFormat, data: &[u8]) -> Option<SvgImageDims> {
+    match format {
+        SvgImageFormat::Png => svg_png_dimensions(data),
+        SvgImageFormat::Jpeg => svg_jpeg_dimensions(data),
+        SvgImageFormat::Gif => svg_gif_dimensions(data),
+        SvgImageFormat::Webp => svg_webp_dimensions(data),
+    }
+}
+
+fn svg_base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_svg_base64(payload: &str) -> Option<Vec<u8>> {
+    let bytes = payload.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SVG_IMAGE_BASE64_BYTES {
+        return None;
+    }
+    let mut pad = 0usize;
+    while pad < bytes.len() && bytes[bytes.len() - 1 - pad] == b'=' {
+        pad += 1;
+    }
+    if pad > 2 {
+        return None;
+    }
+    let data_len = bytes.len().checked_sub(pad)?;
+    if data_len == 0 || bytes[..data_len].contains(&b'=') {
+        return None;
+    }
+    let rem = data_len % 4;
+    if rem == 1 {
+        return None;
+    }
+    let expected_pad = match rem {
+        0 => 0,
+        2 => 2,
+        3 => 1,
+        _ => return None,
+    };
+    if pad > 0 && (bytes.len() % 4 != 0 || pad != expected_pad) {
+        return None;
+    }
+    let decoded_len = (data_len / 4) * 3
+        + match rem {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+    if decoded_len == 0 || decoded_len > MAX_SVG_IMAGE_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(decoded_len);
+    let groups = data_len / 4;
+    for group in 0..groups {
+        let index = group * 4;
+        let a = svg_base64_value(bytes[index])?;
+        let b = svg_base64_value(bytes[index + 1])?;
+        let c = svg_base64_value(bytes[index + 2])?;
+        let d = svg_base64_value(bytes[index + 3])?;
+        out.push((a << 2) | (b >> 4));
+        out.push(((b & 0x0F) << 4) | (c >> 2));
+        out.push(((c & 0x03) << 6) | d);
+    }
+    let tail = &bytes[groups * 4..data_len];
+    match tail.len() {
+        0 => {}
+        2 => {
+            let a = svg_base64_value(tail[0])?;
+            let b = svg_base64_value(tail[1])?;
+            out.push((a << 2) | (b >> 4));
+        }
+        3 => {
+            let a = svg_base64_value(tail[0])?;
+            let b = svg_base64_value(tail[1])?;
+            let c = svg_base64_value(tail[2])?;
+            out.push((a << 2) | (b >> 4));
+            out.push(((b & 0x0F) << 4) | (c >> 2));
+        }
+        _ => return None,
+    }
+    if out.len() != decoded_len {
+        return None;
+    }
+    Some(out)
+}
+
+fn validate_svg_image_data(format: SvgImageFormat, data: &[u8]) -> Option<SvgImageInfo> {
+    if data.is_empty() || data.len() > MAX_SVG_IMAGE_BYTES {
+        return None;
+    }
+    let dims = svg_image_dimensions(format, data)?;
+    Some(SvgImageInfo {
+        width: dims.width,
+        height: dims.height,
+        pixels: dims.pixels,
+        bytes: data.len(),
+    })
+}
+
+fn parse_svg_data_url(href: &str) -> Option<SvgImageInfo> {
+    if href.is_empty() || href.len() > MAX_SVG_IMAGE_URL_BYTES {
+        return None;
+    }
+    let bytes = href.as_bytes();
+    if !bytes.iter().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
+    if bytes.len() < 5 || !bytes.get(..5)?.eq_ignore_ascii_case(b"data:") {
+        return None;
+    }
+    let rest = href.get(5..)?;
+    let (header, payload) = rest.split_once(',')?;
+    if payload.contains(',') {
+        return None;
+    }
+    let (mime, suffix) = header.split_once(';')?;
+    if !suffix.eq_ignore_ascii_case("base64") {
+        return None;
+    }
+    let format = SvgImageFormat::from_mime(mime)?;
+    let decoded = decode_svg_base64(payload)?;
+    validate_svg_image_data(format, &decoded)
+}
+
+fn svg_image_href<'a, 'input>(node: resvg::usvg::roxmltree::Node<'a, 'input>) -> Option<&'a str> {
+    let mut href = None;
+    for attr in node.attributes().filter(|attr| attr.name() == "href") {
+        if !matches!(attr.namespace(), None | Some(SVG_ATTR_XLINK_NS)) || href.is_some() {
+            return None;
+        }
+        href = Some(attr.value());
+    }
+    href
+}
+
+fn resolve_svg_image_data(mime: &str, data: Arc<Vec<u8>>) -> Option<resvg::usvg::ImageKind> {
+    let format = SvgImageFormat::from_mime(mime)?;
+    validate_svg_image_data(format, &data)?;
+    Some(match format {
+        SvgImageFormat::Png => resvg::usvg::ImageKind::PNG(data),
+        SvgImageFormat::Jpeg => resvg::usvg::ImageKind::JPEG(data),
+        SvgImageFormat::Gif => resvg::usvg::ImageKind::GIF(data),
+        SvgImageFormat::Webp => resvg::usvg::ImageKind::WEBP(data),
+    })
+}
+
 /// Summary of a validated SVG XML document used to select/render one glyph.
 pub(crate) struct SvgXmlSummary {
     has_explicit_glyph_ids: bool,
@@ -1705,10 +2099,12 @@ fn svg_shape_segment_work(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<
 }
 
 /// Preflights raw SVG XML before usvg expansion/parsing: rejects dangerous or
-/// expandable constructs (patterns, filters, masks, markers, text, images,
-/// scripts, `objectBoundingBox` clip paths), bounds XML size/depth, and
-/// bounds both the node count and path-building segment work produced by
-/// `<use>` expansion (cycle-safe, depth-limited, with checked arithmetic).
+/// expandable constructs (patterns, filters, masks, markers, text, scripts,
+/// `objectBoundingBox` clip paths), bounds XML size/depth, validates embedded
+/// `<image>` data URLs (bounded PNG/JPEG/GIF/WebP base64 payloads, headers,
+/// dimensions and byte/pixel budgets across `<use>` expansion), and bounds
+/// both the node count and path-building segment work produced by `<use>`
+/// expansion (cycle-safe, depth-limited, with checked arithmetic).
 /// When `target_id` is supplied, also reports whether the document defines
 /// explicit `glyph<ID>` elements and whether/where the requested target
 /// appears.
@@ -1722,10 +2118,33 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         elements: usize,
         segments: u64,
         height: usize,
+        images: usize,
+        image_bytes: u64,
+        image_pixels: u64,
+    }
+
+    impl Work {
+        fn add(&mut self, other: Work) -> Option<()> {
+            self.elements = self.elements.checked_add(other.elements)?;
+            self.segments = self.segments.checked_add(other.segments)?;
+            self.images = self.images.checked_add(other.images)?;
+            self.image_bytes = self.image_bytes.checked_add(other.image_bytes)?;
+            self.image_pixels = self.image_pixels.checked_add(other.image_pixels)?;
+            if self.elements > MAX_SVG_EXPANDED_ELEMENTS
+                || self.segments > MAX_SVG_PATH_SEGMENTS as u64
+                || self.images > MAX_SVG_IMAGES
+                || self.image_bytes > MAX_SVG_IMAGE_TOTAL_BYTES as u64
+                || self.image_pixels > MAX_COLR_TOTAL_PIXELS
+            {
+                return None;
+            }
+            Some(())
+        }
     }
 
     struct Expansion<'a, 'input> {
         ids: std::collections::HashMap<String, XmlNode<'a, 'input>>,
+        image_metrics: std::collections::HashMap<usize, SvgImageInfo>,
         memo: std::collections::HashMap<usize, Work>,
         active: Vec<usize>,
     }
@@ -1765,38 +2184,41 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
             }
             self.active.push(key);
             let name = node.tag_name().name();
+            let (images, image_bytes, image_pixels) = if name == "image" {
+                let info = self.image_metrics.get(&key)?;
+                (1usize, info.bytes as u64, info.pixels)
+            } else {
+                (0, 0, 0)
+            };
             let mut total = Work {
                 elements: 1,
                 segments: svg_shape_segment_work(node)?,
                 height: 1,
+                images,
+                image_bytes,
+                image_pixels,
             };
-            if total.segments > MAX_SVG_PATH_SEGMENTS as u64 {
+            if total.segments > MAX_SVG_PATH_SEGMENTS as u64
+                || total.images > MAX_SVG_IMAGES
+                || total.image_bytes > MAX_SVG_IMAGE_TOTAL_BYTES as u64
+                || total.image_pixels > MAX_COLR_TOTAL_PIXELS
+            {
                 return None;
             }
             if name == "use" {
                 if let Some(target) = self.use_target(node) {
                     let child = self.work(target, depth + 1)?;
-                    total.elements = total.elements.checked_add(child.elements)?;
-                    total.segments = total.segments.checked_add(child.segments)?;
+                    total.add(child)?;
                     total.height = total.height.max(child.height.checked_add(1)?);
                 }
             } else {
                 for child_node in node.children().filter(|n| n.is_element()) {
                     let child = self.work(child_node, depth + 1)?;
-                    total.elements = total.elements.checked_add(child.elements)?;
-                    total.segments = total.segments.checked_add(child.segments)?;
+                    total.add(child)?;
                     total.height = total.height.max(child.height.checked_add(1)?);
-                    if total.elements > MAX_SVG_EXPANDED_ELEMENTS
-                        || total.segments > MAX_SVG_PATH_SEGMENTS as u64
-                    {
-                        return None;
-                    }
                 }
             }
-            if total.elements > MAX_SVG_EXPANDED_ELEMENTS
-                || total.segments > MAX_SVG_PATH_SEGMENTS as u64
-                || depth.checked_add(total.height)? > MAX_SVG_XML_DEPTH
-            {
+            if depth.checked_add(total.height)? > MAX_SVG_XML_DEPTH {
                 return None;
             }
             self.active.pop();
@@ -1857,6 +2279,8 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     }
 
     let mut ids = std::collections::HashMap::new();
+    let mut image_metrics = std::collections::HashMap::new();
+    let mut image_elements = 0usize;
     let mut elements = 0usize;
     let mut has_explicit_glyph_ids = false;
     let mut target_found = false;
@@ -1870,7 +2294,6 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
                 | "filter"
                 | "mask"
                 | "marker"
-                | "image"
                 | "text"
                 | "tspan"
                 | "textPath"
@@ -1900,6 +2323,18 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         if depth > MAX_SVG_XML_DEPTH {
             return None;
         }
+        if name == "image" {
+            image_elements = image_elements.checked_add(1)?;
+            if image_elements > MAX_SVG_IMAGES {
+                return None;
+            }
+            if node.children().any(|child| child.is_element()) {
+                return None;
+            }
+            let href = svg_image_href(node)?;
+            let info = parse_svg_data_url(href)?;
+            image_metrics.insert(node.range().start, info);
+        }
         if let Some(id) = node.attribute("id") {
             if is_explicit_glyph_id(id) {
                 has_explicit_glyph_ids = true;
@@ -1913,6 +2348,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     }
     let mut expansion = Expansion {
         ids,
+        image_metrics,
         memo: std::collections::HashMap::new(),
         active: Vec::new(),
     };
@@ -2033,6 +2469,8 @@ struct SvgTreeValidator {
     height: u32,
     nodes: usize,
     segments: usize,
+    images: usize,
+    image_bytes: u64,
 }
 
 impl SvgTreeValidator {
@@ -2077,6 +2515,72 @@ impl SvgTreeValidator {
 
     fn charge_surface(&mut self, surface: SvgSurface, budget: &mut u64) -> Option<()> {
         *budget = budget.checked_add(surface.pixels)?;
+        if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
+            return None;
+        }
+        Some(())
+    }
+
+    fn validate_image(
+        &mut self,
+        image: &resvg::usvg::Image,
+        parent_transform: TsTransform,
+        budget: &mut u64,
+    ) -> Option<()> {
+        self.charge_node()?;
+        self.images = self.images.checked_add(1)?;
+        if self.images > MAX_SVG_IMAGES {
+            return None;
+        }
+        if !parent_transform.is_finite()
+            || !image.abs_transform().is_finite()
+            || !self.fit_ts.pre_concat(parent_transform).is_finite()
+        {
+            return None;
+        }
+        let size = image.size();
+        let source_w = size.width();
+        let source_h = size.height();
+        if !source_w.is_finite()
+            || !source_h.is_finite()
+            || source_w <= 0.0
+            || source_h <= 0.0
+            || source_w > MAX_SVG_DOC_DIM
+            || source_h > MAX_SVG_DOC_DIM
+        {
+            return None;
+        }
+        let bbox = image.abs_bounding_box();
+        let bounds = [bbox.left(), bbox.top(), bbox.right(), bbox.bottom()];
+        if !bounds.iter().all(|value| value.is_finite())
+            || bbox.width() <= 0.0
+            || bbox.height() <= 0.0
+            || bounds.iter().any(|value| value.abs() > MAX_SVG_DOC_DIM)
+            || bbox.width() > MAX_SVG_DOC_DIM
+            || bbox.height() > MAX_SVG_DOC_DIM
+        {
+            return None;
+        }
+        let (format, data) = match image.kind() {
+            resvg::usvg::ImageKind::PNG(data) => (SvgImageFormat::Png, data),
+            resvg::usvg::ImageKind::JPEG(data) => (SvgImageFormat::Jpeg, data),
+            resvg::usvg::ImageKind::GIF(data) => (SvgImageFormat::Gif, data),
+            resvg::usvg::ImageKind::WEBP(data) => (SvgImageFormat::Webp, data),
+            resvg::usvg::ImageKind::SVG(_) => return None,
+        };
+        if data.is_empty() || data.len() > MAX_SVG_IMAGE_BYTES {
+            return None;
+        }
+        self.image_bytes = self.image_bytes.checked_add(data.len() as u64)?;
+        if self.image_bytes > MAX_SVG_IMAGE_TOTAL_BYTES as u64 {
+            return None;
+        }
+        let info = validate_svg_image_data(format, data.as_slice())?;
+        if (info.width as f32 - source_w).abs() > 0.5 || (info.height as f32 - source_h).abs() > 0.5
+        {
+            return None;
+        }
+        *budget = budget.checked_add(info.pixels)?;
         if *budget > MAX_SVG_INTERMEDIATE_PIXELS {
             return None;
         }
@@ -2144,8 +2648,9 @@ impl SvgTreeValidator {
                 self.charge_node()?;
                 self.validate_path(path, parent_transform)
             }
-            // External/embedded images and text are never rendered.
-            resvg::usvg::Node::Image(_) | resvg::usvg::Node::Text(_) => None,
+            resvg::usvg::Node::Image(image) => self.validate_image(image, parent_transform, budget),
+            // Text is never rendered.
+            resvg::usvg::Node::Text(_) => None,
         }
     }
 
@@ -2340,7 +2845,8 @@ impl SvgTreeValidator {
                 }
                 Some(())
             }
-            resvg::usvg::Node::Image(_) | resvg::usvg::Node::Text(_) => None,
+            resvg::usvg::Node::Image(image) => self.validate_image(image, parent_transform, budget),
+            resvg::usvg::Node::Text(_) => None,
         }
     }
 }
@@ -2363,8 +2869,8 @@ fn usvg_tree_builds() -> usize {
 /// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
 /// by usvg/resvg without external resources or fonts, at the fit-to-cell size.
 /// Shared documents render only the requested `glyph<ID>` element via `<use>`
-/// semantics; dangerous constructs and oversized/intermediate allocations are
-/// rejected before render.
+/// semantics; dangerous constructs, unsafe/oversized embedded images and
+/// oversized/intermediate allocations are rejected before render.
 pub fn rasterize_svg(
     bytes: &[u8],
     index: u32,
@@ -2383,7 +2889,7 @@ pub fn rasterize_svg(
     let mut options = resvg::usvg::Options::default();
     options.resources_dir = None;
     options.image_href_resolver = resvg::usvg::ImageHrefResolver {
-        resolve_data: Box::new(|_, _, _| None),
+        resolve_data: Box::new(|mime, data, _| resolve_svg_image_data(mime, data)),
         resolve_string: Box::new(|_, _| None),
     };
     #[cfg(test)]
@@ -2430,6 +2936,8 @@ pub fn rasterize_svg(
         height: h,
         nodes: 0,
         segments: 0,
+        images: 0,
+        image_bytes: 0,
     };
     let mut budget = 0u64;
     validator.charge_node()?;
@@ -2596,6 +3104,39 @@ mod tests {
     const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-shared-test.ttf");
     const SVG_DEFS_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-defs-test.ttf");
     const SVG_BUDGET_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-budget-test.ttf");
+    const SVG_IMAGE_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-image-test.ttf");
+
+    // Fixture codepoints in svg-image-test.ttf (see scripts/gen_color_fixtures.py).
+    const IMG_PNG: char = '\u{1F610}';
+    const IMG_JPEG: char = '\u{1F611}';
+    const IMG_GIF: char = '\u{1F612}';
+    const IMG_WEBP: char = '\u{1F613}';
+    const IMG_SHARED_PNG: char = '\u{1F614}';
+    const IMG_SHARED_JPEG: char = '\u{1F615}';
+    const IMG_EXTERNAL_HTTP: char = '\u{1F616}';
+    const IMG_EXTERNAL_FILE: char = '\u{1F617}';
+    const IMG_HUGE_PIXELS: char = '\u{1F618}';
+    const IMG_HUGE_DIM: char = '\u{1F619}';
+    const IMG_INVALID_BASE64: char = '\u{1F61A}';
+    const IMG_INVALID_MIME: char = '\u{1F61B}';
+    const IMG_SVG_MIME: char = '\u{1F61C}';
+    const IMG_OVERSIZED_PAYLOAD: char = '\u{1F61D}';
+    const IMG_TEXT: char = '\u{1F61E}';
+    const IMG_CHILD: char = '\u{1F61F}';
+
+    const PNG_RED_BLUE_DATA_URL: &str = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAG0lEQVR4nGP8z8DAwMDAyPCf",
+        "gYGBiQEJ4OYAAF7TAge/1IRjAAAAAElFTkSuQmCC"
+    );
+    const PNG_2048_HEADER_URL: &str = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAACAAAAAgACAIAAAA9xURn"
+    );
+    const PNG_65537X1_HEADER_URL: &str = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgABAAEAAAABCAIAAAAL0h+x"
+    );
 
     fn svg_document_for(bytes: &[u8], ch: char) -> Vec<u8> {
         let font = Face::parse(bytes, 0).expect("fixture font");
@@ -3205,5 +3746,386 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:n="urn:x" width="10" height="10"><defs><path n:id="q" id="p" d="{d}"/></defs><use href="#q"/></svg>"##
         );
         assert!(preflight_svg_xml(one.as_bytes(), None).is_some());
+    }
+
+    fn assert_red_left_blue_right(image: &ColorGlyphImage, label: &str) {
+        assert!(
+            image.width >= 8 && image.height >= 8,
+            "{label}: unexpected dimensions {}x{}",
+            image.width,
+            image.height
+        );
+        let (red, blue, _, magenta, green, yellow) = pixel_stats(image);
+        assert!(red > 100, "{label}: red left half missing: {red}");
+        assert!(blue > 100, "{label}: blue right half missing: {blue}");
+        assert_eq!(magenta, 0, "{label}: unexpected magenta pixels");
+        assert_eq!(green, 0, "{label}: unexpected green pixels");
+        assert_eq!(yellow, 0, "{label}: unexpected yellow pixels");
+        let w = image.width as usize;
+        let h = image.height as usize;
+        let left = (h / 2 * w + w / 4) * 4;
+        let right = (h / 2 * w + w * 3 / 4) * 4;
+        assert!(
+            image.rgba[left] > 180 && image.rgba[left + 2] < 80,
+            "{label}: left sample should be red, got {:?}",
+            &image.rgba[left..left + 4]
+        );
+        assert!(
+            image.rgba[right + 2] > 180 && image.rgba[right] < 80,
+            "{label}: right sample should be blue, got {:?}",
+            &image.rgba[right..right + 4]
+        );
+    }
+
+    fn assert_solid_green(image: &ColorGlyphImage, label: &str) {
+        let (red, blue, _, magenta, green, yellow) = pixel_stats(image);
+        assert!(green > 300, "{label}: green image missing: {green}");
+        assert_eq!(red, 0, "{label}: unexpected red pixels");
+        assert_eq!(blue, 0, "{label}: unexpected blue pixels");
+        assert_eq!(magenta, 0, "{label}: unexpected magenta pixels");
+        assert_eq!(yellow, 0, "{label}: unexpected yellow pixels");
+        let center =
+            (image.height as usize / 2 * image.width as usize + image.width as usize / 2) * 4;
+        let px = &image.rgba[center..center + 4];
+        assert!(
+            px[1] > 180 && px[0] < 80 && px[2] < 80 && px[3] > 200,
+            "{label}: center should be opaque green, got {px:?}"
+        );
+    }
+
+    fn fixture_image_bytes(ch: char) -> Vec<u8> {
+        let doc = String::from_utf8(svg_document_for(SVG_IMAGE_FIXTURE, ch))
+            .expect("image fixture document UTF-8");
+        let href = doc
+            .split_once("href=\"")
+            .expect("image fixture href")
+            .1
+            .split_once('"')
+            .expect("image fixture href end")
+            .0;
+        let (_, payload) = href.split_once(',').expect("data URL comma");
+        decode_svg_base64(payload).expect("fixture base64 payload")
+    }
+
+    #[test]
+    fn svg_image_resolver_validates_mime_bytes_and_dimensions() {
+        for (ch, mime) in [
+            (IMG_PNG, "image/png"),
+            (IMG_JPEG, "image/jpeg"),
+            (IMG_GIF, "image/gif"),
+            (IMG_WEBP, "image/webp"),
+        ] {
+            let raw = fixture_image_bytes(ch);
+            let kind = resolve_svg_image_data(mime, Arc::new(raw.clone()))
+                .unwrap_or_else(|| panic!("{mime} should resolve"));
+            match (mime, kind) {
+                ("image/png", resvg::usvg::ImageKind::PNG(_))
+                | ("image/jpeg", resvg::usvg::ImageKind::JPEG(_))
+                | ("image/gif", resvg::usvg::ImageKind::GIF(_))
+                | ("image/webp", resvg::usvg::ImageKind::WEBP(_)) => {}
+                (mime, _) => panic!("{mime} resolved to the wrong ImageKind"),
+            }
+            if mime == "image/jpeg" {
+                assert!(resolve_svg_image_data("image/jpg", Arc::new(raw.clone())).is_some());
+            }
+            for bad_mime in [
+                "image/svg+xml",
+                "text/plain",
+                "image/bmp",
+                "application/octet-stream",
+                "",
+            ] {
+                assert!(
+                    resolve_svg_image_data(bad_mime, Arc::new(raw.clone())).is_none(),
+                    "{bad_mime} must be rejected by the image resolver"
+                );
+            }
+            let other_mime = if mime == "image/png" {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            assert!(
+                resolve_svg_image_data(other_mime, Arc::new(raw.clone())).is_none(),
+                "magic/MIME mismatch must be rejected ({mime} as {other_mime})"
+            );
+            let mut oversized = raw.clone();
+            oversized.resize(MAX_SVG_IMAGE_BYTES + 1, 0);
+            assert!(
+                resolve_svg_image_data(mime, Arc::new(oversized)).is_none(),
+                "oversized decoded payload must be rejected"
+            );
+            let mut corrupt = raw;
+            corrupt.truncate(8);
+            assert!(resolve_svg_image_data(mime, Arc::new(corrupt)).is_none());
+        }
+
+        let mut huge_dims = fixture_image_bytes(IMG_PNG);
+        huge_dims[16..20].copy_from_slice(&65_537u32.to_be_bytes());
+        assert!(resolve_svg_image_data("image/png", Arc::new(huge_dims)).is_none());
+        let mut zero_dims = fixture_image_bytes(IMG_PNG);
+        zero_dims[16..24].fill(0);
+        assert!(resolve_svg_image_data("image/png", Arc::new(zero_dims)).is_none());
+        assert!(resolve_svg_image_data("image/png", Arc::new(Vec::new())).is_none());
+        assert!(resolve_svg_image_data("image/png", Arc::new(b"not a png".to_vec())).is_none());
+
+        // Base64 decoder accepts canonical padded/unpadded forms, rejects bad
+        // alphabet/padding/whitespace and payloads over the decoded byte cap.
+        assert_eq!(decode_svg_base64("TQ==").as_deref(), Some(&b"M"[..]));
+        assert_eq!(decode_svg_base64("TQ").as_deref(), Some(&b"M"[..]));
+        assert_eq!(decode_svg_base64("TWE=").as_deref(), Some(&b"Ma"[..]));
+        assert_eq!(decode_svg_base64("TWE").as_deref(), Some(&b"Ma"[..]));
+        for bad in [
+            "", "T", "TQ=", "TQ===", "TQ==TQ==", "T Q==", "TQ==\n", "!!!!",
+        ] {
+            assert!(decode_svg_base64(bad).is_none(), "bad base64: {bad:?}");
+        }
+        let oversize = format!("{}==", "A".repeat(MAX_SVG_IMAGE_BASE64_BYTES / 4 * 4));
+        assert!(decode_svg_base64(&oversize).is_none());
+    }
+
+    #[test]
+    fn svg_embedded_raster_images_render_expected_colors_on_shared_path() {
+        assert!(has_color_support(SVG_IMAGE_FIXTURE, 0));
+        let formats = color_font_formats(SVG_IMAGE_FIXTURE, 0).expect("SVG font formats");
+        assert!(formats.svg && !formats.colr_v0 && !formats.colr_v1 && !formats.bitmap);
+        assert_eq!(formats.describe(), "SVG");
+
+        for (ch, label) in [(IMG_PNG, "PNG"), (IMG_GIF, "GIF"), (IMG_WEBP, "WebP")] {
+            let direct = rasterize_svg(SVG_IMAGE_FIXTURE, 0, ch, 2, 12, 20)
+                .unwrap_or_else(|| panic!("{label} embedded image glyph"));
+            assert_eq!((direct.width, direct.height), (20, 20), "{label}");
+            assert_red_left_blue_right(&direct, label);
+
+            let shared = rasterize_color_glyph(SVG_IMAGE_FIXTURE, 0, ch, 2, 12, 20)
+                .unwrap_or_else(|| panic!("{label} via shared rasterizer"));
+            assert_eq!(shared, direct, "{label}: CPU/GPU shared raster mismatch");
+            let (with_format, format) =
+                rasterize_color_glyph_with_format(SVG_IMAGE_FIXTURE, 0, ch, 2, 12, 20)
+                    .unwrap_or_else(|| panic!("{label} with format"));
+            assert_eq!(format, ColorGlyphFormat::Svg);
+            assert_eq!(with_format, direct);
+        }
+
+        let jpeg_direct = rasterize_svg(SVG_IMAGE_FIXTURE, 0, IMG_JPEG, 2, 12, 20)
+            .expect("JPEG embedded image glyph");
+        assert_eq!((jpeg_direct.width, jpeg_direct.height), (20, 20));
+        assert_solid_green(&jpeg_direct, "JPEG");
+        let jpeg_shared = rasterize_color_glyph(SVG_IMAGE_FIXTURE, 0, IMG_JPEG, 2, 12, 20)
+            .expect("JPEG via shared rasterizer");
+        assert_eq!(jpeg_shared, jpeg_direct);
+        let (jpeg_with_format, format) =
+            rasterize_color_glyph_with_format(SVG_IMAGE_FIXTURE, 0, IMG_JPEG, 2, 12, 20)
+                .expect("JPEG with format");
+        assert_eq!(format, ColorGlyphFormat::Svg);
+        assert_eq!(jpeg_with_format, jpeg_direct);
+    }
+
+    #[test]
+    fn svg_shared_document_rewrite_preserves_embedded_images() {
+        let png_doc = svg_document_for(SVG_IMAGE_FIXTURE, IMG_SHARED_PNG);
+        let jpeg_doc = svg_document_for(SVG_IMAGE_FIXTURE, IMG_SHARED_JPEG);
+        assert_eq!(png_doc, jpeg_doc, "shared fixture uses one SVG document");
+        assert!(
+            png_doc.windows(4).any(|w| w == b"<g i"),
+            "shared image document must define glyph elements"
+        );
+        assert!(png_doc.windows(13).any(|w| w == b"data:image/pn"));
+        assert!(png_doc.windows(13).any(|w| w == b"data:image/jp"));
+
+        let png = rasterize_svg(SVG_IMAGE_FIXTURE, 0, IMG_SHARED_PNG, 2, 12, 20)
+            .expect("shared PNG glyph");
+        let jpeg = rasterize_svg(SVG_IMAGE_FIXTURE, 0, IMG_SHARED_JPEG, 2, 12, 20)
+            .expect("shared JPEG glyph");
+        assert_eq!((png.width, png.height), (20, 20));
+        assert_eq!((jpeg.width, jpeg.height), (20, 20));
+        assert_red_left_blue_right(&png, "shared PNG");
+        assert_solid_green(&jpeg, "shared JPEG");
+        let (_, _, _, magenta, _, _) = pixel_stats(&png);
+        assert_eq!(magenta, 0, "shared image glyph leaked top-level decoy");
+        let (_, _, _, magenta, _, _) = pixel_stats(&jpeg);
+        assert_eq!(magenta, 0, "shared image glyph leaked top-level decoy");
+        assert_ne!(png.rgba, jpeg.rgba);
+        let (img, format) =
+            rasterize_color_glyph_with_format(SVG_IMAGE_FIXTURE, 0, IMG_SHARED_JPEG, 2, 12, 20)
+                .expect("shared JPEG via shared rasterizer");
+        assert_eq!(format, ColorGlyphFormat::Svg);
+        assert_eq!(img, jpeg);
+    }
+
+    #[test]
+    fn svg_embedded_image_abuse_documents_rejected_before_usvg() {
+        let abuse = [
+            (IMG_EXTERNAL_HTTP, "external https href"),
+            (IMG_EXTERNAL_FILE, "external file href"),
+            (IMG_HUGE_PIXELS, "10000x10000 image"),
+            (IMG_HUGE_DIM, "65537x1 image"),
+            (IMG_INVALID_BASE64, "invalid base64"),
+            (IMG_INVALID_MIME, "invalid data MIME"),
+            (IMG_SVG_MIME, "data:image/svg+xml"),
+            (IMG_OVERSIZED_PAYLOAD, "oversized decoded payload"),
+            (IMG_TEXT, "<text> document"),
+            (IMG_CHILD, "<image> element child"),
+        ];
+        let started = std::time::Instant::now();
+        for (ch, label) in abuse {
+            let decoded = decode_svg_document(&svg_document_for(SVG_IMAGE_FIXTURE, ch))
+                .unwrap_or_else(|| panic!("{label}: decode fixture SVG document"));
+            assert!(
+                decoded.windows(6).any(|w| w == b"<image"),
+                "{label}: fixture must contain <image>"
+            );
+            assert!(
+                preflight_svg_xml(&decoded, None).is_none(),
+                "{label}: must be rejected in XML preflight"
+            );
+            reset_usvg_tree_builds();
+            assert!(
+                rasterize_svg(SVG_IMAGE_FIXTURE, 0, ch, 2, 12, 20).is_none(),
+                "{label}: rasterize_svg must fail closed"
+            );
+            assert_eq!(
+                usvg_tree_builds(),
+                0,
+                "{label}: rejection must happen before usvg::Tree::from_data"
+            );
+            assert!(
+                rasterize_color_glyph(SVG_IMAGE_FIXTURE, 0, ch, 2, 12, 20).is_none(),
+                "{label}: shared rasterizer must fail closed"
+            );
+            assert_eq!(usvg_tree_builds(), 0);
+        }
+        let svg_mime_doc = svg_document_for(SVG_IMAGE_FIXTURE, IMG_SVG_MIME);
+        assert!(svg_mime_doc.windows(14).any(|w| w == b"data:image/svg"));
+        let text_doc = svg_document_for(SVG_IMAGE_FIXTURE, IMG_TEXT);
+        assert!(text_doc.windows(5).any(|w| w == b"<text"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "image abuse rejection should be immediate: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn svg_preflight_allows_only_bounded_raster_data_urls() {
+        let image_svg = |href: &str| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{href}"/></svg>"##
+            )
+        };
+        // Valid PNG data URL, including the case-insensitive data URL syntax
+        // accepted by usvg's data-url parser.
+        assert!(preflight_svg_xml(image_svg(PNG_RED_BLUE_DATA_URL).as_bytes(), None).is_some());
+        let upper =
+            PNG_RED_BLUE_DATA_URL.replacen("data:image/png;base64,", "DATA:IMAGE/PNG;BASE64,", 1);
+        assert!(preflight_svg_xml(image_svg(&upper).as_bytes(), None).is_some());
+        let xlink = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" xlink:href="{}"/></svg>"##,
+            PNG_RED_BLUE_DATA_URL
+        );
+        assert!(preflight_svg_xml(xlink.as_bytes(), None).is_some());
+
+        let bad_hrefs: Vec<String> = vec![
+            "https://example.com/a.png".into(),
+            "http://example.com/a.png".into(),
+            "file:///etc/passwd".into(),
+            "relative/a.png".into(),
+            "../a.png".into(),
+            "//example.com/a.png".into(),
+            "data:image/png,AAAA".into(),
+            "data:image/png;base64".into(),
+            "data:image/png;base64,".into(),
+            "data:image/png;base64,AAAAA".into(),
+            "data:image/png;base64,AAAA*AAA".into(),
+            "data:image/png;base64,AAAA AAA=".into(),
+            "data:image/png;base64, AAAA".into(),
+            "data:image/png;base64,AAAA#frag".into(),
+            "data:text/plain;base64,AAAA".into(),
+            "data:image/bmp;base64,Qk0=".into(),
+            "data:image/svg+xml;base64,PHN2Zy8+".into(),
+            "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAG0lEQVR4nGP8z8DAwMDAyPCfgYGBiQEJ4OYAAF7TAge/1IRjAAAAAElFTkSuQmCC".into(),
+            format!("data:image/png;base64,{}", "A".repeat(100 * 1024)),
+            format!("data:image/png;base64,{}", "A".repeat(88 * 1024)),
+            PNG_65537X1_HEADER_URL.into(),
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAC7gAAAu4CAIAAAD+d2Iu".into(),
+            "data:image/png;base64,AAAA".into(),
+            " data:image/png;base64,AAAA".into(),
+        ];
+        for bad_href in &bad_hrefs {
+            let doc = image_svg(bad_href);
+            assert!(
+                preflight_svg_xml(doc.as_bytes(), None).is_none(),
+                "unsafe image href must be rejected: {bad_href}"
+            );
+        }
+        // Both href forms at once (one external) must not bypass validation.
+        let both = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" href="{}" xlink:href="https://example.com/a.png"/></svg>"##,
+            PNG_RED_BLUE_DATA_URL
+        );
+        assert!(preflight_svg_xml(both.as_bytes(), None).is_none());
+
+        // Element/text content inside <image> is rejected safely.
+        let child = image_svg(PNG_RED_BLUE_DATA_URL).replace(
+            "/></svg>",
+            "><rect width=\"1\" height=\"1\"/></image></svg>",
+        );
+        assert!(preflight_svg_xml(child.as_bytes(), None).is_none());
+        let text_child =
+            image_svg(PNG_RED_BLUE_DATA_URL).replace("/></svg>", "><text>x</text></image></svg>");
+        assert!(preflight_svg_xml(text_child.as_bytes(), None).is_none());
+
+        // Other dangerous constructs stay rejected even with a valid image.
+        for tag in [
+            "<feImage href=\"#x\"/>",
+            "<pattern id=\"p\"/>",
+            "<mask id=\"m\"/>",
+            "<marker id=\"m\"/>",
+            "<filter id=\"f\"/>",
+            "<script>alert(1)</script>",
+            "<foreignObject/>",
+            "<text>hi</text>",
+        ] {
+            let doc = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>{tag}</defs><image width="10" height="10" href="{}"/></svg>"##,
+                PNG_RED_BLUE_DATA_URL
+            );
+            assert!(
+                preflight_svg_xml(doc.as_bytes(), None).is_none(),
+                "dangerous construct must stay rejected with image present: {tag}"
+            );
+        }
+
+        // Expanded <use> repeats count toward image count / byte / pixel budgets.
+        let mut many_uses = String::from(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><image id="i" width="10" height="10" href=""##,
+        );
+        many_uses.push_str(PNG_RED_BLUE_DATA_URL);
+        many_uses.push_str(r##""/></defs>"##);
+        for _ in 0..70 {
+            many_uses.push_str(r##"<use href="#i"/>"##);
+        }
+        many_uses.push_str("</svg>");
+        assert!(
+            preflight_svg_xml(many_uses.as_bytes(), None).is_none(),
+            "expanded image count over budget must be rejected"
+        );
+
+        let pixel_uses = |count: usize| {
+            let mut doc = String::from(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><image id="i" width="10" height="10" href=""##,
+            );
+            doc.push_str(PNG_2048_HEADER_URL);
+            doc.push_str(r##""/></defs>"##);
+            for _ in 0..count {
+                doc.push_str(r##"<use href="#i"/>"##);
+            }
+            doc.push_str("</svg>");
+            doc
+        };
+        // 2048x2048 = 4M pixels per image; defs + 1 use = 8M (at cap) passes
+        // preflight, defs + 2 uses = 12M exceeds MAX_COLR_TOTAL_PIXELS.
+        assert!(preflight_svg_xml(pixel_uses(1).as_bytes(), None).is_some());
+        assert!(preflight_svg_xml(pixel_uses(2).as_bytes(), None).is_none());
     }
 }

@@ -29,16 +29,38 @@ Outputs (under crates/render-wgpu/tests/fixtures/):
     canvas (passes at 512px canvas, rejected at 1024px).
   - colr-v1-oversized-test.ttf: COLR v1 paint graph whose raw bytes are tiny
     but whose expanded traversal is 87381 nodes (4-way LayerList DAG, depth 8).
+  - svg-image-test.ttf: OpenType `SVG ` table with bounded embedded raster
+    images (`data:image/...;base64,...`) plus abuse documents. New empty glyphs
+    are appended to colr-v0-test.ttf (gid 7+); mappings start at U+1F610:
+      U+1F610: standalone 4x4 PNG (left red / right blue)
+      U+1F611: standalone 8x8 JPEG (solid green)
+      U+1F612: standalone 4x4 GIF (left red / right blue)
+      U+1F613: standalone 4x4 lossless WebP (left red / right blue)
+      U+1F614/U+1F615: shared document `glyph<ID>` PNG + JPEG images (with a
+                       top-level magenta decoy that must never render)
+      U+1F616: external https href
+      U+1F617: external xlink:href file URL
+      U+1F618: PNG header 10000x10000 (over total pixel budget)
+      U+1F619: PNG header 65537x1 (over MAX_SVG_DOC_DIM edge, tiny pixel count)
+      U+1F61A: malformed base64 payload
+      U+1F61B: unsupported data MIME (image/bmp)
+      U+1F61C: data:image/svg+xml (nested SVG must never load)
+      U+1F61D: decoded payload over 64 KiB image byte cap (87 KiB data URL)
+      U+1F61E: <text> still rejected
+      U+1F61F: element child inside <image> (rejected)
 
-Requires fontTools (dev host has 4.29.1). Fixture bytes are committed so the
+Requires fontTools (dev host has 4.63.0). Fixture bytes are committed so the
 Rust tests do not need Python/fontTools.
 """
 
+import base64
 import gzip
 import os
 import struct
+import zlib
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
+from fontTools.ttLib.tables._g_l_y_f import Glyph
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "crates", "render-wgpu", "tests", "fixtures")
@@ -333,6 +355,86 @@ def svg_table(docs):
     return bytes(data)
 
 
+# Fixed deterministic raster payloads (4x4/8x8); embedded so regeneration does
+# not depend on an imaging library. Data URLs are generated from these bytes.
+PNG_RED_BLUE_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAG0lEQVR4nGP8z8DAwMDAyPCf"
+    "gYGBiQEJ4OYAAF7TAge/1IRjAAAAAElFTkSuQmCC"
+)
+JPEG_GREEN_B64 = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUG"
+    "BgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYH"
+    "CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAAR"
+    "CAAIAAgDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAA"
+    "AgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkK"
+    "FhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWG"
+    "h4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl"
+    "5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREA"
+    "AgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYk"
+    "NOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE"
+    "hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk"
+    "5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD1iv8AK8/xTP/Z"
+)
+GIF_RED_BLUE_B64 = (
+    "R0lGODdhBAAEAIEAAP8AAAAA/wAAAAAAACwAAAAABAAEAAAIDgABAAgQQCBBgwUHBggIADs="
+)
+WEBP_RED_BLUE_B64 = (
+    "UklGRh4AAABXRUJQVlA4TBIAAAAvA8AAAA8Q87//8x8OOhDR/wA="
+)
+
+
+def data_url(mime, raw):
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def png_header_only(width, height):
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", len(ihdr))
+        + b"IHDR"
+        + ihdr
+        + struct.pack(">I", crc)
+    )
+
+
+# Fixed head.modified values (fontTools epoch) matching the committed fixture
+# bytes so re-running the generator is deterministic and does not churn fonts.
+FIXTURE_MODIFIED = {
+    "colr-v1-test.ttf": 3880099809,
+    "svg-test.ttf": 3880099809,
+    "svg-shared-test.ttf": 3880110076,
+    "svg-defs-test.ttf": 3880113508,
+    "svg-budget-test.ttf": 3880117771,
+    "svg-image-test.ttf": 3880120000,
+    "colr-v1-oversized-test.ttf": 3880110076,
+}
+
+
+def save_fixture(font, path):
+    font.recalcTimestamp = False
+    font["head"].modified = FIXTURE_MODIFIED[os.path.basename(path)]
+    font.save(path)
+
+
+def add_extra_glyphs(font, names, start_cp):
+    """Append empty glyphs and map consecutive emoji code points to them."""
+    order = font.getGlyphOrder()
+    for name in names:
+        glyph = Glyph()
+        glyph.numberOfContours = 0
+        # Insert directly: glyf.__setitem__ would mutate its glyph order early.
+        font["glyf"].glyphs[name] = glyph
+        font["hmtx"].metrics[name] = (500, 0)
+    font.setGlyphOrder(order + list(names))
+    add_emoji_cmap(
+        font,
+        {start_cp + i: name for i, name in enumerate(names)},
+    )
+    return {name: font.getGlyphID(name) for name in names}
+
+
 def main():
     # --- COLR v1 fixture ---
     font = TTFont(BASE)
@@ -350,7 +452,7 @@ def main():
         },
     )
     out_colr = os.path.join(FIXTURES, "colr-v1-test.ttf")
-    font.save(out_colr)
+    save_fixture(font, out_colr)
 
     # --- SVG fixture ---
     font = TTFont(BASE)
@@ -377,7 +479,11 @@ def main():
         '<rect width="50" height="50" fill="#ff00ff"/>'
         "</svg>"
     ).encode("ascii")
-    doc_right_gzip = gzip.compress(doc_right_plain, mtime=0)
+    doc_right_gzip = bytearray(gzip.compress(doc_right_plain, mtime=0))
+    # Python 3.12 writes OS=Unix (3); normalize to the historical OS=255 byte
+    # so regenerated bytes stay identical to the committed fixture.
+    doc_right_gzip[9] = 0xFF
+    doc_right_gzip = bytes(doc_right_gzip)
     font["SVG "] = RawTable(
         "SVG ",
         svg_table(
@@ -397,7 +503,7 @@ def main():
         },
     )
     out_svg = os.path.join(FIXTURES, "svg-test.ttf")
-    font.save(out_svg)
+    save_fixture(font, out_svg)
 
     # --- Shared-document SVG fixture (OpenType glyph<ID> selection + abusive docs) ---
     font = TTFont(BASE)
@@ -452,7 +558,7 @@ def main():
         },
     )
     out_shared = os.path.join(FIXTURES, "svg-shared-test.ttf")
-    font.save(out_shared)
+    save_fixture(font, out_shared)
 
     # --- Defs-shared SVG fixture (+ marker/clip-path abuse docs) ---
     font = TTFont(BASE)
@@ -533,7 +639,7 @@ def main():
         },
     )
     out_defs = os.path.join(FIXTURES, "svg-defs-test.ttf")
-    font.save(out_defs)
+    save_fixture(font, out_defs)
 
     # --- Pre-tree path work / actual layer surface budget fixture ---
     font = TTFont(BASE)
@@ -594,20 +700,175 @@ def main():
         },
     )
     out_budget = os.path.join(FIXTURES, "svg-budget-test.ttf")
-    font.save(out_budget)
+    save_fixture(font, out_budget)
+
+    # --- Embedded raster-image SVG fixture (+ abuse documents) ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    del font["CPAL"]
+    image_names = [
+        "img_png",
+        "img_jpeg",
+        "img_gif",
+        "img_webp",
+        "img_shared_png",
+        "img_shared_jpeg",
+        "img_external_http",
+        "img_external_file",
+        "img_huge_pixels",
+        "img_huge_dim",
+        "img_invalid_base64",
+        "img_invalid_mime",
+        "img_svg_mime",
+        "img_oversized_payload",
+        "img_text",
+        "img_child",
+    ]
+    image_gids = add_extra_glyphs(font, image_names, 0x1F610)
+    png_raw = base64.b64decode(PNG_RED_BLUE_B64)
+    jpeg_raw = base64.b64decode(JPEG_GREEN_B64)
+    gif_raw = base64.b64decode(GIF_RED_BLUE_B64)
+    webp_raw = base64.b64decode(WEBP_RED_BLUE_B64)
+    png_url = data_url("image/png", png_raw)
+    jpeg_url = data_url("image/jpeg", jpeg_raw)
+    gif_url = data_url("image/gif", gif_raw)
+    webp_url = data_url("image/webp", webp_raw)
+
+    def image_doc(href_attr, extra=""):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+            'viewBox="0 0 100 100">'
+            f'<image x="0" y="0" width="100" height="100" {href_attr}>{extra}</image>'
+            "</svg>"
+        ).encode("utf-8")
+
+    png_doc = image_doc(f'href="{png_url}"')
+    jpeg_doc = image_doc(f'href="{jpeg_url}"')
+    gif_doc = image_doc(f'href="{gif_url}"')
+    webp_doc = image_doc(f'href="{webp_url}"')
+    shared_gid_png = image_gids["img_shared_png"]
+    shared_gid_jpeg = image_gids["img_shared_jpeg"]
+    shared_image_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<rect width="100" height="100" fill="#ff00ff"/>'
+        f'<g id="glyph{shared_gid_png}"><image width="100" height="100" '
+        f'href="{png_url}"/></g>'
+        f'<g id="glyph{shared_gid_jpeg}"><image width="100" height="100" '
+        f'href="{jpeg_url}"/></g>'
+        "</svg>"
+    ).encode("utf-8")
+    external_http_doc = image_doc('href="https://example.com/image.png"')
+    external_file_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<image width="100" height="100" xlink:href="file:///etc/passwd"/>'
+        "</svg>"
+    ).encode("ascii")
+    huge_pixels_url = data_url("image/png", png_header_only(10000, 10000))
+    huge_pixels_doc = image_doc(f'href="{huge_pixels_url}"')
+    huge_dim_url = data_url("image/png", png_header_only(65537, 1))
+    huge_dim_doc = image_doc(f'href="{huge_dim_url}"')
+    invalid_base64_doc = image_doc('href="data:image/png;base64,AAAAA"')
+    invalid_mime_url = data_url("image/bmp", b"BM" + b"\x00" * 32)
+    invalid_mime_doc = image_doc(f'href="{invalid_mime_url}"')
+    svg_mime_url = data_url(
+        "image/svg+xml",
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+    )
+    svg_mime_doc = image_doc(f'href="{svg_mime_url}"')
+    oversized_payload_url = data_url(
+        "image/png", png_raw + b"\x00" * (64 * 1024)
+    )
+    oversized_payload_doc = image_doc(f'href="{oversized_payload_url}"')
+    text_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        f'<image width="100" height="100" href="{png_url}"/>'
+        '<text x="10" y="50">still unsupported</text>'
+        "</svg>"
+    ).encode("ascii")
+    image_child_doc = image_doc(f'href="{png_url}"', '<rect width="10" height="10"/>')
+
+    image_docs = [
+        (image_gids["img_png"], image_gids["img_png"], png_doc),
+        (image_gids["img_jpeg"], image_gids["img_jpeg"], jpeg_doc),
+        (image_gids["img_gif"], image_gids["img_gif"], gif_doc),
+        (image_gids["img_webp"], image_gids["img_webp"], webp_doc),
+        (
+            image_gids["img_shared_png"],
+            image_gids["img_shared_jpeg"],
+            shared_image_doc,
+        ),
+        (
+            image_gids["img_external_http"],
+            image_gids["img_external_http"],
+            external_http_doc,
+        ),
+        (
+            image_gids["img_external_file"],
+            image_gids["img_external_file"],
+            external_file_doc,
+        ),
+        (
+            image_gids["img_huge_pixels"],
+            image_gids["img_huge_pixels"],
+            huge_pixels_doc,
+        ),
+        (
+            image_gids["img_huge_dim"],
+            image_gids["img_huge_dim"],
+            huge_dim_doc,
+        ),
+        (
+            image_gids["img_invalid_base64"],
+            image_gids["img_invalid_base64"],
+            invalid_base64_doc,
+        ),
+        (
+            image_gids["img_invalid_mime"],
+            image_gids["img_invalid_mime"],
+            invalid_mime_doc,
+        ),
+        (
+            image_gids["img_svg_mime"],
+            image_gids["img_svg_mime"],
+            svg_mime_doc,
+        ),
+        (
+            image_gids["img_oversized_payload"],
+            image_gids["img_oversized_payload"],
+            oversized_payload_doc,
+        ),
+        (
+            image_gids["img_text"],
+            image_gids["img_text"],
+            text_doc,
+        ),
+        (
+            image_gids["img_child"],
+            image_gids["img_child"],
+            image_child_doc,
+        ),
+    ]
+    font["SVG "] = RawTable("SVG ", svg_table(image_docs))
+    out_image = os.path.join(FIXTURES, "svg-image-test.ttf")
+    save_fixture(font, out_image)
 
     # --- Oversized COLR v1 graph fixture ---
     font = TTFont(BASE)
     del font["COLR"]
     font["COLR"] = RawTable("COLR", colr_v1_oversized_table())
     out_oversized = os.path.join(FIXTURES, "colr-v1-oversized-test.ttf")
-    font.save(out_oversized)
+    save_fixture(font, out_oversized)
 
     print(f"wrote {out_colr} ({os.path.getsize(out_colr)} bytes)")
     print(f"wrote {out_svg} ({os.path.getsize(out_svg)} bytes)")
     print(f"wrote {out_shared} ({os.path.getsize(out_shared)} bytes)")
     print(f"wrote {out_defs} ({os.path.getsize(out_defs)} bytes)")
     print(f"wrote {out_budget} ({os.path.getsize(out_budget)} bytes)")
+    print(f"wrote {out_image} ({os.path.getsize(out_image)} bytes)")
     print(f"wrote {out_oversized} ({os.path.getsize(out_oversized)} bytes)")
 
 

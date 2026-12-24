@@ -145,7 +145,8 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
 - 依赖（全部来自离线 registry cache/lockfile，`CARGO_NET_OFFLINE=true`）：
   `render-wgpu` 增加直接依赖 `skrifa 0.44.0`（只启用 `std`）、
   `tiny-skia 0.12.0`、`resvg 0.48.1`（`default-features = false`，禁用
-  svgz/text/system-fonts/raster-images）、`flate2 1`（rust_backend，用于有界
+  svgz/text/system-fonts/raster-images；后续 `feat/svg-embedded-images` 启用
+  `raster-images` 支持内嵌 data URL 位图，见下方记录）、`flate2 1`（rust_backend，用于有界
   gzip 解压）；Cargo.lock 只给 `xtervo-render-wgpu` 增加依赖边。
 - 共享光栅器（`crates/render-wgpu/src/color.rs`）：
   - **COLR v1**：`rasterize_colr_v1` 用 skrifa `ColorGlyph`/`ColorPainter` 遍历
@@ -166,7 +167,7 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   - **SVG**：`rasterize_svg` 用 `ttf-parser` 读 `SVG ` 表文档记录 →
     `decode_svg_document` 校验 raw ≤256 KiB、可选 gzip 有界解压 ≤512 KiB、
     UTF-8、拒绝 `<!DOCTYPE`/`<!ENTITY` → **原文档 XML 预检**：拒绝
-    `<pattern>`/`<filter>`/`<mask>`/`<marker>`/`<image>`/`<text>`/`<tspan>`/
+    `<pattern>`/`<filter>`/`<mask>`/`<marker>`/`<text>`/`<tspan>`/
     `<textPath>`/`<script>`/`<foreignObject>`/`<feImage>`，并拒绝
     `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径顶点展开
     marker 子树、对 objectBoundingBox clip 按引用形状重复转换子树，必须在
@@ -184,9 +185,9 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
     内部注入的 `<use href="#glyph<ID>"/>`，按 OpenType 规范 `<use>` 语义只
     物化目标并保留其引用的 defs/样式，再对改写后的 XML 预检一次（注入的 use
     同样计入展开重数与路径段预算，合法有界共享 defs/use 文档仍可渲染）→
-    `usvg::Tree::from_data`（禁用 text/system-fonts/raster-images，并将
-    `ImageHrefResolver` 的 data/string resolver 都设为拒绝，避免读本地文件或
-    解码内嵌位图）→ 整棵改写候选树校验（节点/路径段/渐变 stop 上限；嵌套
+    `usvg::Tree::from_data`（禁用 text/system-fonts；后续启用 `raster-images`
+    并仅允许经预检/二次校验的安全 data URL 位图，`resolve_string` 仍恒拒绝）
+    → 整棵改写候选树校验（节点/路径段/渐变 stop 上限；嵌套
     clip ≤8；按 resvg 0.48 实际渲染遍历，以累计变换与 layer shift 计算隔离组
     `layer_bounding_box` 的 `IntRect(floor(x)-2, floor(y)-2, ceil(w)+4,
     ceil(h)+4)`，按根画布 `max_bbox` 裁剪并用 checked 算术检查溢出/非有限值，
@@ -230,11 +231,16 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   `svg-defs-test.ttf`（`glyph3`/`glyph4` 定义在 `<defs>` 内，引用 defs 渐变、
   CSS class 与共享 `<use>` 元素，另有顶层洋红诱饵；U+1F602 为 800 顶点路径 +
   `<marker>` 滥用文档；U+1F603 为 3 层嵌套 clipPath、2048² 文档用于 clip 预算
-  边界测试）与 `svg-budget-test.ttf`（U+1F600 为 101 段共享路径 ×800 次
+  边界测试）、`svg-budget-test.ttf`（U+1F600 为 101 段共享路径 ×800 次
   `<use>` 展开共 80,800 段，用于建树前路径工作拒绝；U+1F601 为合法有界的
   4 段路径 ×8 次共享 `<use>`；U+1F602 为 3 层嵌套 clipPath 隔离组，矩形边界
   是最终画布的 2 倍，512px 画布通过、1024px 画布按实际 sub-pixmap 面积超 8M
-  回落），生成脚本 `scripts/gen_color_fixtures.py`。
+  回落）与 `svg-image-test.ttf`（U+1F610..U+1F613 分别内嵌 PNG/JPEG/GIF/WebP
+  data URL 位图；U+1F614/U+1F615 为共享文档中的 PNG/JPEG 字形；U+1F616..U+1F61F
+  对外链/超大像素/超大边长/坏 base64/非法 MIME/`data:image/svg+xml`/超限
+  payload/`<text>`/`<image>` 子元素逐一拒绝），生成脚本
+  `scripts/gen_color_fixtures.py`（固定 head 时间戳与 gzip OS 字节，重跑不
+  改动已有 fixture 字节）。
 - 测试：`render-wgpu` `color.rs` 新增 5 个单测（COLR v1 全部 paint 类型/像素、
   palette 0/前景白色语义、SVG plain+gzip 与畸形、`decode_svg_document` 大小/
   DTD/gzip bomb 边界、畸形/截断 COLR v1 不 panic）；`gpu_text.rs` 新增 4 例
@@ -289,8 +295,9 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   `.logs/soak/color-slice-d-2m-final/{report.md,samples.csv,summary.json}`
   （gitignored）。未跑 15m/30m release soak，2m 结论只作当前门禁参考。
 - 仍未做 / 明确缺口：SVG `<text>`、`<pattern>`/`<filter>`/`<mask>`/`<marker>`、
-  `objectBoundingBox` clipPath、内嵌位图（data URL）与外链/图片资源不渲染
-  （XML 预检直接拒绝或 usvg 禁用）；共享文档选择改写会保留原根全部子元素到
+  `objectBoundingBox` clipPath、外链/非白名单/畸形/超限图片资源与
+  `data:image/svg+xml` 不渲染（XML 预检直接拒绝或 resolver 拒绝）；有界
+  `data:image/{png,jpeg,jpg,gif,webp};base64` 内嵌位图见下方后续记录；共享文档选择改写会保留原根全部子元素到
   `<defs>` 并再次预检，顶层非 glyph 内容不会渲染（已由 defs fixture 顶层诱饵
   测试证明）；COLR v1 仅默认 variation location，无用户可变轴实例；skrifa
   规范化后 `r0/r1 < 0` 的径向渐变截断插值不实现，返回 `None` 回落单色；COLR
@@ -398,6 +405,39 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   `-- colr --test-threads=1`（5 例）。未跑 2m/15m soak，未改 soak 阈值；
   不声称本分支已完成长测或实测超额峰值。
 
+### SVG 内嵌位图支持记录（2026-12-24，分支 `feat/svg-embedded-images`）
+
+- 依赖：仅把 `resvg 0.48.1` 的 feature 从 `default-features = false` 改为
+  `features = ["raster-images"]`（启用 gif/image-webp/zune-jpeg，均已在
+  Cargo.lock/离线 registry）；Cargo.lock 无需新增 crate 或依赖边，仍可
+  `cargo check --offline --locked`。
+- `render-wgpu::color`：
+  - XML 预检只允许 `<image>` 的 `href`/`xlink:href` 为
+    `data:image/{png,jpeg,jpg,gif,webp};base64,...`（MIME/base64 大小写按
+    data-url 兼容，严格校验 canonical base64；拒绝空白、空 payload、外链/
+    相对/HTTP/file、`data:image/svg+xml` 与非法 MIME）；`<image>` 的子元素
+    直接拒绝，`<text>`/`<tspan>`/`<textPath>`、`<feImage>`、pattern/filter/
+    mask/marker/script/foreignObject 等仍拒绝。
+  - 建树前预算：单图 decoded ≤64 KiB、data URL 编码 payload ≤88 KiB、展开后
+    总 decoded ≤128 KiB、总图片数 ≤64、单边 ≤65536、单图与 `<use>` 展开总
+    像素 ≤ `MAX_COLR_TOTAL_PIXELS`（8M）；PNG 解析 IHDR、JPEG 扫描 SOF、
+    GIF 解析逻辑屏+首帧尺寸、WebP 解析 VP8/VP8L/VP8X 尺寸并校验 magic 与
+    MIME 匹配，全部 checked 算术；`<use>` 展开显式累加图片数/字节/像素。
+  - usvg/resvg 解析使用 `raster-images`；`resolve_string` 恒返回 `None`，
+    `resolve_data` 对 MIME/解码字节数/头部维度/像素上限做二次校验后返回
+    对应 `ImageKind`（永不加载 SVG 子图）。`SvgTreeValidator` 允许
+    `Node::Image`（普通树与 clip 子树）并校验变换/绝对边界有限且在 ≤65536
+    坐标内、图片数/总字节，按解码像素计入 8M 中间表面预算；`Node::Text`
+    仍返回 `None`。共享文档 `<use>` 改写后再次预检仍保留 data URL 位图。
+  - fixture：`scripts/gen_color_fixtures.py` 新增 `svg-image-test.ttf`
+    （gid 7+，U+1F610..U+1F61F；固定 head 时间戳+gzip OS 字节，重跑不改
+    已有 fixture 字节）；`color.rs` 新增 PNG/JPEG/GIF/WebP 像素与共享路径/
+    with_format 格式测试、共享文档位图测试、外链/超大维度/坏 base64/非法
+    MIME/svg+xml/超限 payload/text/子元素预检拒绝（断言 `usvg_tree_builds()==0`）
+    以及 resolver 契约/预算测试。
+- 仍未做：SVG `<text>` 仍不支持；不含完整图片解码校验（预检校验头部与
+  预算，渲染阶段解码失败按无像素/位图缺失回落），不改变 soak 阈值。
+
 ## 1. 今天的真实边界
 
 现有 GPU 文字路径（`crates/render-wgpu/src/text.rs`）按 **cell.text 逐字符**：
@@ -469,8 +509,9 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
   负半径径向渐变/可变轴实例等边界见上）
 - SVG：从 `SVG ` 表取 gzip SVG doc，用 resvg 渲染到 RGBA，再进 atlas；
   需要限制 doc 大小/复杂度，避免恶意字体。（已实现对 raw/gzip 文档的有界
-  解析与渲染，禁用 text/内嵌与外链图片；`SVG ` 表本身按 ttf-parser 读取，
-  文档可为 plain 或 gzip，遵守 256 KiB raw/512 KiB 解压/输出像素上限）
+  解析与渲染，禁用 text 与外链图片，内嵌位图仅允许有界 data URL
+  PNG/JPEG/GIF/WebP；`SVG ` 表本身按 ttf-parser 读取，文档可为 plain 或
+  gzip，遵守 256 KiB raw/512 KiB 解压/输出像素上限）
 - 验收：混合文本（ASCII 连字 + CJK + COLR v0/v1 + SVG emoji）在 CPU/GPU
   两条路径的像素差/ink IoU；15m soak RSS 预算。（各来源已分别有合成 fixture
   的 GPU reference + CPU 共享逐字节/渲染测试；**15m GPU-native 门禁已补**

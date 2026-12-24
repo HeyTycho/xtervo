@@ -39,7 +39,7 @@ harfrust = { version = "0.12.0", default-features = false, features = ["std"] }
 swash = "0.2.10"
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
-resvg = { version = "0.48.1", default-features = false }
+resvg = { version = "0.48.1", default-features = false, features = ["raster-images"] }
 # Same SVG path/IRI parser usvg uses; preflight counts path `d` segments and
 # resolves `<use href>` targets before usvg builds any PathBuilder.
 svgtypes = "0.16"

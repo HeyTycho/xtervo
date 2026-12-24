@@ -98,7 +98,13 @@ TextBatch cells
   graphs** and bounded **OpenType `SVG ` table** documents (shared CPU/GPU
   rasterizer; shared SVG documents render the requested `glyph<ID>` with
   `<use>` semantics), and **CBDT/CBLC/sbix PNG color bitmaps** (GPU via swash
-  `scale_color_bitmap`; CPU keeps its ttf-parser/png path). Color candidates
+  `scale_color_bitmap`; CPU keeps its ttf-parser/png path). SVG `<image>`
+  supports only bounded embedded `data:image/{png,jpeg,jpg,gif,webp};base64,...`
+  payloads (64 KiB decoded per image, 128 KiB decoded across `<use>` expansion,
+  64 images, dimensions ≤65536 and total image pixels within the existing 8M
+  budget); external/relative/file/HTTP hrefs, `data:image/svg+xml`, malformed
+  base64, oversized payloads and `<text>` are still rejected before usvg builds
+  the tree. Color candidates
   follow the CPU order: primary face, `XTERVO_COLOR_FONT` override (color-capable
   fonts only; missing/non-color paths skipped safely), `XTERVO_FALLBACK_FONTS`,
   then built-in Noto color emoji paths. `GpuTextRenderer::color_font_candidates()`
