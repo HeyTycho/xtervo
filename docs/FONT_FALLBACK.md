@@ -6,7 +6,8 @@
 > `ttf-parser` 读位图、`png` 解码，缩放后缓存为 RGBA，绘制在 emoji 原有的
 > 1/2 格网格内；**COLR v0 + CPAL 分层、COLR v1 paint graph 与 OpenType `SVG `
 > 表子集也已支持（CPU/GPU 共用 `render-wgpu::color` 光栅器，GPU 另有独立惰性
-> RGBA color atlas）**。SVG `<text>`/内嵌位图与少数 COLR v1 边界（见第 7 节）
+> RGBA color atlas）**。SVG `<text>` 与少数 COLR v1 边界（见第 7 节；内嵌
+> PNG/JPEG/GIF/WebP data URL 位图已支持，见 3b）
 > 不支持；找不到彩色字体、字形不受支持或解码失败时，保持单色回退与明确占位框，
 > 不崩溃、不画 tofu。
 
@@ -105,10 +106,18 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
 3b. **OpenType `SVG ` 表**：`render-wgpu::color::rasterize_svg` 用 ttf-parser
    取文档，有界 gzip 解压（raw ≤256 KiB、解压 ≤512 KiB、拒绝 DTD/ENTITY），
    渲染前 XML 预检拒绝 `<pattern>`/`<filter>`/`<mask>`/`<marker>`/`<text>`/
-   `<tspan>`/`<textPath>`/`<image>`/`<script>`/`<foreignObject>`/`<feImage>`
+   `<tspan>`/`<textPath>`/`<script>`/`<foreignObject>`/`<feImage>`
    以及 `clipPathUnits="objectBoundingBox"` 的 `<clipPath>`（usvg 会按路径
    顶点展开 marker、按引用形状重复转换 objectBoundingBox clip 子树，必须在
-   建树前拒绝）；同时限制元素 ≤4096、深度 ≤128、根 viewBox 分量与边长 ≤65536，并在
+   建树前拒绝）；`<image>` 仅允许 `href`/`xlink:href` 为
+   `data:image/{png,jpeg,jpg,gif,webp};base64,...` 的嵌入位图，拒绝外链/
+   相对/HTTP/file URL、`data:image/svg+xml`、非白名单 MIME、畸形/空白
+   base64、空/超限 payload 以及 `<image>` 内子元素；单图 decoded ≤64 KiB、
+   展开后总 decoded ≤128 KiB、≤64 张、单边 ≤65536、单图与展开总像素不超过
+   `MAX_COLR_TOTAL_PIXELS`（8M），编码后的 data URL ≤88 KiB+头，均在建树前
+   由 PNG IHDR / JPEG SOF / GIF 逻辑屏+首帧 / WebP VP8/VP8L/VP8X 头部解析并
+   用 checked 算术计入 `<use>` 展开预算，截断/错配 magic/超限头部 fail-closed；
+   同时限制元素 ≤4096、深度 ≤128、根 viewBox 分量与边长 ≤65536，并在
    `usvg::Tree::from_data` **建树前**按与 usvg 相同的 `svgtypes`
    `SimplifyingPathParser` 统计 `<path d>` 段数（polyline/polygon 按坐标字符
    保守计费、基本形状按固定上界计费），沿 `<use href="#target">` 目标解析
@@ -123,9 +132,15 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
    语义只物化目标字形并保留其引用的 defs/样式；改写后的 XML 会再次预检，
    注入的 `<use>` 同样计入展开重数与路径段预算（共享 defs 与合法有界
    `<use>` 文档保持可渲染；原地 `<defs>` 内定义的字形 fixture 已验证渐变、
-   CSS class 与共享 `<use>` 保留且顶层无关元素不渲染）。usvg/resvg 0.48 禁用
-   text/system-fonts/raster-images 及外链/data URL 图片后解析；渲染树校验
-   限制节点/路径段/渐变 stop、嵌套 clip ≤8 层，并按 resvg 0.48 的实际渲染
+   CSS class 与共享 `<use>` 保留且顶层无关元素不渲染）。usvg/resvg 0.48
+   启用 `raster-images` feature（PNG 由 tiny-skia、JPEG 由 zune-jpeg、GIF 由
+   gif、WebP 由 image-webp 解码），仍禁用 text/system-fonts；`resolve_string`
+   恒返回 `None`（不读本地/外链文件），`resolve_data` 只接受预检通过并再次
+   校验 MIME/解码字节数/头部维度/像素上限的安全位图，`image/svg+xml` 永不
+   加载；渲染树校验限制节点/路径段/渐变 stop、嵌套 clip ≤8 层、`<image>`
+   节点数 ≤64/总字节 ≤128 KiB/变换与边界有限且落在 ≤65536 坐标内，并把每张
+   图片的解码像素与隔离组图层/clip 一起计入 8M 像素预算，再按 resvg 0.48
+   的实际渲染
    遍历计算隔离组图层/clip 临时 pixmap 尺寸：用累计变换与 layer shift 求隔离
    组 `layer_bounding_box` 的 `IntRect(floor(x)-2, floor(y)-2, ceil(w)+4,
    ceil(h)+4)`，再按根画布 `max_bbox` 裁剪并用 checked 算术检查溢出/非有限值，
@@ -174,8 +189,8 @@ XTERVO_FALLBACK_FONTS=$HOME/.local/share/fonts/NotoColorEmoji.ttf \
 | emoji 有彩色位图 | 彩色绘制（😀🚀❤👨‍👩‍👧 等）；宽 emoji 占两格，窄 emoji 缩进一格 |
 | emoji 是 COLR v0（CPU/GPU） | 彩色分层绘制（CPAL palette 0）；GPU 也走独立 RGBA color atlas |
 | emoji 是 COLR v1（CPU/GPU） | 彩色 paint graph 绘制（solid/渐变/变换/clip/合成层，CPAL palette 0）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
-| emoji 是 `SVG ` 表（CPU/GPU） | 有界 plain/gzip SVG 经 resvg 渲染进 shared RGBA（无 text/图片/外链）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
-| emoji 只有 JPEG/TIFF sbix / SVG `<text>`/内嵌位图/`<pattern>`/`<filter>`/`<mask>`/`<marker>`/`objectBoundingBox` clipPath/超大 viewBox / 畸形/超限 COLR v1·SVG（含嵌套 clip 超预算） | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
+| emoji 是 `SVG ` 表（CPU/GPU） | 有界 plain/gzip SVG 经 resvg 渲染进 shared RGBA（内嵌 PNG/JPEG/GIF/WebP data URL 位图，无 text/外链；图片受字节/尺寸/像素预算约束）；共享光栅器写入 CPU 缓存/GPU RGBA atlas |
+| emoji 只有 JPEG/TIFF sbix / SVG `<text>`/外链或 `data:image/svg+xml` 图片/畸形或超限内嵌位图/`<pattern>`/`<filter>`/`<mask>`/`<marker>`/`objectBoundingBox` clipPath/超大 viewBox / 畸形/超限 COLR v1·SVG（含嵌套 clip 超预算） | 回落 SYMBOL/EMOJI 单色轮廓；仍没有则占位框 |
 | 彩色字体存在但不覆盖该码位 | 回落单色轮廓；仍没有则占位框 |
 | Nerd/私用区图标完全缺失 | 明确占位框：1px 空框 + 中心竖条 |
 | 普通缺字（生僻 CJK、未分配码位） | 保持留空（避免满屏空框） |
@@ -289,9 +304,14 @@ XTERVO_COLOR_EMOJI=0 FONT_SHOT_DISPLAY=:121 \
   渐变 stop 256），另有 2048 画布/16 层/32 clip/8M 总层像素/64M 像素工作量
   上限，超限回落单色。SVG 仅支持有界 plain/gzip 文档（raw ≤256 KiB、解压
   ≤512 KiB，无 DTD/ENTITY），XML 预检直接拒绝 `<text>`、`<pattern>`、
-  `<filter>`、`<mask>`、`<marker>`、内嵌位图、`<script>`、`<foreignObject>`、
-  `objectBoundingBox` clipPath 与外链/本地文件资源；usvg 禁用 text/
-  system-fonts/raster-images 并拒绝 data/string 图片 resolver；共享文档按
+  `<filter>`、`<mask>`、`<marker>`、`<script>`、`<foreignObject>`、
+  `objectBoundingBox` clipPath 与非白名单图片（外链/相对/HTTP/file URL、
+  `data:image/svg+xml`、畸形 base64、错配 magic、超限字节/维度）；内嵌位图仅
+  允许有界 `data:image/{png,jpeg,jpg,gif,webp};base64,...`（单图 decoded
+  ≤64 KiB、展开总 decoded ≤128 KiB、≤64 张、单边 ≤65536、总像素 ≤8M，
+  预检解析 PNG IHDR/JPEG SOF/GIF 首帧/WebP 头并在渲染树再次校验）；usvg 禁用
+  text/system-fonts 并启用 raster-images，`resolve_string` 恒拒绝，`resolve_data`
+  二次校验 MIME/字节/头部维度/像素；共享文档按
   OpenType `<use>` 语义只物化原文档（含 `<defs>` 内）的 `glyph<ID>` 元素并
   保留需引用的 defs/样式（已测试 defs 渐变、CSS class、共享 `<use>`），顶层
   无关内容不渲染；XML 预检限制元素/深度/viewBox 边长，并在建树前按 `<use>`
