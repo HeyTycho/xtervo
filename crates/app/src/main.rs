@@ -2165,6 +2165,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-close", en: "Confirm before closing", zh: "关闭前确认", keywords: "confirm close window exit 确认 关闭" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.close-action", en: "When closing a tab", zh: "关闭标签时会话", keywords: "close tab session end background detach keep 关闭 标签 会话 后台 保留" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-connect-profiles", en: "Reconnect remote profiles on restore", zh: "恢复会话时重连远程 Profile", keywords: "restore reconnect connect remote profiles ssh serial telnet known_hosts vault fallback shell startup 会话 恢复 重连 连接 远程 配置 主机密钥 回退 shell 启动" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback", en: "Restore scrollback and screen", zh: "恢复滚动历史与屏幕内容", keywords: "restore scrollback screen history session privacy plaintext text 恢复 滚动 历史 屏幕 隐私 明文" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback-lines", en: "Restored history lines", zh: "恢复的历史行数", keywords: "restore scrollback history lines limit 500 2000 恢复 历史 行数 上限" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-paste", en: "Confirm multi-line paste", zh: "多行粘贴前确认", keywords: "paste multiline confirm 粘贴 确认 多行" },
@@ -4345,6 +4346,9 @@ fn reconfig_summary(old: &Config, new: &Config) -> ReconfigSummary {
     if old.restore_session_on_startup != new.restore_session_on_startup {
         s.restart.push("restore_session_on_startup");
     }
+    if old.restore_connect_profiles != new.restore_connect_profiles {
+        s.restart.push("restore_connect_profiles");
+    }
     if old.cols != new.cols || old.rows != new.rows {
         s.restart.push("cols/rows");
     }
@@ -4584,14 +4588,21 @@ fn apply_external_config_from(st: &mut AppState, old: Config, new_cfg: Config) {
     }
 }
 
-/// 外部热更新后同步设置页控件状态。只改 Slint 属性，不触发回调、不写盘。
-fn sync_reload_ui(st: &mut AppState) {
-    st.ui.set_language(app_lang(st).into());
+/// 按当前语言与 `restore_connect_profiles` 刷新恢复边界说明。
+fn refresh_restore_note(st: &mut AppState) {
+    let zh = app_lang(st) == "zh";
+    let reconnect = st.cfg.borrow().restore_connect_profiles;
     st.ui.set_restore_note(
-        session::restore_boundaries_text(app_lang(st) == "zh")
+        session::restore_boundaries_text_with(zh, reconnect)
             .as_str()
             .into(),
     );
+}
+
+/// 外部热更新后同步设置页控件状态。只改 Slint 属性，不触发回调、不写盘。
+fn sync_reload_ui(st: &mut AppState) {
+    st.ui.set_language(app_lang(st).into());
+    refresh_restore_note(st);
     st.ui.set_sidebar_visible(st.cfg.borrow().sidebar_visible);
     st.ui.set_sidebar_width(sidebar_width_of(&st.cfg.borrow()));
     st.ui
@@ -4609,6 +4620,8 @@ fn sync_reload_ui(st: &mut AppState) {
         .set_cfg_close_action(st.cfg.borrow().close_action.as_str().into());
     st.ui
         .set_cfg_restore_session(st.cfg.borrow().restore_session_on_startup);
+    st.ui
+        .set_cfg_restore_connect_profiles(st.cfg.borrow().restore_connect_profiles);
     st.ui
         .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
     st.ui
@@ -4866,11 +4879,7 @@ fn refresh_settings_results(st: &mut AppState) {
 fn sync_language_ui(st: &mut AppState) {
     let lang = app_lang(st).to_string();
     st.ui.set_language(lang.as_str().into());
-    st.ui.set_restore_note(
-        session::restore_boundaries_text(lang == "zh")
-            .as_str()
-            .into(),
-    );
+    refresh_restore_note(st);
     refresh_hotkeys(st);
     refresh_plugin_page(st);
     refresh_vault_ui(st);
@@ -10994,10 +11003,386 @@ fn snapshot_tab(st: &AppState, index: usize) -> Option<session::TabSnapshot> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreSshBackend {
+    Native,
+    System,
+    Plugin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreVaultLookup {
+    NotNeeded,
+    Available,
+    Locked,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreSshAuthState {
+    AgentReady,
+    AgentUnavailable,
+    KeyLoaded,
+    KeyPassphraseReady,
+    KeyPassphraseRequired,
+    KeyPassphraseInvalid,
+    PasswordInPty,
+    PasswordFromVault,
+    VaultLocked,
+    VaultUnavailable,
+    PluginPasswordUnsupported,
+    Invalid,
+}
+
+/// 纯判定输入：Profile 字段 + 调用方一次性查到的 Vault/agent/key 事实。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RestoreSshAuthInput<'a> {
+    backend: RestoreSshBackend,
+    auth: &'a str,
+    save_password: bool,
+    save_key_passphrase: bool,
+    key_path_empty: bool,
+    key_needs_passphrase: bool,
+    key_passphrase_state: ssh_native::KeyPassphraseState,
+    password_vault: RestoreVaultLookup,
+    passphrase_vault: RestoreVaultLookup,
+    has_agent: bool,
+}
+
+fn classify_restore_ssh_auth(input: &RestoreSshAuthInput<'_>) -> RestoreSshAuthState {
+    match input.auth {
+        "password" => {
+            if input.backend == RestoreSshBackend::Plugin {
+                return RestoreSshAuthState::PluginPasswordUnsupported;
+            }
+            if !input.save_password {
+                // 未保存密码：系统 ssh 会在 PTY 里询问，不经过 Vault/askpass。
+                return RestoreSshAuthState::PasswordInPty;
+            }
+            match input.password_vault {
+                RestoreVaultLookup::Available => RestoreSshAuthState::PasswordFromVault,
+                RestoreVaultLookup::Locked => RestoreSshAuthState::VaultLocked,
+                RestoreVaultLookup::Unavailable | RestoreVaultLookup::NotNeeded => {
+                    RestoreSshAuthState::VaultUnavailable
+                }
+            }
+        }
+        "key" => {
+            if input.key_path_empty {
+                return RestoreSshAuthState::Invalid;
+            }
+            if !input.key_needs_passphrase {
+                return RestoreSshAuthState::KeyLoaded;
+            }
+            // 加密或不可读私钥：只有 native 后端能从 Vault 非交互注入口令。
+            if input.backend != RestoreSshBackend::Native {
+                return RestoreSshAuthState::KeyPassphraseRequired;
+            }
+            if !input.save_key_passphrase {
+                return RestoreSshAuthState::KeyPassphraseRequired;
+            }
+            match input.passphrase_vault {
+                RestoreVaultLookup::Locked => return RestoreSshAuthState::VaultLocked,
+                RestoreVaultLookup::Unavailable => return RestoreSshAuthState::VaultUnavailable,
+                RestoreVaultLookup::NotNeeded => return RestoreSshAuthState::KeyPassphraseRequired,
+                RestoreVaultLookup::Available => {}
+            }
+            match input.key_passphrase_state {
+                ssh_native::KeyPassphraseState::Ready => RestoreSshAuthState::KeyPassphraseReady,
+                ssh_native::KeyPassphraseState::Invalid => RestoreSshAuthState::KeyPassphraseInvalid,
+                ssh_native::KeyPassphraseState::Missing => RestoreSshAuthState::KeyPassphraseRequired,
+                ssh_native::KeyPassphraseState::NotNeeded => RestoreSshAuthState::KeyLoaded,
+            }
+        }
+        "agent" => {
+            if input.has_agent {
+                RestoreSshAuthState::AgentReady
+            } else {
+                RestoreSshAuthState::AgentUnavailable
+            }
+        }
+        _ => RestoreSshAuthState::Invalid,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RestoreSshFacts {
+    backend: RestoreSshBackend,
+    host_key: known_hosts::RestoreHostKeyCheck,
+    auth: RestoreSshAuthState,
+    /// ProxyJump/ProxyCommand 跳板机无法在启动恢复里安全非交互确认。
+    proxy_requires_interaction: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RestoreProfileFacts<'a> {
+    kind: &'a str,
+    valid: bool,
+    ssh: Option<RestoreSshFacts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreProfilePresence<'a> {
+    Missing,
+    Present(RestoreProfileFacts<'a>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreFallback {
+    Deleted,
+    Disabled,
+    UnsupportedKind,
+    InvalidProfile,
+    KnownHostMissing,
+    KnownHostRevoked,
+    HostKeyCheckingDisabled,
+    VaultLocked,
+    VaultUnavailable,
+    KeyPassphraseRequired,
+    KeyPassphraseInvalid,
+    AgentUnavailable,
+    PluginPasswordUnsupported,
+    ProxyRequiresInteraction,
+    InvalidAuth,
+}
+
+impl RestoreFallback {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Deleted => "Profile 已删除",
+            Self::Disabled => "会话恢复不自动连接",
+            Self::UnsupportedKind => "不支持的 Profile 类型",
+            Self::InvalidProfile => "Profile 配置无效",
+            Self::KnownHostMissing => "known_hosts 未确认主机密钥（启动恢复不交互确认）",
+            Self::KnownHostRevoked => "known_hosts 主机密钥已撤销",
+            Self::HostKeyCheckingDisabled => {
+                "StrictHostKeyChecking 已关闭（启动恢复要求主机密钥校验）"
+            }
+            Self::VaultLocked => "Vault 已锁定（启动恢复不弹解锁框）",
+            Self::VaultUnavailable => "Vault 凭据不可用",
+            Self::KeyPassphraseRequired => "加密私钥需要口令（启动恢复不交互输入）",
+            Self::KeyPassphraseInvalid => "Vault 中保存的私钥口令无效",
+            Self::AgentUnavailable => "ssh-agent 不可用",
+            Self::PluginPasswordUnsupported => "plugin SSH 不支持密码认证/askpass",
+            Self::ProxyRequiresInteraction => {
+                "ProxyJump/ProxyCommand 需要交互或未确认跳板机"
+            }
+            Self::InvalidAuth => "未知认证方式",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreLaunchDecision {
+    Local,
+    ReconnectRemote,
+    PlainShell(RestoreFallback),
+}
+
+/// 会话恢复 Profile 启动策略：关闭开关时与旧版完全一致（远端一律回退普通
+/// shell）；开启后 serial/telnet 走现有启动路径，SSH 仅在 known_hosts/认证都
+/// 可非交互安全处理时重连，否则带明确原因回退普通 shell。
+fn restore_launch_decision(
+    connect_profiles: bool,
+    presence: RestoreProfilePresence<'_>,
+) -> RestoreLaunchDecision {
+    let RestoreProfilePresence::Present(facts) = presence else {
+        return RestoreLaunchDecision::PlainShell(RestoreFallback::Deleted);
+    };
+    if facts.kind == "local" {
+        return RestoreLaunchDecision::Local;
+    }
+    if !connect_profiles {
+        return RestoreLaunchDecision::PlainShell(RestoreFallback::Disabled);
+    }
+    if !facts.valid {
+        return RestoreLaunchDecision::PlainShell(RestoreFallback::InvalidProfile);
+    }
+    match facts.kind {
+        "serial" | "telnet" => RestoreLaunchDecision::ReconnectRemote,
+        "ssh" => {
+            let Some(ssh) = facts.ssh else {
+                return RestoreLaunchDecision::PlainShell(RestoreFallback::InvalidProfile);
+            };
+            match ssh.host_key {
+                known_hosts::RestoreHostKeyCheck::Missing => {
+                    return RestoreLaunchDecision::PlainShell(RestoreFallback::KnownHostMissing);
+                }
+                known_hosts::RestoreHostKeyCheck::Revoked => {
+                    return RestoreLaunchDecision::PlainShell(RestoreFallback::KnownHostRevoked);
+                }
+                known_hosts::RestoreHostKeyCheck::CheckingDisabled => {
+                    return RestoreLaunchDecision::PlainShell(
+                        RestoreFallback::HostKeyCheckingDisabled,
+                    );
+                }
+                known_hosts::RestoreHostKeyCheck::Known => {}
+            }
+            if ssh.proxy_requires_interaction {
+                return RestoreLaunchDecision::PlainShell(
+                    RestoreFallback::ProxyRequiresInteraction,
+                );
+            }
+            match ssh.auth {
+                RestoreSshAuthState::AgentReady
+                | RestoreSshAuthState::KeyLoaded
+                | RestoreSshAuthState::PasswordInPty
+                | RestoreSshAuthState::PasswordFromVault => RestoreLaunchDecision::ReconnectRemote,
+                RestoreSshAuthState::KeyPassphraseReady => {
+                    if ssh.backend == RestoreSshBackend::Native {
+                        RestoreLaunchDecision::ReconnectRemote
+                    } else {
+                        RestoreLaunchDecision::PlainShell(RestoreFallback::KeyPassphraseRequired)
+                    }
+                }
+                RestoreSshAuthState::KeyPassphraseRequired => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::KeyPassphraseRequired)
+                }
+                RestoreSshAuthState::KeyPassphraseInvalid => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::KeyPassphraseInvalid)
+                }
+                RestoreSshAuthState::VaultLocked => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::VaultLocked)
+                }
+                RestoreSshAuthState::VaultUnavailable => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::VaultUnavailable)
+                }
+                RestoreSshAuthState::AgentUnavailable => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::AgentUnavailable)
+                }
+                RestoreSshAuthState::PluginPasswordUnsupported => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::PluginPasswordUnsupported)
+                }
+                RestoreSshAuthState::Invalid => {
+                    RestoreLaunchDecision::PlainShell(RestoreFallback::InvalidAuth)
+                }
+            }
+        }
+        _ => RestoreLaunchDecision::PlainShell(RestoreFallback::UnsupportedKind),
+    }
+}
+
+fn restore_remote_disabled_log(profile_id: u64, kind: &str) -> String {
+    format!(
+        "[session] Profile id={profile_id} 类型为 {kind}，会话恢复不自动连接，回退普通 shell"
+    )
+}
+
+fn restore_remote_fallback_log(profile_id: u64, kind: &str, reason: RestoreFallback) -> String {
+    format!(
+        "[session] Profile id={profile_id} 类型为 {kind} 不自动重连（{}），回退普通 shell",
+        reason.message()
+    )
+}
+
+fn restore_ssh_auth_facts(
+    st: &AppState,
+    p: &profile::Profile,
+    backend: RestoreSshBackend,
+) -> RestoreSshAuthState {
+    // agent 认证：native 后端在没有 SSH_AUTH_SOCK 时还可退到本机私钥，但必须
+    // 确认至少有一个私钥能无口令加载；否则可能在启动时卡在口令提示/失败。
+    let has_agent = std::env::var_os("SSH_AUTH_SOCK").is_some()
+        || (backend == RestoreSshBackend::Native && ssh_native::has_unencrypted_identity(p));
+    let key_needs_passphrase = p.auth == "key" && ssh_native::key_needs_passphrase(p);
+    // plugin 不支持密码认证/askpass，非 native 后端也不能注入加密私钥口令：
+    // 这些分支不碰 Vault，直接由纯判定给出回退原因。
+    let password_vault = if p.auth == "password"
+        && p.save_password
+        && backend != RestoreSshBackend::Plugin
+    {
+        match st.vault.with(|vault| vault.get(p.id)) {
+            Ok(password) => {
+                drop(password);
+                RestoreVaultLookup::Available
+            }
+            Err(vault::VaultError::Locked | vault::VaultError::NotInitialized) => {
+                RestoreVaultLookup::Locked
+            }
+            Err(_) => RestoreVaultLookup::Unavailable,
+        }
+    } else {
+        RestoreVaultLookup::NotNeeded
+    };
+    let (passphrase_vault, key_passphrase_state) = if key_needs_passphrase {
+        if p.save_key_passphrase && backend == RestoreSshBackend::Native {
+            match st.vault.with(|vault| vault.get_key_passphrase(p.id)) {
+                Ok(saved) => (
+                    RestoreVaultLookup::Available,
+                    ssh_native::key_passphrase_state(p, Some(saved.as_str())),
+                ),
+                Err(vault::VaultError::Locked | vault::VaultError::NotInitialized) => (
+                    RestoreVaultLookup::Locked,
+                    ssh_native::KeyPassphraseState::Missing,
+                ),
+                Err(_) => (
+                    RestoreVaultLookup::Unavailable,
+                    ssh_native::KeyPassphraseState::Missing,
+                ),
+            }
+        } else {
+            (
+                RestoreVaultLookup::NotNeeded,
+                ssh_native::KeyPassphraseState::Missing,
+            )
+        }
+    } else {
+        (
+            RestoreVaultLookup::NotNeeded,
+            ssh_native::KeyPassphraseState::NotNeeded,
+        )
+    };
+    classify_restore_ssh_auth(&RestoreSshAuthInput {
+        backend,
+        auth: p.auth.as_str(),
+        save_password: p.save_password,
+        save_key_passphrase: p.save_key_passphrase,
+        key_path_empty: p.key_path.trim().is_empty(),
+        key_needs_passphrase,
+        key_passphrase_state,
+        password_vault,
+        passphrase_vault,
+        has_agent,
+    })
+}
+
+fn restore_ssh_facts(st: &AppState, p: &profile::Profile) -> RestoreSshFacts {
+    let backend = if p.is_plugin_ssh() {
+        RestoreSshBackend::Plugin
+    } else if ssh_native::can_use(p) {
+        RestoreSshBackend::Native
+    } else {
+        RestoreSshBackend::System
+    };
+    let host_key = known_hosts::restore_host_key_check(p);
+    let proxy_requires_interaction = match backend {
+        RestoreSshBackend::Native => !ssh_native::jumps_have_known_hosts(p),
+        RestoreSshBackend::System | RestoreSshBackend::Plugin => {
+            known_hosts::effective_uses_proxy(p)
+        }
+    };
+    RestoreSshFacts {
+        backend,
+        host_key,
+        auth: restore_ssh_auth_facts(st, p, backend),
+        proxy_requires_interaction,
+    }
+}
+
+/// 是否需要在恢复时探测远端 Profile（known_hosts/Vault/私钥）。
+/// 关闭开关或 local Profile 时必须完全跳过，确保默认行为无额外副作用。
+fn restore_should_probe_remote(connect_profiles: bool, kind: &str) -> bool {
+    connect_profiles && kind != "local"
+}
+
 /// 会话/复制 Tab 恢复一个 pane 的 Profile 启动信息。
 ///
 /// Profile 已删除、Vault 锁定、askpass 创建失败等一律回退普通 shell（返回
 /// `None`），保证“恢复失败也能开出新 Tab”，不因为坏 Profile 拒绝启动。
+///
+/// 默认（`restore_connect_profiles=false`）行为与旧版完全一致：非 local Profile
+/// 不自动连接，日志仍为“会话恢复不自动连接，回退普通 shell”。开启后仅在
+/// SSH known_hosts/凭据/口令都能非交互安全的条件下重连远端 Profile。
 fn restore_pane_launch(
     st: &AppState,
     profile_id: Option<u64>,
@@ -11018,40 +11403,86 @@ fn restore_pane_launch(
             None => return (None, None),
         },
     };
+    let profile = st
+        .profiles
+        .borrow()
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned();
+    let Some(p) = profile else {
+        eprintln!("[session] Profile id={profile_id} 已删除，回退普通 shell");
+        return (None, None);
+    };
+    let connect_profiles = st.cfg.borrow().restore_connect_profiles;
+    // 关闭开关时必须与旧版完全一致：不跑 known_hosts/ssh -G/Vault 查询。
+    let probe_remote = restore_should_probe_remote(connect_profiles, &p.kind);
+    let valid = probe_remote && p.validate().is_ok();
+    let ssh = if valid && p.kind == "ssh" {
+        Some(restore_ssh_facts(st, &p))
+    } else {
+        None
+    };
+    let decision = restore_launch_decision(
+        connect_profiles,
+        RestoreProfilePresence::Present(RestoreProfileFacts {
+            kind: p.kind.as_str(),
+            valid,
+            ssh,
+        }),
+    );
     let Some(index) = st
         .profiles
         .borrow()
         .profiles
         .iter()
-        .position(|p| p.id == profile_id)
+        .position(|x| x.id == profile_id)
     else {
         eprintln!("[session] Profile id={profile_id} 已删除，回退普通 shell");
         return (None, None);
     };
-    // 只自动恢复 local Profile 的 shell/外观；SSH/Serial/Telnet 需要主动连接，
-    // 会话恢复不自动建连（避免启动即连远端/Vault 弹窗），回退普通 shell。
-    if st.profiles.borrow().profiles[index].kind != "local" {
-        eprintln!(
-            "[session] Profile id={profile_id} 类型为 {}，会话恢复不自动连接，回退普通 shell",
-            st.profiles.borrow().profiles[index].kind
-        );
-        return (None, None);
-    }
-    match build_profile_launch(st, index) {
-        Ok((spec, askpass)) => {
-            eprintln!(
-                "[session] 恢复 local Profile id={profile_id} name={:?}，外观/启动按 Profile",
-                spec.name
-            );
-            (Some(spec), askpass)
-        }
-        Err(err) => {
-            eprintln!(
-                "[session] Profile id={profile_id} 启动信息不可用（{}），回退普通 shell",
-                err.message()
-            );
+    match decision {
+        RestoreLaunchDecision::Local => match build_profile_launch(st, index) {
+            Ok((spec, askpass)) => {
+                eprintln!(
+                    "[session] 恢复 local Profile id={profile_id} name={:?}，外观/启动按 Profile",
+                    spec.name
+                );
+                (Some(spec), askpass)
+            }
+            Err(err) => {
+                eprintln!(
+                    "[session] Profile id={profile_id} 启动信息不可用（{}），回退普通 shell",
+                    err.message()
+                );
+                (None, None)
+            }
+        },
+        RestoreLaunchDecision::PlainShell(RestoreFallback::Disabled) => {
+            eprintln!("{}", restore_remote_disabled_log(profile_id, &p.kind));
             (None, None)
         }
+        RestoreLaunchDecision::PlainShell(reason) => {
+            eprintln!("{}", restore_remote_fallback_log(profile_id, &p.kind, reason));
+            (None, None)
+        }
+        RestoreLaunchDecision::ReconnectRemote => match build_profile_launch(st, index) {
+            Ok((spec, askpass)) => {
+                eprintln!(
+                    "[session] 恢复远端 Profile id={profile_id} kind={} name={:?}（会话恢复自动重连），外观/启动按 Profile",
+                    p.kind, spec.name
+                );
+                (Some(spec), askpass)
+            }
+            Err(err) => {
+                eprintln!(
+                    "[session] Profile id={profile_id} 类型为 {} 重连启动信息不可用（{}），回退普通 shell",
+                    p.kind,
+                    err.message()
+                );
+                (None, None)
+            }
+        },
     }
 }
 
@@ -11105,21 +11536,59 @@ fn restore_tab_snapshot_with_budget(
     for (i, cwd) in cwds.iter().enumerate() {
         let scrollback = scrollbacks.get(i).cloned().flatten();
         let (profile, askpass) = restore_pane_launch(st, profiles.get(i).copied().flatten());
+        let remote_meta = profile
+            .as_ref()
+            .filter(|p| p.kind != "local")
+            .map(|p| (p.id, p.kind.clone(), p.name.clone()));
         let rect = rects
             .iter()
             .find(|(pane, _)| *pane == ids[i])
             .map(|(_, rect)| *rect)
             .unwrap_or(st.content);
-        match create_pane_with_scrollback(
+        // scrollback/cwd 只恢复到本地 PTY；远端重连不把旧本地历史/目录灌进 ssh/serial/telnet。
+        let pane_scrollback = if remote_meta.is_some() {
+            None
+        } else {
+            scrollback.clone()
+        };
+        let pane_cwd = if remote_meta.is_some() {
+            None
+        } else {
+            cwd.as_ref().map(PathBuf::from)
+        };
+        let result = match create_pane_with_scrollback(
             st,
             ids[i],
             rect,
-            cwd.as_ref().map(PathBuf::from),
+            pane_cwd,
             profile.as_ref(),
             askpass,
             None,
-            scrollback,
+            pane_scrollback,
         ) {
+            Ok(rt) => Ok(rt),
+            Err(e) => match remote_meta {
+                Some((profile_id, kind, name)) => {
+                    eprintln!(
+                        "[session] 恢复远端 Profile id={profile_id} kind={kind} name={name:?} 启动失败（{e}），回退普通 shell"
+                    );
+                    // 远端启动失败（串口打不开/socat/telnet/ssh 不存在等）：按旧行为
+                    // 回退本地普通 shell（保留布局与本地 scrollback）。
+                    create_pane_with_scrollback(
+                        st,
+                        ids[i],
+                        rect,
+                        cwd.as_ref().map(PathBuf::from),
+                        None,
+                        None,
+                        None,
+                        scrollback,
+                    )
+                }
+                None => Err(e),
+            },
+        };
+        match result {
             Ok(rt) => {
                 st.panes.insert(ids[i], rt);
                 created += 1;
@@ -11479,7 +11948,10 @@ fn restore_window_snapshot(st: &mut AppState, window: &session::WindowSnapshot) 
         window.id,
         window.tabs.len(),
         st.ws.active,
-        session::restore_boundaries_text(app_lang(st) == "zh")
+        session::restore_boundaries_text_with(
+            app_lang(st) == "zh",
+            st.cfg.borrow().restore_connect_profiles
+        )
     );
     true
 }
@@ -19292,6 +19764,8 @@ fn init_window_ui(st: &mut AppState) {
     st.ui
         .set_cfg_restore_session(st.cfg.borrow().restore_session_on_startup);
     st.ui
+        .set_cfg_restore_connect_profiles(st.cfg.borrow().restore_connect_profiles);
+    st.ui
         .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
     st.ui
         .set_restore_scrollback_lines(st.cfg.borrow().effective_restore_scrollback_lines() as i32);
@@ -19347,11 +19821,7 @@ fn init_window_ui(st: &mut AppState) {
     }
     st.ui.set_language(app_lang(st).into());
     // SESS-006：明确“恢复会话”恢复的是布局/配置，不是运行中的进程。
-    st.ui.set_restore_note(
-        session::restore_boundaries_text(app_lang(st) == "zh")
-            .as_str()
-            .into(),
-    );
+    refresh_restore_note(st);
     refresh_hotkeys(st);
     refresh_vault_ui(st);
     sync_plugin_config_metadata(st);
@@ -21840,6 +22310,19 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
             eprintln!(
                 "[ui] restore_session_on_startup={}（下次启动生效；正常退出时写快照）",
                 st.cfg.borrow().restore_session_on_startup
+            );
+        });
+    });
+
+    ui.on_toggle_restore_connect_profiles(move || {
+        runtime::with_window(window_id, |st| {
+            toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_connect_profiles);
+            let enabled = st.cfg.borrow().restore_connect_profiles;
+            st.ui.set_cfg_restore_connect_profiles(enabled);
+            refresh_restore_note(st);
+            save_config_or_status(st);
+            eprintln!(
+                "[ui] restore_connect_profiles={enabled}（仅下次启动/会话恢复生效；SSH 需 known_hosts 已确认且无需交互凭据，否则回退普通 shell）"
             );
         });
     });
@@ -24720,6 +25203,341 @@ mod tests {
         assert!(!inline_cache.contains_key(&cache_slot));
         assert_eq!(source.source_id, 42);
         assert_eq!(source.data.as_ref(), &[255, 0, 0, 255]);
+    }
+
+    fn restore_present<'a>(
+        kind: &'a str,
+        valid: bool,
+        ssh: Option<RestoreSshFacts>,
+    ) -> RestoreProfilePresence<'a> {
+        RestoreProfilePresence::Present(RestoreProfileFacts { kind, valid, ssh })
+    }
+
+    fn restore_ssh_known(auth: RestoreSshAuthState, backend: RestoreSshBackend) -> RestoreSshFacts {
+        RestoreSshFacts {
+            backend,
+            host_key: known_hosts::RestoreHostKeyCheck::Known,
+            auth,
+            proxy_requires_interaction: false,
+        }
+    }
+
+    #[test]
+    fn restore_connect_disabled_keeps_old_plain_shell_behavior() {
+        assert!(!restore_should_probe_remote(false, "ssh"));
+        assert!(!restore_should_probe_remote(false, "serial"));
+        assert!(!restore_should_probe_remote(true, "local"));
+        assert!(restore_should_probe_remote(true, "ssh"));
+        assert!(restore_should_probe_remote(true, "serial"));
+        let ssh = restore_ssh_known(RestoreSshAuthState::AgentReady, RestoreSshBackend::Native);
+        for kind in ["ssh", "serial", "telnet"] {
+            assert_eq!(
+                restore_launch_decision(
+                    false,
+                    restore_present(kind, true, (kind == "ssh").then_some(ssh))
+                ),
+                RestoreLaunchDecision::PlainShell(RestoreFallback::Disabled),
+                "关闭开关时 {kind} 必须回退普通 shell"
+            );
+        }
+        assert_eq!(
+            restore_remote_disabled_log(3, "ssh"),
+            "[session] Profile id=3 类型为 ssh，会话恢复不自动连接，回退普通 shell",
+            "关闭开关时日志必须与旧版逐字一致"
+        );
+        assert_eq!(
+            restore_launch_decision(false, RestoreProfilePresence::Missing),
+            RestoreLaunchDecision::PlainShell(RestoreFallback::Deleted)
+        );
+        // local 不受开关影响，仍按旧逻辑恢复 appearance/启动配置。
+        assert_eq!(
+            restore_launch_decision(false, restore_present("local", true, None)),
+            RestoreLaunchDecision::Local
+        );
+    }
+
+    #[test]
+    fn restore_connect_enabled_matrix_covers_local_deleted_unsupported_and_valid() {
+        assert_eq!(
+            restore_launch_decision(true, restore_present("local", true, None)),
+            RestoreLaunchDecision::Local
+        );
+        assert_eq!(
+            restore_launch_decision(true, RestoreProfilePresence::Missing),
+            RestoreLaunchDecision::PlainShell(RestoreFallback::Deleted)
+        );
+        assert_eq!(
+            restore_launch_decision(true, restore_present("serial", false, None)),
+            RestoreLaunchDecision::PlainShell(RestoreFallback::InvalidProfile)
+        );
+        assert_eq!(
+            restore_launch_decision(true, restore_present("bogus", true, None)),
+            RestoreLaunchDecision::PlainShell(RestoreFallback::UnsupportedKind)
+        );
+        for kind in ["serial", "telnet"] {
+            assert_eq!(
+                restore_launch_decision(true, restore_present(kind, true, None)),
+                RestoreLaunchDecision::ReconnectRemote,
+                "{kind} 开启后走现有启动路径"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_connect_ssh_policy_matrix_covers_hostkey_vault_askpass_and_keys() {
+        use known_hosts::RestoreHostKeyCheck::{CheckingDisabled, Missing, Revoked};
+        use RestoreSshAuthState::*;
+        use RestoreSshBackend::{Native, Plugin, System};
+
+        // 可以安全重连的组合。
+        for (backend, auth) in [
+            (Native, AgentReady),
+            (Native, KeyLoaded),
+            (System, KeyLoaded),
+            (System, PasswordInPty),
+            (System, PasswordFromVault),
+            (Native, PasswordFromVault),
+            (Native, KeyPassphraseReady),
+        ] {
+            assert_eq!(
+                restore_launch_decision(
+                    true,
+                    restore_present("ssh", true, Some(restore_ssh_known(auth, backend)))
+                ),
+                RestoreLaunchDecision::ReconnectRemote,
+                "backend={backend:?} auth={auth:?}"
+            );
+        }
+
+        // known_hosts 未确认 / 已撤销 / 用户关闭校验：一律失败回退。
+        for (host_key, fallback) in [
+            (Missing, RestoreFallback::KnownHostMissing),
+            (Revoked, RestoreFallback::KnownHostRevoked),
+            (CheckingDisabled, RestoreFallback::HostKeyCheckingDisabled),
+        ] {
+            let facts = RestoreSshFacts {
+                backend: Native,
+                host_key,
+                auth: AgentReady,
+                proxy_requires_interaction: false,
+            };
+            assert_eq!(
+                restore_launch_decision(true, restore_present("ssh", true, Some(facts))),
+                RestoreLaunchDecision::PlainShell(fallback),
+                "host_key={host_key:?}"
+            );
+        }
+
+        // ProxyJump/ProxyCommand 无法在启动恢复里交互确认跳板机。
+        let proxy = RestoreSshFacts {
+            backend: System,
+            host_key: known_hosts::RestoreHostKeyCheck::Known,
+            auth: AgentReady,
+            proxy_requires_interaction: true,
+        };
+        assert_eq!(
+            restore_launch_decision(true, restore_present("ssh", true, Some(proxy))),
+            RestoreLaunchDecision::PlainShell(RestoreFallback::ProxyRequiresInteraction)
+        );
+
+        // Vault 锁定/凭据不可用/askpass 不支持/口令需求：全部安全回退。
+        for (backend, auth, fallback) in [
+            (Native, VaultLocked, RestoreFallback::VaultLocked),
+            (System, VaultLocked, RestoreFallback::VaultLocked),
+            (System, VaultUnavailable, RestoreFallback::VaultUnavailable),
+            (
+                Native,
+                KeyPassphraseRequired,
+                RestoreFallback::KeyPassphraseRequired,
+            ),
+            (
+                System,
+                KeyPassphraseReady,
+                RestoreFallback::KeyPassphraseRequired,
+            ),
+            (
+                Native,
+                KeyPassphraseInvalid,
+                RestoreFallback::KeyPassphraseInvalid,
+            ),
+            (
+                System,
+                AgentUnavailable,
+                RestoreFallback::AgentUnavailable,
+            ),
+            (
+                Plugin,
+                PluginPasswordUnsupported,
+                RestoreFallback::PluginPasswordUnsupported,
+            ),
+            (System, Invalid, RestoreFallback::InvalidAuth),
+        ] {
+            assert_eq!(
+                restore_launch_decision(
+                    true,
+                    restore_present("ssh", true, Some(restore_ssh_known(auth, backend)))
+                ),
+                RestoreLaunchDecision::PlainShell(fallback),
+                "backend={backend:?} auth={auth:?}"
+            );
+        }
+
+        let msg = restore_remote_fallback_log(7, "ssh", RestoreFallback::VaultLocked);
+        assert!(msg.contains("Vault 已锁定"), "{msg}");
+        assert!(msg.ends_with("回退普通 shell"), "{msg}");
+    }
+
+    #[test]
+    fn restore_ssh_auth_classification_handles_vault_askpass_and_key_passphrase() {
+        use ssh_native::KeyPassphraseState::{
+            Invalid as KeyInvalid, Missing as KeyMissing, NotNeeded as KeyNotNeeded,
+            Ready as KeyReady,
+        };
+        use RestoreSshAuthState::*;
+        use RestoreVaultLookup::*;
+
+        let base = RestoreSshAuthInput {
+            backend: RestoreSshBackend::Native,
+            auth: "password",
+            save_password: true,
+            save_key_passphrase: false,
+            key_path_empty: false,
+            key_needs_passphrase: false,
+            key_passphrase_state: KeyNotNeeded,
+            password_vault: Available,
+            passphrase_vault: NotNeeded,
+            has_agent: false,
+        };
+        assert_eq!(classify_restore_ssh_auth(&base), PasswordFromVault);
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                password_vault: Locked,
+                ..base
+            }),
+            VaultLocked,
+            "保存的密码需要先解锁 Vault：启动恢复不能弹解锁框"
+        );
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                password_vault: Unavailable,
+                ..base
+            }),
+            VaultUnavailable
+        );
+
+        // 未保存密码：系统 ssh 在 PTY 里问密码可以；plugin 不接受密码/askpass。
+        let pty = RestoreSshAuthInput {
+            backend: RestoreSshBackend::System,
+            auth: "password",
+            save_password: false,
+            password_vault: NotNeeded,
+            ..base
+        };
+        assert_eq!(classify_restore_ssh_auth(&pty), PasswordInPty);
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                backend: RestoreSshBackend::Plugin,
+                ..pty
+            }),
+            PluginPasswordUnsupported
+        );
+
+        // 加密私钥：只有 native + Vault 口令有效才可非交互重连。
+        let key = RestoreSshAuthInput {
+            auth: "key",
+            save_key_passphrase: true,
+            key_needs_passphrase: true,
+            key_passphrase_state: KeyReady,
+            passphrase_vault: Available,
+            password_vault: NotNeeded,
+            ..base
+        };
+        assert_eq!(classify_restore_ssh_auth(&key), KeyPassphraseReady);
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                passphrase_vault: Locked,
+                key_passphrase_state: KeyMissing,
+                ..key
+            }),
+            VaultLocked
+        );
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                key_passphrase_state: KeyInvalid,
+                ..key
+            }),
+            KeyPassphraseInvalid
+        );
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                save_key_passphrase: false,
+                passphrase_vault: NotNeeded,
+                key_passphrase_state: KeyMissing,
+                ..key
+            }),
+            KeyPassphraseRequired
+        );
+        assert_eq!(
+            classify_restore_ssh_auth(&RestoreSshAuthInput {
+                backend: RestoreSshBackend::System,
+                ..key
+            }),
+            KeyPassphraseRequired,
+            "系统 ssh 路径不注入 Vault 私钥口令"
+        );
+
+        // agent：必须真的有 agent socket，或 native 找到可无口令加载的私钥。
+        let agent = RestoreSshAuthInput {
+            auth: "agent",
+            password_vault: NotNeeded,
+            has_agent: false,
+            ..base
+        };
+        for backend in [RestoreSshBackend::Native, RestoreSshBackend::System] {
+            assert_eq!(
+                classify_restore_ssh_auth(&RestoreSshAuthInput {
+                    backend,
+                    ..agent
+                }),
+                AgentUnavailable
+            );
+            assert_eq!(
+                classify_restore_ssh_auth(&RestoreSshAuthInput {
+                    backend,
+                    has_agent: true,
+                    ..agent
+                }),
+                AgentReady
+            );
+        }
+    }
+
+    #[test]
+    fn restore_connect_profiles_setting_is_bilingual_and_restart_only() {
+        let entry = SETTINGS_CATALOG
+            .iter()
+            .find(|e| e.token == "terminal.behavior.restore-connect-profiles")
+            .expect("设置目录缺少 restore_connect_profiles");
+        assert_eq!(entry.cat, 1);
+        assert_eq!(entry.section, "behavior");
+        assert!(!entry.en.is_empty() && !entry.zh.is_empty());
+        assert!(settings_search_hits("reconnect", "en")
+            .iter()
+            .any(|h| h.token == entry.token));
+        assert!(settings_search_hits("重连", "zh")
+            .iter()
+            .any(|h| h.token == entry.token));
+
+        let old = Config::default();
+        let mut next = old.clone();
+        next.restore_connect_profiles = true;
+        let summary = reconfig_summary(&old, &next);
+        assert!(
+            summary.restart.contains(&"restore_connect_profiles"),
+            "启动/恢复时读取的开关需要重启生效: {summary:?}"
+        );
+        assert!(summary.hot.is_empty(), "{summary:?}");
+        assert!(summary.new_pane.is_empty(), "{summary:?}");
     }
 
     #[test]
