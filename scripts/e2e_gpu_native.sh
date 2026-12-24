@@ -8,10 +8,11 @@
 #                   SLINT_WGPU_CPU=1 by default for llvmpipe; set
 #                   XTERVO_E2E_FORCE_CPU_ADAPTER=0 + NVIDIA/AMD ICD for hardware)
 #   3. fallback   - GPU requested but no WGPU device, must stay CPU
-#   4. opacity0 / opacity54 / opacity99 - GPU requested, transparency gate must
-#                   choose the CPU terminal path and produce exact premultiplied
-#                   snapshot alpha/color (github-dark #0d1117)
-#   5. bgimage    - red SVG wallpaper + opacity=0.5 must blend through the pane
+#   4. opacity0 / opacity54 / opacity99 - GPU-native translucent default
+#                   background produces exact premultiplied snapshot alpha/color
+#                   (github-dark #0d1117)
+#   5. bgimage    - red SVG wallpaper + opacity=0.5 must blend through the
+#                   GPU-native translucent pane
 #
 # Then diffs the terminal region of take_snapshot() between CPU and GPU
 # (screen threshold + per-static-row ink + dynamic-row presence + exact Sixel
@@ -201,13 +202,13 @@ run_app fallback XTERVO_GPU_NATIVE=1 SLINT_BACKEND=winit-software \
 
 for spec in "opacity0 0" "opacity54 54" "opacity99 99"; do
     set -- $spec
-    echo "running $1 with GPU-native requested (must use CPU terminal path)"
+    echo "running $1 with GPU-native translucent default background"
     run_app "$1" XTERVO_GPU_NATIVE=1 \
         XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
         XTERVO_GPU_SNAPSHOT="$out/$1/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
 done
 
-echo "running background image + opacity=50% (must use CPU terminal path)"
+echo "running background image + opacity=50% (GPU-native translucent pane)"
 run_app bgimage XTERVO_GPU_NATIVE=1 \
     XTERVO_GPU_SNAPSHOT_DELAY_MS=15000 \
     XTERVO_GPU_SNAPSHOT="$out/bgimage/snap" XTERVO_GPU_SNAPSHOT_EXIT=1
@@ -285,7 +286,7 @@ if grep -q "gpu_native_frames=[1-9]" "$out/fallback/app.log"; then
     fail_msg "fallback snapshot reported GPU-native frames"
 fi
 
-# --- opacity matrix (0 / 0.54 / 0.99) must bypass GPU-native ----------------
+# --- opacity matrix (0 / 0.54 / 0.99) must use GPU-native -------------------
 # github-dark bg=#0d1117; expected Slint-premultiplied RGBA keys computed from
 # the same rounding as Slint's rgba_to_premultiplied_rgba.
 for spec in "opacity0 #00000000" "opacity54 #8a0c0907" "opacity99 #fc17110d"; do
@@ -296,8 +297,15 @@ for spec in "opacity0 #00000000" "opacity54 #8a0c0907" "opacity99 #fc17110d"; do
         fail_msg "$mode run has no take_snapshot log line"
         continue
     fi
-    if ! grep -q "gpu_native_frames=0" <<<"$opacity_snap"; then
-        fail_msg "$mode run unexpectedly produced GPU-native frames: $opacity_snap"
+    opacity_frames=$(sed -n 's/.*gpu_native_frames=\([0-9]*\).*/\1/p' <<<"$opacity_snap" | head -1)
+    if [[ -z "${opacity_frames:-}" || "$opacity_frames" -lt 1 ]]; then
+        fail_msg "$mode run did not produce GPU-native frames: $opacity_snap"
+    fi
+    if ! grep -q "\[gpu-native\] pane=" "$out/$mode/app.log"; then
+        fail_msg "$mode run has no [gpu-native] pane frame log"
+    fi
+    if grep -q "gpu-native\] 失败" "$out/$mode/app.log"; then
+        fail_msg "$mode run unexpectedly fell back from GPU-native"
     fi
     if ! grep -q "top=$expected" <<<"$opacity_snap"; then
         fail_msg "$mode snapshot top != expected $expected: $opacity_snap"
@@ -306,18 +314,22 @@ for spec in "opacity0 #00000000" "opacity54 #8a0c0907" "opacity99 #fc17110d"; do
     if [[ -z "${opacity_nonbg:-}" || "$opacity_nonbg" -lt 1000 ]]; then
         fail_msg "$mode snapshot terminal content appears empty (nonbg=${opacity_nonbg:-missing})"
     fi
-    if grep -q "\[gpu-native\] pane=" "$out/$mode/app.log"; then
-        fail_msg "$mode run claimed GPU-native pane frames"
-    fi
 done
 
-# --- background image + opacity: terminal pane must blend over the image -----
+# --- background image + opacity: GPU-native pane must blend over the image ---
 bgimage_snap=$(grep -h "\[gpu-snapshot\] path=.*bgimage/snap" "$out/bgimage/app.log" || true)
 if [[ -z "$bgimage_snap" ]]; then
     fail_msg "bgimage run has no take_snapshot log line"
 else
-    if ! grep -q "gpu_native_frames=0" <<<"$bgimage_snap"; then
-        fail_msg "bgimage run unexpectedly produced GPU-native frames: $bgimage_snap"
+    bgimage_frames=$(sed -n 's/.*gpu_native_frames=\([0-9]*\).*/\1/p' <<<"$bgimage_snap" | head -1)
+    if [[ -z "${bgimage_frames:-}" || "$bgimage_frames" -lt 1 ]]; then
+        fail_msg "bgimage run did not produce GPU-native frames: $bgimage_snap"
+    fi
+    if ! grep -q "\[gpu-native\] pane=" "$out/bgimage/app.log"; then
+        fail_msg "bgimage run has no [gpu-native] pane frame log"
+    fi
+    if grep -q "gpu-native\] 失败" "$out/bgimage/app.log"; then
+        fail_msg "bgimage run unexpectedly fell back from GPU-native"
     fi
     if ! python3 - "$bgimage_snap" <<'PY'
 import sys
@@ -334,9 +346,6 @@ PY
     then
         fail_msg "background image did not blend through transparent terminal pane: $bgimage_snap"
     fi
-fi
-if grep -q "\[gpu-native\] pane=" "$out/bgimage/app.log"; then
-    fail_msg "bgimage run claimed GPU-native pane frames"
 fi
 
 # --- Pixel diff (terminal region only; tab bar excluded) -------------------

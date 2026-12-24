@@ -996,8 +996,8 @@ impl Renderer {
         unpack(self.theme_bg)
     }
 
-    /// 当前终端默认背景像素的 alpha（0..=255）。GPU-native 仅支持 255；
-    /// 非不透明背景由 app 走 CPU 路径，保留直通 alpha/预乘语义。
+    /// 当前终端默认背景像素的 alpha（0..=255）；GPU-native 以直通 RGBA
+    /// 传到 Scene clear，默认背景像素使用该 alpha，其余像素保持 255。
     pub fn default_bg_alpha(&self) -> u8 {
         (self.default_bg >> 24) as u8
     }

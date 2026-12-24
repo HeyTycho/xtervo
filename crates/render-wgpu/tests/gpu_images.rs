@@ -1190,3 +1190,331 @@ fn stale_staged_text_frame_is_rejected() {
         .expect("fresh frame draws");
     assert_eq!(readback(&fixture), solid(64, 48, CLEAR));
 }
+
+const THEME_RGB: u32 = 0x000d_1117;
+const TRANSLUCENT_CLEAR: [u8; 4] = [13, 17, 23, 128];
+
+fn translucent_text_layout(text: &GpuTextRenderer) -> TextLayout {
+    TextLayout::from_metrics(text.metrics(16), 0.0, 0.0, 16)
+        .with_default_background(Some(THEME_RGB))
+}
+
+/// Translucent default background keeps the theme RGB with its configured
+/// alpha, while glyph pixels, selection overlays and explicit cell
+/// backgrounds stay fully opaque (straight-alpha CPU frame semantics).
+#[test]
+fn translucent_scene_keeps_straight_alpha_and_opaque_text_and_cells() {
+    let mut fixture = image_fixture(240, 96);
+    let mut text = text_renderer(fixture.gpu);
+    let layout = translucent_text_layout(&text);
+    let cell_w = layout.cell_width;
+    let cell_h = layout.cell_height;
+    let viewport = Viewport {
+        cell_w,
+        cell_h,
+        cols: 8,
+        rows: 4,
+    };
+
+    let cell = |col: u16, text_value: &str, bg: u32, attrs: TextAttributes| TextCell {
+        row: 0,
+        col,
+        text: text_value.to_string(),
+        foreground: 0x00ff_ffff,
+        background: bg,
+        attributes: attrs,
+    };
+    let mut batch = TextBatch::new(1);
+    // Default-background glyph cell.
+    batch.push(cell(0, "A", THEME_RGB, TextAttributes::default()));
+    // Non-default opaque cell background.
+    batch.push(cell(1, " ", 0x0011_2233, TextAttributes::default()));
+    // Selected default-background cell: the CPU renderer always paints the
+    // selection overlay opaque, even when its resolved RGB equals the theme.
+    batch.push(cell(
+        2,
+        " ",
+        THEME_RGB,
+        TextAttributes {
+            selected: true,
+            ..TextAttributes::default()
+        },
+    ));
+
+    let scene = Scene {
+        viewport,
+        revision: 1,
+        damage: Default::default(),
+        selection: None,
+        search: None,
+        cursor: None,
+        layers: vec![SceneLayer {
+            z_index: 0,
+            items: vec![DrawItem::Text(batch.clone())],
+        }],
+    };
+    let section = TextSection::new(&batch, layout);
+    fixture
+        .images
+        .render_scene(
+            &mut text,
+            &fixture.target,
+            TRANSLUCENT_CLEAR,
+            &[section],
+            &scene,
+        )
+        .expect("render translucent text scene");
+
+    let width = fixture.target.size().width;
+    let height = fixture.target.size().height;
+    let gpu = readback(&fixture);
+
+    assert_eq!(
+        pixel(&gpu, width, width - 2, height - 2),
+        TRANSLUCENT_CLEAR,
+        "untouched default background must stay straight RGBA with translucent alpha"
+    );
+
+    let sample = |col: u16| {
+        pixel(
+            &gpu,
+            width,
+            (f32::from(col) * cell_w + cell_w * 0.5) as u32,
+            (cell_h * 0.5) as u32,
+        )
+    };
+    assert_eq!(
+        sample(1),
+        [0x11, 0x22, 0x33, 255],
+        "explicit cell background must remain opaque"
+    );
+    assert_eq!(
+        sample(2),
+        [13, 17, 23, 255],
+        "selection overlay on a default-background cell must stay opaque"
+    );
+
+    // Glyph cell: every pixel is either untouched background (alpha 128) or
+    // opaque glyph/AA output (alpha 255). The CPU renderer never emits
+    // partially transparent glyph pixels.
+    let x_end = cell_w.ceil() as u32;
+    let y_end = cell_h.ceil() as u32;
+    let mut opaque_ink = 0u32;
+    let mut translucent_bg = 0u32;
+    for y in 0..y_end {
+        for x in 0..x_end {
+            let p = pixel(&gpu, width, x, y);
+            assert!(
+                p[3] == TRANSLUCENT_CLEAR[3] || p[3] == 255,
+                "glyph cell contains partial-alpha pixel {p:?} at ({x},{y})"
+            );
+            if p[3] == 255 {
+                if p != [13, 17, 23, 255] {
+                    opaque_ink += 1;
+                }
+            } else {
+                assert_eq!(p, TRANSLUCENT_CLEAR);
+                translucent_bg += 1;
+            }
+        }
+    }
+    assert!(opaque_ink > 0, "glyph cell must contain opaque ink");
+    assert!(
+        translucent_bg > 0,
+        "glyph cell must keep translucent default-background pixels"
+    );
+}
+
+/// Inline images keep their own straight alpha over a translucent default
+/// background: transparent pixels leave the background alpha untouched, and
+/// partially transparent pixels become opaque once they cover it.
+#[test]
+fn translucent_clear_composites_images_with_opaque_alpha() {
+    let mut fixture = image_fixture(64, 48);
+    let mut text = text_renderer(fixture.gpu);
+    let (sw, sh) = (12u32, 12u32);
+    let mut pixels = Vec::with_capacity((sw * sh * 4) as usize);
+    for _y in 0..sh {
+        for x in 0..sw {
+            let color = if x < sw / 2 {
+                [255, 0, 0, 0]
+            } else {
+                [200, 40, 20, 128]
+            };
+            pixels.extend_from_slice(&color);
+        }
+    }
+    fixture
+        .images
+        .upload_source(SourceId(42), sw, sh, &pixels)
+        .expect("upload translucent source");
+    let image = image_instance(
+        42,
+        42,
+        false,
+        -1,
+        Rect::new(10.0, 10.0, 12.0, 12.0),
+        Rect::new(0.0, 0.0, 12.0, 12.0),
+        (sw, sh),
+        Rect::new(10.0, 10.0, 12.0, 12.0),
+    );
+    let scene = Scene {
+        layers: vec![SceneLayer {
+            z_index: -1,
+            items: vec![DrawItem::Image(image)],
+        }],
+        ..Scene::default()
+    };
+    fixture
+        .images
+        .render_scene(&mut text, &fixture.target, TRANSLUCENT_CLEAR, &[], &scene)
+        .expect("render translucent image scene");
+    let gpu = readback(&fixture);
+
+    assert_eq!(
+        pixel(&gpu, 64, 2, 2),
+        TRANSLUCENT_CLEAR,
+        "outside the image the default background is untouched"
+    );
+    assert_eq!(
+        pixel(&gpu, 64, 12, 12),
+        TRANSLUCENT_CLEAR,
+        "fully transparent source pixels leave default background alpha untouched"
+    );
+    let blended = pixel(&gpu, 64, 18, 16);
+    assert_eq!(
+        blended[3], 255,
+        "partially transparent image pixels must become opaque: {blended:?}"
+    );
+    // [200,40,20,128] over [13,17,23] using straight src-over blending.
+    assert!(
+        blended[0].abs_diff(107) <= 2
+            && blended[1].abs_diff(29) <= 2
+            && blended[2].abs_diff(21) <= 2,
+        "unexpected translucent image blend {blended:?}"
+    );
+}
+
+/// Partial damage clears the damaged rect back to the clear RGBA (including
+/// its alpha) and leaves undamaged pixels from the previous frame intact.
+#[test]
+fn translucent_partial_damage_preserves_clear_alpha_and_untouched_pixels() {
+    use xtervo_scene::{DamageRect, DamageRegion};
+
+    let mut fixture = image_fixture(160, 80);
+    let mut text = text_renderer(fixture.gpu);
+    let layout = translucent_text_layout(&text);
+    let cell_w = layout.cell_width;
+    let cell_h = layout.cell_height;
+    let viewport = Viewport {
+        cell_w,
+        cell_h,
+        cols: 8,
+        rows: 3,
+    };
+    let make_batch = |first: &str| {
+        let mut batch = TextBatch::new(1);
+        batch.push(TextCell {
+            row: 0,
+            col: 0,
+            text: first.to_string(),
+            foreground: 0x00ff_ffff,
+            background: THEME_RGB,
+            attributes: TextAttributes::default(),
+        });
+        batch.push(TextCell {
+            row: 0,
+            col: 1,
+            text: "N".to_string(),
+            foreground: 0x00ff_ffff,
+            background: THEME_RGB,
+            attributes: TextAttributes::default(),
+        });
+        batch
+    };
+    let make_scene = |batch: &TextBatch, damage: DamageRegion| Scene {
+        viewport,
+        revision: 1,
+        damage,
+        selection: None,
+        search: None,
+        cursor: None,
+        layers: vec![SceneLayer {
+            z_index: 0,
+            items: vec![DrawItem::Text(batch.clone())],
+        }],
+    };
+
+    let first = make_batch("M");
+    let first_scene = make_scene(&first, DamageRegion::full());
+    fixture
+        .images
+        .render_scene(
+            &mut text,
+            &fixture.target,
+            TRANSLUCENT_CLEAR,
+            &[TextSection::new(&first, layout)],
+            &first_scene,
+        )
+        .expect("initial translucent render");
+    let before = readback(&fixture);
+    let width = fixture.target.size().width;
+    let x_end = cell_w.ceil() as u32;
+    let y_end = cell_h.ceil() as u32;
+    let cell_has_opaque_ink = |rgba: &[u8], col: u16| {
+        let x0 = (f32::from(col) * cell_w).round() as u32;
+        let x1 = ((f32::from(col) + 1.0) * cell_w).ceil() as u32;
+        let mut ink = 0u32;
+        for y in 0..y_end {
+            for x in x0..x1 {
+                let p = pixel(rgba, width, x, y);
+                if p[3] == 255 && p != [13, 17, 23, 255] {
+                    ink += 1;
+                }
+            }
+        }
+        ink
+    };
+    assert!(cell_has_opaque_ink(&before, 0) > 0);
+    assert!(cell_has_opaque_ink(&before, 1) > 0);
+
+    let second = make_batch(" ");
+    let damage = DamageRegion {
+        rects: vec![DamageRect::new(0, 0, x_end, y_end)],
+        full: false,
+    };
+    let second_scene = make_scene(&second, damage);
+    fixture
+        .images
+        .render_scene(
+            &mut text,
+            &fixture.target,
+            TRANSLUCENT_CLEAR,
+            &[TextSection::new(&second, layout)],
+            &second_scene,
+        )
+        .expect("partial translucent render");
+    let after = readback(&fixture);
+
+    for y in 0..y_end {
+        for x in 0..x_end {
+            assert_eq!(
+                pixel(&after, width, x, y),
+                TRANSLUCENT_CLEAR,
+                "damaged cell must be cleared back to the translucent clear color at ({x},{y})"
+            );
+        }
+    }
+    // Untouched cell (column 1) must retain the exact previous pixels.
+    let x0 = cell_w.round() as u32;
+    let x1 = (cell_w * 2.0).ceil() as u32;
+    for y in 0..y_end {
+        for x in x0..x1 {
+            assert_eq!(
+                pixel(&after, width, x, y),
+                pixel(&before, width, x, y),
+                "partial damage must preserve untouched pixel at ({x},{y})"
+            );
+        }
+    }
+}

@@ -414,6 +414,11 @@ pub struct TextTarget {
     /// Used to invalidate old shaped ink that would otherwise survive outside
     /// a cell-sized damage rectangle.
     previous_ligature_regions: Mutex<Vec<DamageRect>>,
+    /// Internal scene target used when rendering a translucent default
+    /// background. The exposed texture stays straight-alpha for Slint; the
+    /// internal one holds opaque theme RGB + coverage and is finalized into
+    /// the exposed target by `GpuImageRenderer::render_scene`.
+    straight_scene: Mutex<Option<Box<TextTarget>>>,
 }
 
 impl TextTarget {
@@ -439,7 +444,27 @@ impl TextTarget {
             view,
             size,
             previous_ligature_regions: Mutex::new(Vec::new()),
+            straight_scene: Mutex::new(None),
         })
+    }
+
+    /// Lazily creates/reuses the internal target for translucent scenes.
+    ///
+    /// The returned guard owns a target matching `self.size()`. Its ligature
+    /// footprints are synchronized by the caller before/after rendering.
+    pub(crate) fn acquire_straight_scene(
+        &self,
+        device: &wgpu::Device,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Box<TextTarget>>>, crate::BackendError> {
+        let mut guard = self
+            .straight_scene
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let needs_new = guard.as_ref().is_none_or(|inner| inner.size() != self.size);
+        if needs_new {
+            *guard = Some(Box::new(TextTarget::new(device, self.size)?));
+        }
+        Ok(guard)
     }
 
     pub fn texture(&self) -> &wgpu::Texture {
@@ -1073,10 +1098,14 @@ fn build_frame(
 
             // Background: one span-wide quad per logical cell. Cells already
             // painted by the target clear color are skipped so an opaque quad
-            // never destroys terminal background opacity.
-            let same_as_clear = layout
-                .default_background
-                .is_some_and(|default| default & 0x00ff_ffff == cell.background & 0x00ff_ffff);
+            // never destroys terminal background opacity. Selection/search
+            // overlays are exempt: the CPU renderer paints them opaque even
+            // when their resolved background RGB equals the theme color.
+            let same_as_clear = !attributes.selected
+                && !attributes.searched
+                && layout
+                    .default_background
+                    .is_some_and(|default| default & 0x00ff_ffff == cell.background & 0x00ff_ffff);
             if !same_as_clear {
                 frame.solids.push(SolidInstance {
                     rect: [x0, y0, span_width, layout.cell_height],
@@ -1386,6 +1415,10 @@ pub struct GpuTextRenderer {
     queue: wgpu::Queue,
     atlas: GlyphAtlas,
     solid_pipeline: wgpu::RenderPipeline,
+    /// Copy/replace pipeline for the damaged-rect clear quad. A clear must
+    /// write the exact RGBA clear color (including alpha), so it cannot go
+    /// through the alpha-blended solid pipeline.
+    clear_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -1587,6 +1620,32 @@ impl GpuTextRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let clear_targets = [Some(wgpu::ColorTargetState {
+            format: FRAME_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("xtervo-wgpu-text-clear-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_solid"),
+                compilation_options: Default::default(),
+                buffers: &[Some(SolidInstance::LAYOUT)],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_solid"),
+                compilation_options: Default::default(),
+                targets: &clear_targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let glyph_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("xtervo-wgpu-text-glyph-pipeline"),
             layout: Some(&pipeline_layout),
@@ -1628,6 +1687,7 @@ impl GpuTextRenderer {
             queue,
             atlas,
             solid_pipeline,
+            clear_pipeline,
             glyph_pipeline,
             bind_group,
             bind_group_layout,
@@ -1962,11 +2022,15 @@ impl GpuTextRenderer {
             });
             pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_pipeline(&self.solid_pipeline);
+            // WGPU's render-pass clear ignores scissor, so paint the rect with
+            // a solid quad. REPLACE preserves the clear RGBA exactly (a
+            // translucent clear must not alpha-blend over stale pixels).
+            pass.set_pipeline(&self.clear_pipeline);
             pass.set_vertex_buffer(0, clear_buffer.slice(..));
             pass.draw(0..6, 0..1);
             draw_calls += 1;
             if !prepared.geometry.solids.is_empty() {
+                pass.set_pipeline(&self.solid_pipeline);
                 pass.set_vertex_buffer(0, self.solid_buffer.slice(..));
                 pass.draw(0..6, 0..prepared.geometry.solids.len() as u32);
                 draw_calls += 1;
