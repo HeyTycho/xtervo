@@ -963,8 +963,44 @@ pub struct RestoreBoundaries {
     pub not_restored: [&'static str; 3],
 }
 
-/// 中英文恢复边界说明；纯静态文案，方便单测锁口径。
+/// 中英文恢复边界说明；默认保持“远端不自动建连”的旧口径。
 pub fn restore_boundaries(zh: bool) -> RestoreBoundaries {
+    restore_boundaries_with(zh, false)
+}
+
+/// 按 `restore_connect_profiles` 开关生成恢复边界说明。
+///
+/// 开启时说明远端 Profile 会在满足 known_hosts/非交互认证条件时重连，否则仍
+/// 回退普通 shell；关闭时文案与旧版逐字一致。
+pub fn restore_boundaries_with(zh: bool, reconnect_remote_profiles: bool) -> RestoreBoundaries {
+    if reconnect_remote_profiles {
+        if zh {
+            return RestoreBoundaries {
+                restored: [
+                    "分屏布局与比例",
+                    "每个 pane 的工作目录",
+                    "本地 Profile 的启动配置（shell/参数/env/外观）及满足安全条件的 SSH/Serial/Telnet 重连",
+                ],
+                not_restored: [
+                    "运行中的进程：重启后是新的 shell",
+                    "滚动历史与屏幕内容（默认不恢复；需显式开启「恢复滚动历史」）",
+                    "未满足 known_hosts/非交互认证条件的 SSH 连接：回退普通 shell",
+                ],
+            };
+        }
+        return RestoreBoundaries {
+            restored: [
+                "Split layout and ratios",
+                "Working directory of each pane",
+                "Local profile launch settings (shell/args/env/appearance) and safe SSH/Serial/Telnet reconnects",
+            ],
+            not_restored: [
+                "Running processes: a restart starts a new shell",
+                "Scrollback and screen contents (off by default; requires the opt-in restore setting)",
+                "SSH connections without a verified known_hosts entry or non-interactive auth: fall back to a plain shell",
+            ],
+        };
+    }
     if zh {
         RestoreBoundaries {
             restored: [
@@ -996,7 +1032,12 @@ pub fn restore_boundaries(zh: bool) -> RestoreBoundaries {
 
 /// 单行完整说明（设置页/日志共用）：`布局+cwd+Profile；不恢复 …`。
 pub fn restore_boundaries_text(zh: bool) -> String {
-    let b = restore_boundaries(zh);
+    restore_boundaries_text_with(zh, false)
+}
+
+/// 按是否允许恢复时重连远端 Profile 生成单行恢复边界说明。
+pub fn restore_boundaries_text_with(zh: bool, reconnect_remote_profiles: bool) -> String {
+    let b = restore_boundaries_with(zh, reconnect_remote_profiles);
     if zh {
         format!(
             "恢复：{}。不恢复：{}。",
@@ -2482,6 +2523,30 @@ mod tests {
         }
         // 文案本身不得暗示“恢复进程”。
         assert!(!restore_boundaries_text(true).contains("恢复进程"));
+    }
+
+    #[test]
+    fn restore_boundaries_opt_in_mentions_remote_reconnect_policy() {
+        for zh in [true, false] {
+            assert_eq!(
+                restore_boundaries_text_with(zh, false),
+                restore_boundaries_text(zh),
+                "默认口径必须保持不变"
+            );
+            let opt_in = restore_boundaries_text_with(zh, true);
+            if zh {
+                assert!(opt_in.contains("重连"), "{opt_in}");
+                assert!(opt_in.contains("回退普通 shell"), "{opt_in}");
+                assert!(opt_in.contains("known_hosts"), "{opt_in}");
+                assert!(!opt_in.contains("不自动建连"), "{opt_in}");
+            } else {
+                assert!(opt_in.contains("reconnect"), "{opt_in}");
+                assert!(opt_in.contains("plain shell"), "{opt_in}");
+                assert!(opt_in.contains("known_hosts"), "{opt_in}");
+                assert!(!opt_in.contains("never auto-connect"), "{opt_in}");
+            }
+            assert!(!opt_in.contains("恢复进程"));
+        }
     }
 
     // ------------------------------------------------------- v3 scrollback codec

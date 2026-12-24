@@ -350,6 +350,14 @@ pub struct Config {
     /// 可见屏始终保存；历史行按最旧优先丢弃。session 还有总单元格预算
     /// （[`crate::session::MAX_SCROLLBACK_CELLS_PER_SESSION`]）和解压上限。
     pub restore_scrollback_lines: usize,
+    /// 会话恢复时是否自动重连 SSH/Serial/Telnet Profile（默认 false = 保持旧行为：
+    /// 远端 Profile 回退普通本地 shell）。只在启动/恢复时读取（需要重启生效）。
+    ///
+    /// 开启后仍需满足安全条件：SSH 要求 known_hosts 已有未撤销主机密钥、未关闭
+    /// StrictHostKeyChecking，且凭据/口令能非交互取得（Vault 未锁定等）；不满足
+    /// 或启动失败时回退普通 shell，不会在启动时弹 Vault/askpass/known_hosts 对话框。
+    #[serde(default)]
+    pub restore_connect_profiles: bool,
     /// 断线自动重连的最大次数（SESS-007；默认 3，0 = 关闭）。仍要求 Profile
     /// 打开 `auto_reconnect`；策略适用于所有连接类型，不只 SSH。
     pub reconnect_max_attempts: u32,
@@ -554,6 +562,7 @@ impl Default for Config {
             restore_session_on_startup: false,
             restore_scrollback: false,
             restore_scrollback_lines: crate::session::DEFAULT_RESTORE_SCROLLBACK_LINES,
+            restore_connect_profiles: false,
             reconnect_max_attempts: crate::connection::DEFAULT_MAX_ATTEMPTS,
             reconnect_backoff_ms: default_reconnect_backoff_ms(),
             labs_persistent_reconnect: false,
@@ -1288,6 +1297,31 @@ mod tests {
     }
 
     #[test]
+    fn restore_connect_profiles_defaults_off_old_config_and_roundtrips() {
+        assert!(
+            !Config::default().restore_connect_profiles,
+            "默认保持旧行为：恢复远端 Profile 回退普通 shell"
+        );
+        // 旧配置没有该字段：serde(default) 补 false，不能解析失败。
+        let old = Config::parse_text("version = 1\nfont_size = 15.0\n").unwrap();
+        assert!(!old.restore_connect_profiles);
+        let enabled = Config::parse_text("restore_connect_profiles = true\n").unwrap();
+        assert!(enabled.restore_connect_profiles);
+
+        let dir = tmpdir("restore-connect");
+        let path = dir.join("config.toml");
+        let cfg = Config {
+            restore_connect_profiles: true,
+            ..Config::default()
+        };
+        cfg.save_to(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("restore_connect_profiles = true"), "{text}");
+        assert!(Config::load_from(&path).restore_connect_profiles);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn restore_scrollback_is_opt_in_bounded_and_roundtrips() {
         let default = Config::default();
         assert!(
@@ -1466,6 +1500,10 @@ mod tests {
             "旧配置缺 default_profile_id 时回退系统 shell"
         );
         assert!(!cfg.restore_session_on_startup, "旧配置默认不自动恢复会话");
+        assert!(
+            !cfg.restore_connect_profiles,
+            "旧配置默认不自动重连远端 Profile"
+        );
         // 新增的桌面通知/视觉铃开关对旧配置也要默认开启
         assert!(
             cfg.desktop_notifications,

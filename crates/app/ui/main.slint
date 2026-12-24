@@ -2510,6 +2510,8 @@ export component MainWindow inherits Window {
     in-out property <string> cfg-close-action: "end";
     /// 启动时自动恢复上次退出快照（默认关 = 保持旧行为）。
     in-out property <bool> cfg-restore-session: false;
+    /// 会话恢复时自动重连 SSH/Serial/Telnet Profile（默认关 = 回退普通 shell；仅启动/恢复生效）。
+    in-out property <bool> cfg-restore-connect-profiles: false;
     /// session v3：退出/手动保存时同时保存屏幕 + 有界滚动历史（默认关，隐私优先）。
     in-out property <bool> cfg-restore-scrollback: false;
     /// 每个 pane 保存/恢复的历史行数（0–2000；0 = 只恢复可见屏）。
@@ -2580,6 +2582,7 @@ export component MainWindow inherits Window {
     callback toggle-confirm-close();
     callback set-close-action(string);
     callback toggle-restore-session();
+    callback toggle-restore-connect-profiles();
     callback toggle-restore-scrollback();
     callback bump-restore-scrollback(int);
     callback toggle-confirm-paste();
@@ -6793,6 +6796,15 @@ export component MainWindow inherits Window {
                                     focus-token: "terminal.behavior.restore-session";
                                     on: root.cfg-restore-session;
                                     toggled => { root.toggle-restore-session(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Reconnect remote profiles on restore", "恢复会话时重连远程 Profile");
+                                description: Lang.t("Startup/restart restore only. Reconnect SSH/Serial/Telnet tabs instead of falling back to a plain shell (off by default). SSH needs a known host key and non-interactive auth; otherwise it still falls back to a plain shell.", "仅启动/重启恢复时生效。恢复时重连 SSH/Serial/Telnet 标签，而不是回退普通 shell（默认关闭）。SSH 需要已知主机密钥与非交互认证，否则仍回退普通 shell。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-connect-profiles";
+                                    on: root.cfg-restore-connect-profiles;
+                                    toggled => { root.toggle-restore-connect-profiles(); }
                                 }
                             }
                             SettingRow {

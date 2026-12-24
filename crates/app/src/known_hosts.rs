@@ -57,6 +57,65 @@ impl KnownKey {
     }
 }
 
+/// 启动恢复非交互重连用的主机密钥检查结论。
+///
+/// 与 [`Verdict`] 不同：这里不联网、不弹 UI，只读本地 known_hosts；任何无法
+/// 确认或用户关闭了校验的情况都 fail-closed 回退普通 shell。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreHostKeyCheck {
+    /// 严格校验开启，本地 known_hosts 有该主机条目，且未命中 @revoked。
+    Known,
+    /// 本地 known_hosts 没有该主机条目（首次连接或读取失败）。
+    Missing,
+    /// 本地命中的主机密钥被 `@revoked` 标记。
+    Revoked,
+    /// `StrictHostKeyChecking=no/off/accept-new`：启动恢复不放行绕过校验的连接。
+    CheckingDisabled,
+}
+
+/// 纯分类：严格校验必须开启、本地条目必须命中、命中密钥不能被撤销。
+pub fn classify_restore_host_key(
+    strict: &str,
+    known: &[KnownKey],
+    revoked: &[KnownKey],
+) -> RestoreHostKeyCheck {
+    if strict_skips_prompt(strict) {
+        return RestoreHostKeyCheck::CheckingDisabled;
+    }
+    if known.is_empty() {
+        return RestoreHostKeyCheck::Missing;
+    }
+    if known
+        .iter()
+        .any(|k| revoked.iter().any(|r| r.key_type == k.key_type && r.key == k.key))
+    {
+        return RestoreHostKeyCheck::Revoked;
+    }
+    RestoreHostKeyCheck::Known
+}
+
+/// 启动恢复专用主机密钥检查：只查有效 OpenSSH 配置与本地 known_hosts，
+/// 不跑 `ssh-keyscan`、不写 known_hosts、不触发任何 UI。
+pub fn restore_host_key_check(profile: &Profile) -> RestoreHostKeyCheck {
+    let effective = effective_ssh(profile);
+    if strict_skips_prompt(&effective.strict) {
+        return RestoreHostKeyCheck::CheckingDisabled;
+    }
+    let known = local_known_entries(profile).unwrap_or_default();
+    if known.is_empty() {
+        return RestoreHostKeyCheck::Missing;
+    }
+    let revoked = revoked_keys(profile);
+    classify_restore_host_key(&effective.strict, &known, &revoked)
+}
+
+/// OpenSSH 生效配置是否使用 ProxyJump 或 ProxyCommand（系统/plugin SSH 启动
+/// 恢复无法安全验证跳板机交互时会据此回退）。
+pub fn effective_uses_proxy(profile: &Profile) -> bool {
+    let effective = effective_ssh(profile);
+    !effective.proxy_jump.trim().is_empty() || !effective.proxy_command.trim().is_empty()
+}
+
 /// 预检结论。`Known` 之外的每种情况都需要用户明确选择。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -1020,6 +1079,39 @@ mod tests {
             .into_iter()
             .next()
             .unwrap()
+    }
+
+    #[test]
+    fn restore_host_key_check_rejects_disabled_strict_unknown_and_revoked() {
+        let known = vec![key(KEY_A)];
+        let revoked_same = vec![key(KEY_A)];
+        let revoked_other = vec![key(KEY_B)];
+        for strict in ["ask", "yes", "true"] {
+            assert_eq!(
+                classify_restore_host_key(strict, &known, &[]),
+                RestoreHostKeyCheck::Known,
+                "strict={strict}"
+            );
+            assert_eq!(
+                classify_restore_host_key(strict, &[], &[]),
+                RestoreHostKeyCheck::Missing
+            );
+            assert_eq!(
+                classify_restore_host_key(strict, &known, &revoked_same),
+                RestoreHostKeyCheck::Revoked
+            );
+            assert_eq!(
+                classify_restore_host_key(strict, &known, &revoked_other),
+                RestoreHostKeyCheck::Known
+            );
+        }
+        for strict in ["no", "off", "accept-new", ""] {
+            assert_eq!(
+                classify_restore_host_key(strict, &known, &[]),
+                RestoreHostKeyCheck::CheckingDisabled,
+                "strict={strict}"
+            );
+        }
     }
 
     #[test]

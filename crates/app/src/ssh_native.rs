@@ -262,6 +262,38 @@ pub fn can_use(profile: &Profile) -> bool {
     !lookup.known.is_empty() && lookup.revoked.is_empty()
 }
 
+/// 启动恢复用：是否存在无需口令即可加载的私钥候选（`auth=agent` 且没有
+/// SSH_AUTH_SOCK 时，native 只能靠这些私钥非交互认证；否则回退普通 shell）。
+pub fn has_unencrypted_identity(profile: &Profile) -> bool {
+    let resolved = ssh_config::resolve(profile);
+    identity_candidates(profile, &resolved)
+        .iter()
+        .any(|path| load_secret_key(path, None).is_ok())
+}
+
+/// 启动恢复非交互重连用：ProxyJump 的每一跳都必须在本地 known_hosts 有
+/// 未撤销条目（native 实际连接时也会检查，这里提前 fail-closed 回退 shell）。
+pub fn jumps_have_known_hosts(profile: &Profile) -> bool {
+    let resolved = ssh_config::resolve(profile);
+    for jump in resolved
+        .proxy_jump
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let jump_profile = jump_profile(profile, jump);
+        let jump_resolved = ssh_config::resolve_jump(&jump_profile);
+        if jump_resolved.unsupported.is_some() || !jump_resolved.proxy_command.is_empty() {
+            return false;
+        }
+        let lookup = known_hosts_rs::lookup(&jump_resolved);
+        if lookup.known.is_empty() || !lookup.revoked.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
 impl SshNativeTransport {
     /// 立即返回 transport；连接/认证失败会以文本 + EOF 出现在 pane 里。
     pub fn start(
