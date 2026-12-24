@@ -300,22 +300,26 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 ## 已知限制
 
-> 截至 2026-12-14：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
+> 截至 2026-12-24：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
 > atlas、滚动历史/屏幕恢复 v3）；**3 项部分完成**：连字 shaping + COLR/SVG
-> （A/B/C/D 已落地：shaping 默认关闭；COLR v0/v1 与有界 SVG 子集已支持，
-> SVG 文本/内嵌位图与 COLR v1 少数边界见 `docs/FONT_FALLBACK.md`）、IME
+> （A/B/C/D 已落地：shaping 默认关闭；COLR v0/v1、有界 SVG 子集与内嵌位图已支持，
+> SVG 文本/外部资源与 COLR v1 少数边界见 `docs/FONT_FALLBACK.md`）、IME
 > 矩阵（Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
 > 验签与 Flatpak 本地 Docker 构建/运行已验证，账号发布与 Flathub 发布未做）；原生 Wayland 跨窗口 Tab DnD
 > 已通过 `third_party/winit` 最小补丁实现（未改 Slint；默认开启，决策/边界见 `docs/WAYLAND_DND_DECISION.md`）。
-> 其余条目是平台
+> 2026-12-24 新增完成：非不透明默认背景 GPU-native 合成、SVG 内嵌位图
+> （PNG/JPEG/GIF/WebP data URL）、会话恢复可选重连远端 Profile。其余条目是平台
 > 边界或已实现行为说明，不是待办。
 
 - 终端字形光栅仍是 CPU（按需生成 atlas），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认请求 GPU-native（Skia/WGPU30
   同源 device 合成终端 Scene），有 `/dev/dri` 且 WGPU30 可用时走 GPU；无 DRM、
   GPU 初始化失败或 1s 内确认不到 GPU API 会自动回退 CPU/Skia 或 `winit-software`。
-  非不透明默认背景（`background_opacity < 100%`）的 pane 为保证透明混合语义，当前走
-  CPU 帧路径。GPU 字形图集默认 4 页 1024² R8 texture array（4 MiB，
+  非不透明默认背景（`background_opacity < 100%`）由 GPU-native 直接合成：默认背景像素按
+  直通 RGBA 输出（主题 RGB 不变、仅默认背景带 rounded opacity alpha），文字/抗锯齿边缘、
+  内联图片、选区/搜索覆盖、彩色 emoji 与显式彩色 cell 背景保持不透明（alpha=255）；主题或
+  opacity 变化强制整帧重绘。透明 pane 额外使用一张离屏 RGBA target 和一次受 damage scissor
+  限制的直通 alpha 终合 pass。GPU 字形图集默认 4 页 1024² R8 texture array（4 MiB，
   `XTERVO_ATLAS_PAGES=1..=8` 可调）：先顺序填页，页满后整页 LRU 驱逐当前帧未引用
   的页；只有单帧可见字形把全部页都占用、确实放不下时才清空重建并重试当前帧
   （仍放不下则回退，不静默丢字形）。
@@ -339,8 +343,10 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   用 `XTERVO_CPU_LIGATURES=1` 开启，truthy 解析与 GPU 开关一致。COLR v0/v1、
   有界 `SVG ` 表子集与 CBDT/CBLC/sbix PNG 彩色 emoji 已支持（GPU 使用独立、
   按需分配的 RGBA color atlas，默认总常驻 8 MiB；`XTERVO_COLOR_EMOJI=0` 可关）；
-  SVG `<text>`/内嵌位图以及 COLR v1 负半径径向渐变等边界回落单色/占位（详见
-  `docs/FONT_FALLBACK.md`）。
+  SVG `<image>` 内嵌位图已支持受限 data URL（PNG/JPEG/GIF/WebP；单图解码 ≤64 KiB、
+  总解码 ≤128 KiB、图数 ≤64、单边 ≤65536、像素总量计入 8M 预算；预检拒绝外链/畸形/超限/
+  SVG-in-SVG）。SVG `<text>`/外部资源、COLR v1 负半径径向渐变与可变轴实例等边界仍回落
+  单色/占位（详见 `docs/FONT_FALLBACK.md`）。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
   fcitx5 RIME（luna_pinyin）、ibus-libpinyin 与 X11 fcitx5 XIM（pinyin/RIME）也已单独回归，
@@ -369,7 +375,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
   `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
-  UI）；异常退出通过 running marker 检测并恢复。
+  UI）；异常退出通过 running marker 检测并恢复。默认恢复远端 Profile 时仍回退普通
+  shell（保留标题/布局/cwd）；设置页 Terminal → Behavior 开启 `restore_connect_profiles`
+  （仅启动/恢复生效）后，恢复会尝试通过现有启动路径重连 SSH/Serial/Telnet：
+  Serial/Telnet 启动失败回退普通 shell；SSH 仅在有效 `StrictHostKeyChecking` 为
+  ask/yes/true、known_hosts 有未撤销主机密钥、跳板机主机密钥已知，且凭据（agent/
+  密码/加密私钥口令）可非交互取得（Vault 未锁定等）时重连，否则记录原因并回退普通
+  shell；启动期不弹 Vault/askpass/known_hosts 对话框。
 - 打包/发布：已有 tar.gz/.deb、`scripts/install-release.sh`、AppImage 构建脚本，
   以及 AUR（`xtervo-bin`）/Homebrew 打包文件；发布包支持可选 GPG 分离签名
   （`SHA256SUMS.asc`，默认未启用；安装器可用固定公钥+指纹验签）。Flatpak

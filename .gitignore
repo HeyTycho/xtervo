@@ -1,6 +1,7 @@
 /target
 /.cargo
 /.logs
+/.perf
 # 发布打包产物（scripts/package.sh）
 /dist
 *.stripped

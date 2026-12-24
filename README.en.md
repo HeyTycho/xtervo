@@ -313,18 +313,20 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Known limitations
 
-> As of 2026-12-14, **3 of the original 7 remaining limitations are done**
+> As of 2026-12-24, **3 of the original 7 remaining limitations are done**
 > (settings control-level focus, multi-page atlas, session v3 scrollback/screen
 > restore). **Three are partial**: shaping + COLR/SVG (A/B/C/D landed; shaping is
-> opt-in, COLR v0/v1 and a bounded SVG subset are supported with the edge cases
-> listed in `docs/FONT_FALLBACK.md`), the IME matrix (Ubuntu KVM Wayland fcitx5
-> pinyin/RIME/ibus + Debian X11 verified; other rows unverified), and release
-> (local packaging/container/signature and Flatpak local Docker build/smoke
+> opt-in, COLR v0/v1, a bounded SVG subset and embedded raster images are supported
+> with the edge cases listed in `docs/FONT_FALLBACK.md`), the IME matrix (Ubuntu KVM
+> Wayland fcitx5 pinyin/RIME/ibus + Debian X11 verified; other rows unverified), and
+> release (local packaging/container/signature and Flatpak local Docker build/smoke
 > verification done; account publishing and Flathub submission not done). Native
 > Wayland cross-window tab DnD is implemented via a minimal vendored winit
 > 0.30.13 patch (`third_party/winit`, no Slint changes; on by default; see
-> `docs/WAYLAND_DND_DECISION.md` for boundaries). Other bullets below are
-> platform boundaries or implemented behavior, not TODOs.
+> `docs/WAYLAND_DND_DECISION.md` for boundaries). New on 2026-12-24: GPU-native
+> translucent default backgrounds, embedded raster images in SVG glyphs, and opt-in
+> reconnect for restored remote profiles. Other bullets below are platform
+> boundaries or implemented behavior, not TODOs.
 
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
   persistent frames: `Image` is only a refcount clone, no per-frame full
@@ -335,8 +337,14 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   `XTERVO_ATLAS_PAGES=1..=8`): pages fill sequentially and a full page recycles the
   least-recently-used page not referenced by the current frame. A full reset happens
   only when one frame's visible glyphs occupy every page; if even that does not fit,
-  the frame falls back instead of silently dropping glyphs. Real NVIDIA
-  GPU frame-rate/latency data is still waiting for user re-testing.
+  the frame falls back instead of silently dropping glyphs. Non-opaque default
+  backgrounds (`background_opacity < 100%`) stay on the GPU-native path: default
+  background pixels are emitted as straight-alpha RGBA (theme RGB unchanged, rounded
+  opacity alpha), while glyphs/AA edges, inline images, selection/search fills, color
+  emoji and explicit cell backgrounds stay opaque (alpha=255); theme/opacity changes
+  force a full repaint. Translucent panes use one extra offscreen RGBA target and one
+  damage-scissored finalize pass. Real NVIDIA GPU frame-rate/latency data is still
+  waiting for user re-testing.
 - Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. X11 supports dragging a tab out to
@@ -375,10 +383,13 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   ASCII ligature shaping is available on GPU (`XTERVO_GPU_LIGATURES=1`) and CPU
   (`XTERVO_CPU_LIGATURES=1`), default off. COLR v0/v1, a bounded OpenType `SVG `
   table subset, and CBDT/CBLC/sbix PNG color glyphs are supported (GPU uses a
-  lazy separate RGBA color atlas, 8 MiB total by default); SVG `<text>`/embedded
-  images and a few COLR v1 edge cases (negative normalized radial radii, axis
-  instances) still fall back to monochrome/placeholder (see
-  `docs/FONT_FALLBACK.md`).
+  lazy separate RGBA color atlas, 8 MiB total by default). SVG `<image>` supports
+  bounded embedded data-URL raster images (PNG/JPEG/GIF/WebP: ≤64 KiB decoded per
+  image, ≤128 KiB total, ≤64 images, ≤65536 px edge, pixel area charged to the 8M
+  budget; external/relative hrefs, malformed/oversized payloads, SVG-inside-SVG and
+  `<text>` remain rejected/fallback). SVG `<text>`/external resources and a few COLR
+  v1 edge cases (negative normalized radial radii, axis instances) still fall back to
+  monochrome/placeholder (see `docs/FONT_FALLBACK.md`).
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
   input has been tested with GNOME 46 + fcitx5 (pinyin); fcitx5 RIME (luna_pinyin),
   ibus-libpinyin and X11 fcitx5 XIM (pinyin/RIME) have also been regressed separately.
@@ -411,11 +422,19 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   autosave runs every 2s (layout-only, never blocking the UI); unclean exits are
   detected via a running marker and restored. Session v3 stores geometry/maximized/
   active_tab/tabs for all windows plus the optional per-pane scrollback; a corrupt
-  primary falls back to the previous `.bak`. SSH/Serial/Telnet do not reconnect
-  automatically.
-- SSH/Serial/Telnet profiles are not reconnected by session restore (the user must open
-  them explicitly, avoiding connections at startup); they are restored as a plain shell
-  with the tab title/layout/cwd preserved.
+  primary falls back to the previous `.bak`. SSH/Serial/Telnet tabs keep their
+  title/layout/cwd and fall back to a plain shell by default; see the opt-in reconnect
+  toggle below.
+- Session restore keeps SSH/Serial/Telnet profiles as a plain shell by default. Set
+  `restore_connect_profiles = true` (Settings → Terminal → Behavior → "Reconnect remote
+  profiles on restore"; startup/restore-time setting) to let restored SSH/Serial/Telnet
+  panes reconnect through the existing launch path. Serial/Telnet launch failures fall
+  back to a plain shell. SSH reconnects only fail-closed: the effective
+  `StrictHostKeyChecking` must be `ask`/`yes`/`true`, known_hosts must contain a
+  matching non-revoked key, proxy jumps need known host keys, and credentials
+  (agent/password/encrypted key passphrase) must be obtainable non-interactively
+  (unlocked Vault where needed); otherwise the pane falls back to a plain shell with a
+  reason log and startup never opens Vault/askpass/host-key modal dialogs.
 - Tab pin means “pin to the left pinned area”, not “always on top”. Tabs can be
   reordered within their group and dragged across the pinned/unpinned boundary
   (the tab is pinned/unpinned accordingly); cross-window drag follows the X11/
