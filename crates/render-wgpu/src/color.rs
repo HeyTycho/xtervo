@@ -18,26 +18,38 @@
 //!   translate/scale/rotate/skew + around-center forms), glyph/clip-box
 //!   clipping, `COLR` layers, and composite layers with the standard blend
 //!   modes. Palette 0 is used; `palette_index == 0xFFFF` (and out-of-range
-//!   indices) fall back to the foreground white used by Slice C. The raw paint
-//!   graph is pre-validated with read-fonts before skrifa traverses it, so the
-//!   expanded traversal (layers/DAGs/glyph nesting), depth, cycles, gradient
-//!   stops, canvas pixels, layer surfaces and callbacks are all bounded before
-//!   any rendering work; failures return `None`.
+//!   indices) fall back to the foreground white used by Slice C. Negative
+//!   projected radial-gradient radii are resolved per the COLR spec note:
+//!   Pad truncates the color line at radius 0 with an interpolated stop,
+//!   Repeat/Reflect shift circles by whole color-line periods to the positive
+//!   side, and equal negative radii draw nothing. The raw paint graph is
+//!   pre-validated with read-fonts before skrifa traverses it, so the expanded
+//!   traversal (layers/DAGs/glyph nesting), depth, cycles, gradient stops,
+//!   canvas pixels, layer surfaces and callbacks are all bounded before any
+//!   rendering work; failures return `None`. Default variation instance only
+//!   (`LocationRef::default()` normalized zeros).
 //! - **OpenType `SVG ` table**: a bounded document (raw <= 256 KiB, optional
 //!   gzip decompressed <= 512 KiB, no DTD/entities) is XML-preflighted (no
-//!   patterns/filters/masks/text/scripts, bounded element/use-expansion count,
-//!   viewBox and embedded raster-image payloads), parsed with `usvg` without
-//!   external resources, validated for render-node/segment/gradient/image/
-//!   intermediate layer/clip budgets, and rasterized with `resvg`/`tiny-skia`
-//!   directly at the fit-to-cell size. `<image>` accepts only bounded
+//!   patterns/filters/masks/scripts, no external stylesheet/href/CSS import,
+//!   bounded element/use-expansion count, viewBox, text and embedded
+//!   raster-image payloads), parsed with `usvg` without external resources,
+//!   validated for render-node/segment/gradient/image/text/intermediate
+//!   layer/clip budgets, and rasterized with `resvg`/`tiny-skia` directly at
+//!   the fit-to-cell size. `<image>` accepts only bounded
 //!   `data:image/{png,jpeg,jpg,gif,webp};base64,...` payloads; external/string
-//!   hrefs and `image/svg+xml` are always rejected. `<text>` remains
-//!   unsupported/rejected. In shared documents only the requested `glyph<ID>`
-//!   element is rendered (legacy documents without glyph IDs render the whole
-//!   tree). Malformed/oversized documents return `None`.
+//!   hrefs and `image/svg+xml` are always rejected. Plain `<text>`/`<tspan>`
+//!   is supported with strict bounds (text char/element/glyph counts, finite
+//!   coordinates/attributes, no textPath/tref/altGlyph, no mixed text+image
+//!   documents) using only the single locally resolved terminal mono font;
+//!   missing/unusable font fails closed before usvg. In shared documents only
+//!   the requested `glyph<ID>` element is rendered (legacy documents without
+//!   glyph IDs render the whole tree). Malformed/oversized documents return
+//!   `None`.
 //! - **CBDT/CBLC/sbix color bitmaps**: decoded through `swash`'s color-bitmap
 //!   scaler. PNG-backed strikes (Noto Color Emoji on this host) are supported;
-//!   JPEG/TIFF sbix entries are not.
+//!   swash has no JPEG/TIFF sbix decoder and ttf-parser 0.25.1's sbix parser
+//!   returns `None` for non-PNG graphic types, so JPEG/TIFF sbix entries remain
+//!   unsupported and fall back to monochrome.
 //!
 //! Every glyph is fit proportionally into the character's cell box (`span *
 //! cell_w` x `cell_h`, shrink-only) and centered, matching the existing CPU
@@ -56,7 +68,7 @@ use skrifa::raw::tables::colr::{Colr as RawColr, Paint as RawPaint};
 use skrifa::raw::types::BoundingBox;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId as SkrifaGlyphId, MetadataProvider};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use swash::scale::image::Content;
 use swash::scale::{ScaleContext, StrikeWith};
 use swash::zeno::{Fill, Format, Mask, Origin, Scratch, Style};
@@ -117,6 +129,13 @@ const MAX_SVG_IMAGE_BYTES: usize = 64 * 1024;
 const MAX_SVG_IMAGE_BASE64_BYTES: usize = 88 * 1024;
 const MAX_SVG_IMAGE_TOTAL_BYTES: usize = 128 * 1024;
 const MAX_SVG_IMAGE_URL_BYTES: usize = MAX_SVG_IMAGE_BASE64_BYTES + 64;
+/// Bounded plain SVG `<text>`/`<tspan>` support. Only one locally available
+/// terminal mono font is loaded into an in-memory fontdb; document text is
+/// bounded before shaping and again after layout.
+const MAX_SVG_TEXT_CHARS: usize = 256;
+const MAX_SVG_TEXT_ELEMENTS: usize = 64;
+const MAX_SVG_TEXT_GLYPHS: usize = 512;
+const MAX_SVG_FONT_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum skrifa COLR v1 traversal depth (matches skrifa's own limit).
 const MAX_COLR_TRAVERSAL_DEPTH: usize = 64;
 
@@ -845,6 +864,224 @@ impl ColorPainter for BoundsPainter<'_> {
     fn pop_layer(&mut self) {}
 }
 
+#[derive(Clone, Copy)]
+struct ColrGradientStop {
+    offset: f32,
+    rgba: [u8; 4],
+}
+
+/// Samples a pad-extended color line at `w` (stops sorted by offset).
+fn sample_colr_color_line(stops: &[ColrGradientStop], w: f32) -> Option<[u8; 4]> {
+    let first = *stops.first()?;
+    let last = *stops.last()?;
+    if w < first.offset {
+        return Some(first.rgba);
+    }
+    if w > last.offset {
+        return Some(last.rgba);
+    }
+    // At a duplicate offset the last stop at that offset applies from there
+    // upward; `partition_point` finds the last stop with offset <= w.
+    let after = stops.partition_point(|stop| stop.offset <= w);
+    let index = after.checked_sub(1)?;
+    let a = stops[index];
+    if w == a.offset || index + 1 >= stops.len() {
+        return Some(a.rgba);
+    }
+    let b = stops[index + 1];
+    let span = b.offset - a.offset;
+    if !(span > 0.0) || !span.is_finite() {
+        return Some(b.rgba);
+    }
+    let t = ((w - a.offset) / span).clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| -> u8 {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Some([
+        lerp(a.rgba[0], b.rgba[0]),
+        lerp(a.rgba[1], b.rgba[1]),
+        lerp(a.rgba[2], b.rgba[2]),
+        lerp(a.rgba[3], b.rgba[3]),
+    ])
+}
+
+enum AdjustedRadial {
+    Draw {
+        c0: TsPoint,
+        r0: f32,
+        c1: TsPoint,
+        r1: f32,
+        stops: Vec<ColrGradientStop>,
+    },
+    Nothing,
+}
+
+/// Recasts a two-circle radial gradient so neither circle has a negative
+/// radius, following the COLR v1 spec note on radial gradients:
+///
+/// - Circles of negative radius are not drawn; only the side of the
+///   radius-0 circle where the radius is positive is painted.
+/// - For Pad, the color line is truncated at the radius-0 position with an
+///   interpolated color stop; stops exactly at the tip stay on the drawn side.
+/// - For Repeat/Reflect, whole periods of the extended color line are used to
+///   move both circles onto the drawn side, preserving the repeated pattern.
+///
+/// Returns `None` for non-finite/overflowing derived geometry (fail closed) and
+/// `Some(AdjustedRadial::Nothing)` when no circle is drawn (e.g. equal negative
+/// radii).
+fn adjust_radial_negative_radii(
+    c0: TsPoint,
+    r0: f32,
+    c1: TsPoint,
+    r1: f32,
+    mut stops: Vec<ColrGradientStop>,
+    mode: SpreadMode,
+) -> Option<AdjustedRadial> {
+    if (r0 >= 0.0 && r1 >= 0.0) || stops.is_empty() {
+        return Some(AdjustedRadial::Draw {
+            c0,
+            r0,
+            c1,
+            r1,
+            stops,
+        });
+    }
+    if r0 == r1 {
+        return Some(AdjustedRadial::Nothing);
+    }
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let r0d = f64::from(r0);
+    let r1d = f64::from(r1);
+    let tip = r0d / (r0d - r1d);
+    if !tip.is_finite() {
+        return None;
+    }
+    let grows = r1d > r0d;
+    let (from, to, stops) = match mode {
+        SpreadMode::Repeat | SpreadMode::Reflect => {
+            let (period, stops) = if mode == SpreadMode::Reflect {
+                let mut reflected = Vec::with_capacity(stops.len().saturating_mul(2));
+                for stop in &stops {
+                    reflected.push(ColrGradientStop {
+                        offset: stop.offset * 0.5,
+                        rgba: stop.rgba,
+                    });
+                }
+                for stop in stops.iter().rev() {
+                    reflected.push(ColrGradientStop {
+                        offset: 1.0 - stop.offset * 0.5,
+                        rgba: stop.rgba,
+                    });
+                }
+                (2.0, reflected)
+            } else {
+                (1.0, stops)
+            };
+            let from = if grows {
+                (tip / period).ceil() * period
+            } else {
+                (tip / period).floor() * period - period
+            };
+            (from, from + period, stops)
+        }
+        SpreadMode::Pad => {
+            let first = stops
+                .first()
+                .map_or(0.0, |stop| f64::from(stop.offset).min(0.0));
+            let last = stops
+                .last()
+                .map_or(1.0, |stop| f64::from(stop.offset).max(1.0));
+            let (from, to) = if grows {
+                if tip < last {
+                    (tip, last)
+                } else {
+                    (tip, tip + 1.0)
+                }
+            } else if tip > first {
+                (first, tip)
+            } else {
+                (tip - 1.0, tip)
+            };
+            let span = to - from;
+            if !from.is_finite() || !to.is_finite() || !(span > 0.0) || !span.is_finite() {
+                return None;
+            }
+            let at = |w: f64, offset: f32| -> Option<ColrGradientStop> {
+                if !w.is_finite() || w.abs() > 1_000_000.0 {
+                    return None;
+                }
+                Some(ColrGradientStop {
+                    offset,
+                    rgba: sample_colr_color_line(&stops, w as f32)?,
+                })
+            };
+            let mut kept: Vec<ColrGradientStop> = stops
+                .iter()
+                .filter(|stop| {
+                    let offset = f64::from(stop.offset);
+                    offset >= from - 1e-6 && offset <= to + 1e-6
+                })
+                .map(|stop| ColrGradientStop {
+                    offset: (((f64::from(stop.offset) - from) / span).clamp(0.0, 1.0)) as f32,
+                    rgba: stop.rgba,
+                })
+                .collect();
+            // Keep stops exactly at the radius-0 tip, then add interpolated
+            // end stops only where the kept slice does not reach 0/1.
+            let eps = 1e-6;
+            if grows {
+                if kept.first().is_none_or(|stop| stop.offset > eps) {
+                    kept.insert(0, at(tip, 0.0)?);
+                }
+                if kept.last().is_none_or(|stop| stop.offset < 1.0 - eps) {
+                    kept.push(at(to, 1.0)?);
+                }
+            } else {
+                if kept.last().is_none_or(|stop| stop.offset < 1.0 - eps) {
+                    kept.push(at(tip, 1.0)?);
+                }
+                if kept.first().is_none_or(|stop| stop.offset > eps) {
+                    kept.insert(0, at(from, 0.0)?);
+                }
+            }
+            (from, to, kept)
+        }
+    };
+    if !from.is_finite() || !to.is_finite() || !(to > from) {
+        return None;
+    }
+    let circle = |w: f64| -> Option<(TsPoint, f32)> {
+        let x = f64::from(c0.x) + (f64::from(c1.x) - f64::from(c0.x)) * w;
+        let y = f64::from(c0.y) + (f64::from(c1.y) - f64::from(c0.y)) * w;
+        let radius = (r0d + w * (r1d - r0d)).max(0.0);
+        if !x.is_finite()
+            || !y.is_finite()
+            || !radius.is_finite()
+            || x.abs() > 1_000_000.0
+            || y.abs() > 1_000_000.0
+            || radius > 1_000_000.0
+        {
+            return None;
+        }
+        let (x, y, radius) = (x as f32, y as f32, radius as f32);
+        if !x.is_finite() || !y.is_finite() || !radius.is_finite() {
+            return None;
+        }
+        Some((TsPoint::from_xy(x, y), radius))
+    };
+    let (nc0, nr0) = circle(from)?;
+    let (nc1, nr1) = circle(to)?;
+    Some(AdjustedRadial::Draw {
+        c0: nc0,
+        r0: nr0,
+        c1: nc1,
+        r1: nr1,
+        stops,
+    })
+}
+
 struct ClipPath {
     /// Pixel-space clip path; `None` means an empty clip (draws nothing).
     path: Option<TsPath>,
@@ -950,7 +1187,7 @@ impl<'a> ColrV1Painter<'a> {
         color
     }
 
-    fn gradient_stops(&mut self, stops: &[SkrifaColorStop]) -> Option<Vec<TsGradientStop>> {
+    fn gradient_stops(&mut self, stops: &[SkrifaColorStop]) -> Option<Vec<ColrGradientStop>> {
         if stops.is_empty() {
             return None;
         }
@@ -965,12 +1202,24 @@ impl<'a> ColrV1Painter<'a> {
                 return None;
             }
             let rgba = self.palette_rgba(stop.palette_index, stop.alpha);
-            out.push(TsGradientStop::new(
-                stop.offset,
-                TsColor::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]),
-            ));
+            out.push(ColrGradientStop {
+                offset: stop.offset,
+                rgba,
+            });
         }
         Some(out)
+    }
+
+    fn ts_gradient_stops(stops: &[ColrGradientStop]) -> Vec<TsGradientStop> {
+        stops
+            .iter()
+            .map(|stop| {
+                TsGradientStop::new(
+                    stop.offset,
+                    TsColor::from_rgba8(stop.rgba[0], stop.rgba[1], stop.rgba[2], stop.rgba[3]),
+                )
+            })
+            .collect()
     }
 
     fn brush_paint(
@@ -1005,7 +1254,7 @@ impl<'a> ColrV1Painter<'a> {
                 let shader = TsLinearGradient::new(
                     TsPoint::from_xy(p0.x, p0.y),
                     TsPoint::from_xy(p1.x, p1.y),
-                    stops,
+                    Self::ts_gradient_stops(&stops),
                     spread_mode(*extend),
                     shader_ts,
                 )?;
@@ -1022,23 +1271,40 @@ impl<'a> ColrV1Painter<'a> {
                 if ![c0.x, c0.y, c1.x, c1.y, *r0, *r1]
                     .iter()
                     .all(|v| v.is_finite())
-                    || *r0 < 0.0
-                    || *r1 < 0.0
                 {
-                    // tiny-skia cannot represent negative radii; the COLR spec
-                    // asks clients to truncate the color line at radius 0.
-                    // Fall back to monochrome instead of mis-painting it.
                     self.failed = true;
                     return None;
                 }
                 let stops = self.gradient_stops(color_stops)?;
-                let shader = TsRadialGradient::new(
+                let mode = spread_mode(*extend);
+                let Some(adjusted) = adjust_radial_negative_radii(
                     TsPoint::from_xy(c0.x, c0.y),
                     *r0,
                     TsPoint::from_xy(c1.x, c1.y),
                     *r1,
                     stops,
-                    spread_mode(*extend),
+                    mode,
+                ) else {
+                    self.failed = true;
+                    return None;
+                };
+                let AdjustedRadial::Draw {
+                    c0,
+                    r0,
+                    c1,
+                    r1,
+                    stops,
+                } = adjusted
+                else {
+                    return None;
+                };
+                let shader = TsRadialGradient::new(
+                    c0,
+                    r0,
+                    c1,
+                    r1,
+                    Self::ts_gradient_stops(&stops),
+                    mode,
                     shader_ts,
                 )?;
                 paint.shader = shader;
@@ -1063,7 +1329,7 @@ impl<'a> ColrV1Painter<'a> {
                     TsPoint::from_xy(c0.x, c0.y),
                     *start_angle,
                     *end_angle,
-                    stops,
+                    Self::ts_gradient_stops(&stops),
                     spread_mode(*extend),
                     shader_ts,
                 )?;
@@ -2004,6 +2270,7 @@ pub(crate) struct SvgXmlSummary {
     has_explicit_glyph_ids: bool,
     target_found: bool,
     target_is_root: bool,
+    has_text: bool,
     root_start_tag_end: usize,
     root_close_tag_start: usize,
     root_end: usize,
@@ -2031,6 +2298,188 @@ fn svg_attr<'a, 'input>(
     node.attributes()
         .find(|attr| attr.name() == name && usvg_attr_namespace_allowed(attr.namespace()))
         .map(|attr| attr.value())
+}
+
+fn svg_bounded_number(value: f64, allow_negative: bool, max: f64) -> bool {
+    value.is_finite() && value.abs() <= max && (allow_negative || value >= 0.0)
+}
+
+fn svg_length_attr_ok(value: &str, allow_negative: bool, max: f64) -> bool {
+    value
+        .trim()
+        .parse::<svgtypes::Length>()
+        .ok()
+        .is_some_and(|length| svg_bounded_number(length.number, allow_negative, max))
+}
+
+fn svg_length_list_attr_ok(value: &str, allow_negative: bool, max: f64) -> bool {
+    let mut any = false;
+    for item in svgtypes::LengthListParser::from(value) {
+        let Ok(length) = item else {
+            return false;
+        };
+        any = true;
+        if !svg_bounded_number(length.number, allow_negative, max) {
+            return false;
+        }
+    }
+    any || value.trim().is_empty()
+}
+
+fn svg_number_list_attr_ok(value: &str, allow_negative: bool, max: f64) -> bool {
+    let mut any = false;
+    for item in svgtypes::NumberListParser::from(value) {
+        let Ok(number) = item else {
+            return false;
+        };
+        any = true;
+        if !svg_bounded_number(number, allow_negative, max) {
+            return false;
+        }
+    }
+    any || value.trim().is_empty()
+}
+
+fn svg_font_size_attr_ok(value: &str) -> bool {
+    let value = value.trim();
+    if matches!(
+        value,
+        "xx-small"
+            | "x-small"
+            | "small"
+            | "medium"
+            | "large"
+            | "x-large"
+            | "xx-large"
+            | "smaller"
+            | "larger"
+    ) {
+        return true;
+    }
+    svg_length_attr_ok(value, false, f64::from(MAX_SVG_DOC_DIM))
+}
+
+fn svg_text_attr_ok(name: &str, value: &str) -> bool {
+    let max = f64::from(MAX_SVG_DOC_DIM);
+    match name {
+        "x" | "y" | "dx" | "dy" => svg_length_list_attr_ok(value, true, max),
+        "rotate" => svg_number_list_attr_ok(value, true, max),
+        "font-size" => svg_font_size_attr_ok(value),
+        "letter-spacing" | "word-spacing" => {
+            value.trim() == "normal" || svg_length_attr_ok(value, true, max)
+        }
+        "baseline-shift" => {
+            matches!(value.trim(), "baseline" | "sub" | "super" | "normal")
+                || svg_length_attr_ok(value, true, max)
+        }
+        "textLength" => svg_length_attr_ok(value, false, max),
+        _ => true,
+    }
+}
+
+/// Rejects CSS `@import`/`@font-face` and any `url(...)` other than a local
+/// `#id` reference. This covers both `<style>` elements and inline `style`
+/// attributes before usvg parses CSS.
+fn svg_css_is_safe(css: &str) -> bool {
+    let lower = css.to_ascii_lowercase();
+    if lower.contains("@import") || lower.contains("@font-face") {
+        return false;
+    }
+    let mut rest = lower.as_str();
+    while let Some(index) = rest.find("url(") {
+        let after = &rest[index + 4..];
+        let Some(end) = after.find(')') else {
+            return false;
+        };
+        let mut inner = after[..end].trim();
+        if inner.len() >= 2 {
+            let bytes = inner.as_bytes();
+            if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+                || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
+            {
+                inner = inner[1..inner.len() - 1].trim();
+            }
+        }
+        if !inner.starts_with('#') {
+            return false;
+        }
+        rest = &after[end + 1..];
+    }
+    true
+}
+
+/// Rejects `url(...)` references outside CSS too (e.g. `fill="url(http://...)"`),
+/// allowing only local `#id` paint-server/clip references.
+fn svg_attr_url_refs_ok(value: &str) -> bool {
+    if !value.to_ascii_lowercase().contains("url(") {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(index) = rest.find("url(") {
+        let after = &rest[index + 4..];
+        let Some(end) = after.find(')') else {
+            return false;
+        };
+        let mut inner = after[..end].trim();
+        if inner.len() >= 2 {
+            let bytes = inner.as_bytes();
+            if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+                || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
+            {
+                inner = inner[1..inner.len() - 1].trim();
+            }
+        }
+        if !inner.starts_with('#') {
+            return false;
+        }
+        rest = &after[end + 1..];
+    }
+    true
+}
+
+fn svg_style_attr_ok(value: &str) -> bool {
+    let max = f64::from(MAX_SVG_DOC_DIM);
+    if !svg_css_is_safe(value) {
+        return false;
+    }
+    for declaration in value.split(';') {
+        let declaration = declaration.trim();
+        if declaration.is_empty() {
+            continue;
+        }
+        let Some((property, val)) = declaration.split_once(':') else {
+            return false;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        let val = val.trim();
+        let ok = match property.as_str() {
+            "font-size" => svg_font_size_attr_ok(val),
+            "letter-spacing" | "word-spacing" => {
+                val.eq_ignore_ascii_case("normal") || svg_length_attr_ok(val, true, max)
+            }
+            "baseline-shift" => {
+                matches!(
+                    val.to_ascii_lowercase().as_str(),
+                    "baseline" | "sub" | "super" | "normal"
+                ) || svg_length_attr_ok(val, true, max)
+            }
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn svg_direct_text_chars(node: resvg::usvg::roxmltree::Node<'_, '_>) -> Option<usize> {
+    let mut total = 0usize;
+    for child in node.children().filter(|child| child.is_text()) {
+        let count = child.text().unwrap_or("").chars().count();
+        total = total.checked_add(count)?;
+    }
+    Some(total)
 }
 
 /// Per-element path-building work usvg performs while converting shapes.
@@ -2121,6 +2570,8 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         images: usize,
         image_bytes: u64,
         image_pixels: u64,
+        text_chars: usize,
+        text_elements: usize,
     }
 
     impl Work {
@@ -2130,11 +2581,15 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
             self.images = self.images.checked_add(other.images)?;
             self.image_bytes = self.image_bytes.checked_add(other.image_bytes)?;
             self.image_pixels = self.image_pixels.checked_add(other.image_pixels)?;
+            self.text_chars = self.text_chars.checked_add(other.text_chars)?;
+            self.text_elements = self.text_elements.checked_add(other.text_elements)?;
             if self.elements > MAX_SVG_EXPANDED_ELEMENTS
                 || self.segments > MAX_SVG_PATH_SEGMENTS as u64
                 || self.images > MAX_SVG_IMAGES
                 || self.image_bytes > MAX_SVG_IMAGE_TOTAL_BYTES as u64
                 || self.image_pixels > MAX_COLR_TOTAL_PIXELS
+                || self.text_chars > MAX_SVG_TEXT_CHARS
+                || self.text_elements > MAX_SVG_TEXT_ELEMENTS
             {
                 return None;
             }
@@ -2190,6 +2645,11 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
             } else {
                 (0, 0, 0)
             };
+            let (text_chars, text_elements) = if name == "text" || name == "tspan" {
+                (svg_direct_text_chars(node)?, 1usize)
+            } else {
+                (0, 0)
+            };
             let mut total = Work {
                 elements: 1,
                 segments: svg_shape_segment_work(node)?,
@@ -2197,11 +2657,15 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
                 images,
                 image_bytes,
                 image_pixels,
+                text_chars,
+                text_elements,
             };
             if total.segments > MAX_SVG_PATH_SEGMENTS as u64
                 || total.images > MAX_SVG_IMAGES
                 || total.image_bytes > MAX_SVG_IMAGE_TOTAL_BYTES as u64
                 || total.image_pixels > MAX_COLR_TOTAL_PIXELS
+                || total.text_chars > MAX_SVG_TEXT_CHARS
+                || total.text_elements > MAX_SVG_TEXT_ELEMENTS
             {
                 return None;
             }
@@ -2247,6 +2711,9 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     }
 
     let text = std::str::from_utf8(decoded).ok()?;
+    if text.to_ascii_lowercase().contains("<?xml-stylesheet") {
+        return None;
+    }
     let options = XmlParsingOptions {
         allow_dtd: false,
         nodes_limit: (MAX_SVG_XML_ELEMENTS * 4) as u32,
@@ -2282,6 +2749,8 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
     let mut image_metrics = std::collections::HashMap::new();
     let mut image_elements = 0usize;
     let mut elements = 0usize;
+    let mut text_elements = 0usize;
+    let mut has_text = false;
     let mut has_explicit_glyph_ids = false;
     let mut target_found = false;
     let mut target_is_root = false;
@@ -2294,9 +2763,12 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
                 | "filter"
                 | "mask"
                 | "marker"
-                | "text"
-                | "tspan"
                 | "textPath"
+                | "tref"
+                | "altGlyph"
+                | "altGlyphDef"
+                | "altGlyphItem"
+                | "glyphRef"
                 | "foreignObject"
                 | "script"
                 | "feImage"
@@ -2323,6 +2795,77 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         if depth > MAX_SVG_XML_DEPTH {
             return None;
         }
+        let parent_is_text = node
+            .ancestors()
+            .skip(1)
+            .find(|n| n.is_element())
+            .is_some_and(|parent| matches!(parent.tag_name().name(), "text" | "tspan"));
+        let inside_text = node
+            .ancestors()
+            .skip(1)
+            .filter(|n| n.is_element())
+            .any(|ancestor| matches!(ancestor.tag_name().name(), "text" | "tspan"));
+        if name == "text" || name == "tspan" {
+            has_text = true;
+            text_elements = text_elements.checked_add(1)?;
+            if text_elements > MAX_SVG_TEXT_ELEMENTS {
+                return None;
+            }
+            if name == "text" && inside_text {
+                return None;
+            }
+            if name == "tspan" && !parent_is_text {
+                return None;
+            }
+            for attr in node.attributes() {
+                if !usvg_attr_namespace_allowed(attr.namespace()) {
+                    continue;
+                }
+                if !svg_text_attr_ok(attr.name(), attr.value()) {
+                    return None;
+                }
+            }
+        } else if inside_text {
+            // Plain `<text>`/`<tspan>` only: no nested graphics or links.
+            return None;
+        }
+        for attr in node.attributes() {
+            if !usvg_attr_namespace_allowed(attr.namespace()) {
+                continue;
+            }
+            let attr_name = attr.name();
+            if attr_name == "style" && !svg_style_attr_ok(attr.value()) {
+                return None;
+            }
+            if matches!(
+                attr_name,
+                "font-size" | "letter-spacing" | "word-spacing" | "baseline-shift"
+            ) && !svg_text_attr_ok(attr_name, attr.value())
+            {
+                // Inherited textual attributes on ancestors are checked too.
+                return None;
+            }
+            if attr_name == "href" && name != "image" && !attr.value().starts_with('#') {
+                return None;
+            }
+            if attr_name != "style" && !svg_attr_url_refs_ok(attr.value()) {
+                return None;
+            }
+        }
+        if name == "style" {
+            let mut css = String::new();
+            for child in node.children() {
+                if child.is_element() {
+                    return None;
+                }
+                if let Some(text) = child.text() {
+                    css.push_str(text);
+                }
+            }
+            if !svg_css_is_safe(&css) {
+                return None;
+            }
+        }
         if name == "image" {
             image_elements = image_elements.checked_add(1)?;
             if image_elements > MAX_SVG_IMAGES {
@@ -2345,6 +2888,12 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
             }
             ids.entry(id.to_string()).or_insert(node);
         }
+    }
+    // Embedded raster images and SVG text are supported independently, but
+    // mixing them in one document stays fail-closed (no combined resource
+    // expansion path).
+    if has_text && image_elements > 0 {
+        return None;
     }
     let mut expansion = Expansion {
         ids,
@@ -2383,6 +2932,7 @@ pub(crate) fn preflight_svg_xml(decoded: &[u8], target_id: Option<&str>) -> Opti
         has_explicit_glyph_ids,
         target_found,
         target_is_root,
+        has_text,
         root_start_tag_end,
         root_close_tag_start,
         root_end: root_range.end,
@@ -2421,20 +2971,31 @@ fn rewrite_svg_with_glyph_use(
 /// document is rewritten so usvg materializes only the requested target via
 /// `<use>` semantics, preserving its defs/styles. The rewritten document is
 /// preflighted again so the injected `<use>` expansion counts against bounds.
-fn prepare_svg_document<'a>(decoded: &'a [u8], gid: u16) -> Option<std::borrow::Cow<'a, [u8]>> {
+struct PreparedSvg<'a> {
+    document: std::borrow::Cow<'a, [u8]>,
+    has_text: bool,
+}
+
+fn prepare_svg_document<'a>(decoded: &'a [u8], gid: u16) -> Option<PreparedSvg<'a>> {
     use std::borrow::Cow;
 
     let target_id = format!("glyph{gid}");
     let summary = preflight_svg_xml(decoded, Some(&target_id))?;
     if !summary.has_explicit_glyph_ids || summary.target_is_root {
-        return Some(Cow::Borrowed(decoded));
+        return Some(PreparedSvg {
+            document: Cow::Borrowed(decoded),
+            has_text: summary.has_text,
+        });
     }
     if !summary.target_found {
         return None;
     }
     let rewritten = rewrite_svg_with_glyph_use(decoded, &summary, &target_id)?;
-    preflight_svg_xml(&rewritten, None)?;
-    Some(Cow::Owned(rewritten))
+    let rewritten_summary = preflight_svg_xml(&rewritten, None)?;
+    Some(PreparedSvg {
+        document: Cow::Owned(rewritten),
+        has_text: rewritten_summary.has_text,
+    })
 }
 
 fn is_explicit_glyph_id(id: &str) -> bool {
@@ -2471,6 +3032,8 @@ struct SvgTreeValidator {
     segments: usize,
     images: usize,
     image_bytes: u64,
+    text_chars: usize,
+    text_glyphs: usize,
 }
 
 impl SvgTreeValidator {
@@ -2598,6 +3161,16 @@ impl SvgTreeValidator {
         {
             return None;
         }
+        let bounds = path.data().bounds();
+        let rect = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
+        if !rect
+            .iter()
+            .all(|value| value.is_finite() && value.abs() <= MAX_SVG_DOC_DIM)
+            || bounds.width() > MAX_SVG_DOC_DIM
+            || bounds.height() > MAX_SVG_DOC_DIM
+        {
+            return None;
+        }
         let segments = path.data().segments().count();
         self.segments = self.segments.checked_add(segments)?;
         if self.segments > MAX_SVG_PATH_SEGMENTS {
@@ -2610,6 +3183,50 @@ impl SvgTreeValidator {
             self.validate_paint(stroke.paint())?;
         }
         Some(())
+    }
+
+    fn validate_text(
+        &mut self,
+        text: &resvg::usvg::Text,
+        parent_transform: TsTransform,
+        depth: usize,
+        budget: &mut u64,
+    ) -> Option<()> {
+        if depth > MAX_SVG_XML_DEPTH {
+            return None;
+        }
+        self.charge_node()?;
+        if !parent_transform.is_finite() || !text.abs_transform().is_finite() {
+            return None;
+        }
+        let abs = text.abs_bounding_box();
+        let bounds = [abs.left(), abs.top(), abs.right(), abs.bottom()];
+        if !bounds
+            .iter()
+            .all(|value| value.is_finite() && value.abs() <= MAX_SVG_DOC_DIM)
+            || abs.width() > MAX_SVG_DOC_DIM
+            || abs.height() > MAX_SVG_DOC_DIM
+        {
+            return None;
+        }
+        let mut chars = 0usize;
+        for chunk in text.chunks() {
+            chars = chars.checked_add(chunk.text().chars().count())?;
+        }
+        self.text_chars = self.text_chars.checked_add(chars)?;
+        if self.text_chars > MAX_SVG_TEXT_CHARS {
+            return None;
+        }
+        let mut glyphs = 0usize;
+        for span in text.layouted() {
+            glyphs = glyphs.checked_add(span.positioned_glyphs.len())?;
+        }
+        self.text_glyphs = self.text_glyphs.checked_add(glyphs)?;
+        if self.text_glyphs > MAX_SVG_TEXT_GLYPHS {
+            return None;
+        }
+        // resvg renders a text node by rendering `flattened()` as a group.
+        self.validate_render_group(text.flattened(), parent_transform, depth, budget)
     }
 
     /// Walks rendered children using the same accumulated transform resvg
@@ -2649,8 +3266,9 @@ impl SvgTreeValidator {
                 self.validate_path(path, parent_transform)
             }
             resvg::usvg::Node::Image(image) => self.validate_image(image, parent_transform, budget),
-            // Text is never rendered.
-            resvg::usvg::Node::Text(_) => None,
+            resvg::usvg::Node::Text(text) => {
+                self.validate_text(text, parent_transform, depth, budget)
+            }
         }
     }
 
@@ -2846,7 +3464,9 @@ impl SvgTreeValidator {
                 Some(())
             }
             resvg::usvg::Node::Image(image) => self.validate_image(image, parent_transform, budget),
-            resvg::usvg::Node::Text(_) => None,
+            resvg::usvg::Node::Text(text) => {
+                self.validate_text(text, parent_transform, depth, budget)
+            }
         }
     }
 }
@@ -2866,11 +3486,92 @@ fn usvg_tree_builds() -> usize {
     SVG_USVG_TREE_BUILDS.with(|count| count.get())
 }
 
+/// Safe in-memory font database for bounded SVG `<text>` shaping. It contains
+/// only the single terminal monospace font resolved by
+/// `discover_font_path()` (never a system font scan, never network I/O), and
+/// all generic font families are mapped to that face so SVG `font-family`
+/// requests cannot trigger external or additional font loading.
+#[derive(Clone)]
+struct SvgFontSource {
+    db: Arc<resvg::usvg::fontdb::Database>,
+    default_family: String,
+}
+
+impl SvgFontSource {
+    fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_SVG_FONT_BYTES {
+            return None;
+        }
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_font_data(bytes);
+        let family = {
+            let mut first = None;
+            let mut monospaced = None;
+            for face in db.faces() {
+                if first.is_none() {
+                    first = Some(face);
+                }
+                if face.monospaced {
+                    monospaced = Some(face);
+                    break;
+                }
+            }
+            let face = monospaced.or(first)?;
+            face.families.first()?.0.clone()
+        };
+        db.set_serif_family(family.clone());
+        db.set_sans_serif_family(family.clone());
+        db.set_cursive_family(family.clone());
+        db.set_fantasy_family(family.clone());
+        db.set_monospace_family(family.clone());
+        Some(Self {
+            db: Arc::new(db),
+            default_family: family,
+        })
+    }
+}
+
+fn discovered_svg_font() -> Option<SvgFontSource> {
+    static CACHE: OnceLock<Option<SvgFontSource>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let path = crate::atlas::discover_font_path().ok()?;
+            let metadata = std::fs::metadata(&path).ok()?;
+            if !metadata.is_file()
+                || metadata.len() == 0
+                || metadata.len() > MAX_SVG_FONT_BYTES as u64
+            {
+                return None;
+            }
+            let file = std::fs::File::open(&path).ok()?;
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            use std::io::Read as _;
+            file.take(MAX_SVG_FONT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() > MAX_SVG_FONT_BYTES {
+                return None;
+            }
+            SvgFontSource::from_bytes(bytes)
+        })
+        .clone()
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum SvgTextFont<'a> {
+    Discovered,
+    Provided(&'a SvgFontSource),
+    Unavailable,
+}
+
 /// Rasterizes a glyph from the OpenType `SVG ` table. The document is parsed
-/// by usvg/resvg without external resources or fonts, at the fit-to-cell size.
+/// by usvg/resvg without external resources, at the fit-to-cell size.
 /// Shared documents render only the requested `glyph<ID>` element via `<use>`
 /// semantics; dangerous constructs, unsafe/oversized embedded images and
-/// oversized/intermediate allocations are rejected before render.
+/// oversized/intermediate allocations are rejected before render. Bounded
+/// plain `<text>`/`<tspan>` documents use only the single locally resolved
+/// terminal mono font; if that font is unavailable the glyph fails closed.
 pub fn rasterize_svg(
     bytes: &[u8],
     index: u32,
@@ -2879,6 +3580,26 @@ pub fn rasterize_svg(
     cell_w: u32,
     cell_h: u32,
 ) -> Option<ColorGlyphImage> {
+    rasterize_svg_with_text_font(
+        bytes,
+        index,
+        ch,
+        span,
+        cell_w,
+        cell_h,
+        SvgTextFont::Discovered,
+    )
+}
+
+fn rasterize_svg_with_text_font(
+    bytes: &[u8],
+    index: u32,
+    ch: char,
+    span: u8,
+    cell_w: u32,
+    cell_h: u32,
+    text_font: SvgTextFont<'_>,
+) -> Option<ColorGlyphImage> {
     let face = Face::parse(bytes, index).ok()?;
     let face = face.as_face_ref();
     let gid = face.glyph_index(ch)?;
@@ -2886,15 +3607,29 @@ pub fn rasterize_svg(
     let decoded = decode_svg_document(doc.data)?;
     let prepared = prepare_svg_document(&decoded, gid.0)?;
 
+    let font = if prepared.has_text {
+        match text_font {
+            SvgTextFont::Discovered => Some(discovered_svg_font()?),
+            SvgTextFont::Provided(font) => Some(font.clone()),
+            SvgTextFont::Unavailable => return None,
+        }
+    } else {
+        None
+    };
+
     let mut options = resvg::usvg::Options::default();
     options.resources_dir = None;
     options.image_href_resolver = resvg::usvg::ImageHrefResolver {
         resolve_data: Box::new(|mime, data, _| resolve_svg_image_data(mime, data)),
         resolve_string: Box::new(|_, _| None),
     };
+    if let Some(font) = font {
+        options.font_family = font.default_family;
+        options.fontdb = font.db;
+    }
     #[cfg(test)]
     SVG_USVG_TREE_BUILDS.with(|count| count.set(count.get() + 1));
-    let tree = resvg::usvg::Tree::from_data(&prepared, &options).ok()?;
+    let tree = resvg::usvg::Tree::from_data(&prepared.document, &options).ok()?;
     let size = tree.size();
     let svg_w = size.width();
     let svg_h = size.height();
@@ -2938,6 +3673,8 @@ pub fn rasterize_svg(
         segments: 0,
         images: 0,
         image_bytes: 0,
+        text_chars: 0,
+        text_glyphs: 0,
     };
     let mut budget = 0u64;
     validator.charge_node()?;
@@ -3100,11 +3837,30 @@ mod tests {
     const COLR_V1_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v1-test.ttf");
     const COLR_V1_OVERSIZED_FIXTURE: &[u8] =
         include_bytes!("../tests/fixtures/colr-v1-oversized-test.ttf");
+    const COLR_V1_NEG_RADIAL_FIXTURE: &[u8] =
+        include_bytes!("../tests/fixtures/colr-v1-neg-radial-test.ttf");
+    const COLR_V1_VAR_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/colr-v1-var-test.ttf");
     const SVG_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-test.ttf");
     const SVG_SHARED_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-shared-test.ttf");
     const SVG_DEFS_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-defs-test.ttf");
     const SVG_BUDGET_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-budget-test.ttf");
     const SVG_IMAGE_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-image-test.ttf");
+    const SVG_TEXT_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/svg-text-test.ttf");
+
+    // Fixture codepoints in colr-v1-neg-radial-test.ttf.
+    const NEG_RADIAL_R0: char = '\u{1F620}';
+    const NEG_RADIAL_R1: char = '\u{1F621}';
+    const NEG_RADIAL_BOTH: char = '\u{1F622}';
+    const NEG_RADIAL_TIP: char = '\u{1F623}';
+
+    // Fixture codepoints in svg-text-test.ttf.
+    const TEXT_BASIC: char = '\u{1F620}';
+    const TEXT_PATH: char = '\u{1F621}';
+    const TEXT_MANY: char = '\u{1F622}';
+    const TEXT_HUGE_X: char = '\u{1F623}';
+    const TEXT_CSS_IMPORT: char = '\u{1F624}';
+    const TEXT_HUGE_LEN: char = '\u{1F625}';
+    const TEXT_EXTERNAL_HREF: char = '\u{1F626}';
 
     // Fixture codepoints in svg-image-test.ttf (see scripts/gen_color_fixtures.py).
     const IMG_PNG: char = '\u{1F610}';
@@ -3189,6 +3945,468 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn colr_v1_negative_radial_radii_truncate_at_radius_zero() {
+        assert!(has_color_support(COLR_V1_NEG_RADIAL_FIXTURE, 0));
+        let formats = color_font_formats(COLR_V1_NEG_RADIAL_FIXTURE, 0)
+            .expect("negative radial fixture must be COLR v1");
+        assert!(formats.colr_v1 && !formats.colr_v0 && !formats.svg && !formats.bitmap);
+
+        // r0 < 0: red at 0 to blue at 1 extrapolates to circles -100 -> 300.
+        // Truncating at radius 0 keeps 0.25..1: the center is the interpolated
+        // 25% blue color (191, 0, 64), not pure red, and the edge is blue.
+        let start = rasterize_colr_v1(COLR_V1_NEG_RADIAL_FIXTURE, 0, NEG_RADIAL_R0, 1, 32, 32)
+            .expect("r0<0 radial gradient must render instead of falling back");
+        assert!(start.width >= 8 && start.height >= 8);
+        let center =
+            ((start.height as usize / 2) * start.width as usize + start.width as usize / 2) * 4;
+        let center_px = &start.rgba[center..center + 4];
+        assert!(
+            center_px[3] > 200 && center_px[0] > 140 && (30..140).contains(&center_px[2]),
+            "r0<0 center should be the interpolated tip color, got {center_px:?}"
+        );
+        assert_eq!(center_px[1], 0, "tip color should have no green");
+        let edge = &start.rgba[0..4];
+        assert!(
+            edge[2] > 140 && edge[0] < 110,
+            "r0<0 outer edge should lean blue, got {edge:?}"
+        );
+
+        // r1 < 0: red at 0 to blue at 1.5 extrapolates 300 -> -150; truncating
+        // keeps 0..2/3. The center is the radius-0 color (85, 0, 170).
+        let end = rasterize_colr_v1(COLR_V1_NEG_RADIAL_FIXTURE, 0, NEG_RADIAL_R1, 1, 32, 32)
+            .expect("r1<0 radial gradient must render instead of falling back");
+        let center = ((end.height as usize / 2) * end.width as usize + end.width as usize / 2) * 4;
+        let center_px = &end.rgba[center..center + 4];
+        assert!(
+            center_px[3] > 200 && (40..130).contains(&center_px[0]) && center_px[2] > 130,
+            "r1<0 center should be the interpolated tip color, got {center_px:?}"
+        );
+        assert_eq!(center_px[1], 0, "tip color should have no green");
+
+        // Both projected radii negative: only the positive side of the radius-0
+        // circle is drawn; Pad uses the last stop color (blue).
+        let both = rasterize_colr_v1(COLR_V1_NEG_RADIAL_FIXTURE, 0, NEG_RADIAL_BOTH, 1, 32, 32)
+            .expect("both-negative radial gradient must render safely");
+        let (red, blue, white, magenta, green, yellow) = pixel_stats(&both);
+        assert_eq!(red, 0, "both-negative gradient should not paint red");
+        assert_eq!(white + magenta + green + yellow, 0);
+        assert!(
+            blue >= 50,
+            "both-negative Pad tip should paint blue: {blue}"
+        );
+
+        // Non-concentric projected negative start radius: the rendered cone
+        // starts at the interpolated radius-0 circle (tip) and must contain
+        // multiple gradient colors, never falling back to monochrome.
+        let tip = rasterize_colr_v1(COLR_V1_NEG_RADIAL_FIXTURE, 0, NEG_RADIAL_TIP, 1, 32, 32)
+            .expect("non-concentric r0<0 radial gradient must render");
+        let mut opaque = 0usize;
+        let mut distinct = std::collections::HashSet::new();
+        for px in tip.rgba.chunks_exact(4) {
+            if px[3] > 200 {
+                opaque += 1;
+                distinct.insert([px[0], px[1], px[2]]);
+            }
+        }
+        assert!(opaque > 50, "tip gradient painted too little: {opaque}");
+        assert!(
+            distinct.len() > 5,
+            "tip gradient should interpolate colors, got only {distinct:?}"
+        );
+    }
+
+    #[test]
+    fn adjust_radial_negative_radii_handles_degenerate_and_repeat_modes() {
+        let line = || {
+            vec![
+                ColrGradientStop {
+                    offset: 0.0,
+                    rgba: [255, 0, 0, 255],
+                },
+                ColrGradientStop {
+                    offset: 1.0,
+                    rgba: [0, 0, 255, 255],
+                },
+            ]
+        };
+        assert!(matches!(
+            adjust_radial_negative_radii(
+                TsPoint::from_xy(10.0, 10.0),
+                -25.0,
+                TsPoint::from_xy(20.0, 20.0),
+                -25.0,
+                line(),
+                SpreadMode::Pad,
+            ),
+            Some(AdjustedRadial::Nothing)
+        ));
+        for mode in [SpreadMode::Repeat, SpreadMode::Reflect, SpreadMode::Pad] {
+            let adjusted = adjust_radial_negative_radii(
+                TsPoint::from_xy(300.0, 500.0),
+                -100.0,
+                TsPoint::from_xy(500.0, 500.0),
+                300.0,
+                line(),
+                mode,
+            )
+            .expect("finite geometry");
+            let AdjustedRadial::Draw {
+                c0,
+                r0,
+                c1,
+                r1,
+                stops,
+            } = adjusted
+            else {
+                panic!("one positive radius must draw");
+            };
+            assert!(r0 >= 0.0 && r1 >= 0.0, "{mode:?}: {r0} {r1}");
+            assert!(c0.x.is_finite() && c0.y.is_finite());
+            assert!(c1.x.is_finite() && c1.y.is_finite());
+            assert!(stops.len() >= 2);
+            assert!(stops
+                .iter()
+                .all(|stop| stop.offset.is_finite() && (0.0..=1.0).contains(&stop.offset)));
+        }
+        // Overflowing/non-finite derived geometry fails closed.
+        assert!(adjust_radial_negative_radii(
+            TsPoint::from_xy(0.0, 0.0),
+            -1.0,
+            TsPoint::from_xy(0.0, 0.0),
+            1.0,
+            vec![
+                ColrGradientStop {
+                    offset: 0.0,
+                    rgba: [0; 4],
+                },
+                ColrGradientStop {
+                    offset: 1.0,
+                    rgba: [0; 4],
+                }
+            ],
+            SpreadMode::Pad,
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn colr_v1_default_instance_ignores_variation_deltas_and_axes_are_exposed() {
+        let font = SkrifaFontRef::from_index(COLR_V1_VAR_FIXTURE, 0).expect("variable fixture");
+        let axes = font.axes();
+        assert_eq!(axes.len(), 1, "fixture must expose one fvar axis");
+        let axis = axes.get(0).expect("wght axis");
+        assert_eq!(axis.default_value(), 400.0);
+        assert_eq!(axis.max_value(), 700.0);
+        let default_loc = axes.location(Vec::<(&str, f32)>::new());
+        assert!(
+            default_loc
+                .coords()
+                .iter()
+                .all(|c| *c == skrifa::prelude::NormalizedCoord::default()),
+            "default location must be all normalized zeros"
+        );
+        let bold_loc = axes.location([("wght", 700.0)]);
+        assert!(
+            bold_loc.coords()[0].to_f32() > 0.99,
+            "wght=700 should normalize to +1: {:?}",
+            bold_loc.coords()
+        );
+
+        // The fixture's VarSolid paint changes alpha 1.0 -> 0.0 at wght=700.
+        // Verify the variation data is live on a non-default instance.
+        struct SolidAlphaPainter {
+            alpha: Option<f32>,
+        }
+        impl ColorPainter for SolidAlphaPainter {
+            fn push_transform(&mut self, _: ColorTransform) {}
+            fn pop_transform(&mut self) {}
+            fn push_clip_glyph(&mut self, _: SkrifaGlyphId) {}
+            fn push_clip_box(&mut self, _: BoundingBox<f32>) {}
+            fn pop_clip(&mut self) {}
+            fn fill(&mut self, brush: Brush<'_>) {
+                if let Brush::Solid { alpha, .. } = brush {
+                    self.alpha = Some(alpha);
+                }
+            }
+            fn push_layer(&mut self, _: CompositeMode) {}
+        }
+        let gid = font.charmap().map('\u{1F600}').expect("emoji mapping");
+        let glyph = font
+            .color_glyphs()
+            .get_with_format(gid, SkrifaColorGlyphFormat::ColrV1)
+            .expect("COLR v1 glyph");
+        let mut default_painter = SolidAlphaPainter { alpha: None };
+        glyph
+            .paint(LocationRef::default(), &mut default_painter)
+            .expect("default paint traversal");
+        assert_eq!(
+            default_painter.alpha,
+            Some(1.0),
+            "default instance must use base alpha and ignore deltas"
+        );
+        let mut bold_painter = SolidAlphaPainter { alpha: None };
+        glyph
+            .paint(&bold_loc, &mut bold_painter)
+            .expect("bold paint traversal");
+        assert!(
+            bold_painter.alpha.is_some_and(|alpha| alpha.abs() < 0.01),
+            "non-default wght=700 would apply the alpha delta: {:?}",
+            bold_painter.alpha
+        );
+
+        // Public rasterizer uses the default instance and paints the red dot.
+        let image = rasterize_colr_v1(COLR_V1_VAR_FIXTURE, 0, '\u{1F600}', 1, 32, 32)
+            .expect("default variable COLR v1 instance renders");
+        let (red, blue, white, magenta, green, yellow) = pixel_stats(&image);
+        assert!(red > 50, "default instance red missing: {red}");
+        assert_eq!(blue + white + magenta + green + yellow, 0);
+    }
+
+    #[test]
+    fn svg_text_fixture_renders_plain_text_and_tspan_with_discovered_font() {
+        assert!(has_color_support(SVG_TEXT_FIXTURE, 0));
+        // Preflight accepts bounded plain text/tspan, and does so without
+        // running usvg's tree builder.
+        let basic_doc = svg_document_for(SVG_TEXT_FIXTURE, TEXT_BASIC);
+        assert!(
+            preflight_svg_xml(&basic_doc, None).is_some(),
+            "bounded plain <text>/<tspan> must pass XML preflight"
+        );
+        reset_usvg_tree_builds();
+        let rendered = rasterize_svg(SVG_TEXT_FIXTURE, 0, TEXT_BASIC, 2, 12, 20);
+        if crate::discover_font_path().is_ok() {
+            let image = rendered.expect("plain SVG text should render with discovered mono font");
+            assert_eq!(usvg_tree_builds(), 1);
+            assert_eq!((image.width, image.height), (20, 20));
+            let (red, _, _, magenta, green, yellow) = pixel_stats(&image);
+            assert!(green > 5, "green <text> missing: {green}");
+            assert!(red > 5, "red <tspan> missing: {red}");
+            assert_eq!(magenta + yellow, 0);
+        } else {
+            assert!(
+                rendered.is_none(),
+                "plain SVG text must fail closed when no safe font is available"
+            );
+            assert_eq!(usvg_tree_builds(), 0);
+        }
+    }
+
+    #[test]
+    fn svg_text_provided_font_renders_and_missing_font_fails_closed() {
+        let source = SvgFontSource::from_bytes(SVG_TEXT_FIXTURE.to_vec()).expect("fixture font db");
+        reset_usvg_tree_builds();
+        let image = rasterize_svg_with_text_font(
+            SVG_TEXT_FIXTURE,
+            0,
+            TEXT_BASIC,
+            2,
+            12,
+            20,
+            SvgTextFont::Provided(&source),
+        )
+        .expect("plain text with provided mono font");
+        assert_eq!(usvg_tree_builds(), 1);
+        assert_eq!((image.width, image.height), (20, 20));
+        let (red, _, _, magenta, green, yellow) = pixel_stats(&image);
+        assert!(green > 5, "green <text> missing: {green}");
+        assert!(red > 5, "red <tspan> missing: {red}");
+        assert_eq!(magenta + yellow, 0);
+        let again = rasterize_svg_with_text_font(
+            SVG_TEXT_FIXTURE,
+            0,
+            TEXT_BASIC,
+            2,
+            12,
+            20,
+            SvgTextFont::Provided(&source),
+        )
+        .expect("deterministic repeat");
+        assert_eq!(image, again);
+
+        reset_usvg_tree_builds();
+        assert!(
+            rasterize_svg_with_text_font(
+                SVG_TEXT_FIXTURE,
+                0,
+                TEXT_BASIC,
+                2,
+                12,
+                20,
+                SvgTextFont::Unavailable,
+            )
+            .is_none(),
+            "text must fail closed when no font source is available"
+        );
+        assert_eq!(usvg_tree_builds(), 0);
+
+        // Non-text SVG glyphs must not require or touch the font source.
+        let plain = rasterize_svg_with_text_font(
+            SVG_FIXTURE,
+            0,
+            '\u{1F600}',
+            2,
+            12,
+            20,
+            SvgTextFont::Unavailable,
+        )
+        .expect("non-text SVG does not need a font");
+        assert_eq!((plain.width, plain.height), (20, 20));
+
+        assert!(SvgFontSource::from_bytes(Vec::new()).is_none());
+        assert!(SvgFontSource::from_bytes(b"not a font".to_vec()).is_none());
+        assert!(SvgFontSource::from_bytes(vec![0; MAX_SVG_FONT_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn svg_text_abuse_documents_rejected_before_usvg() {
+        for (ch, label) in [
+            (TEXT_PATH, "<textPath>"),
+            (TEXT_MANY, "over MAX_SVG_TEXT_CHARS"),
+            (TEXT_HUGE_X, "huge text x coordinate"),
+            (TEXT_CSS_IMPORT, "CSS @import"),
+            (TEXT_HUGE_LEN, "huge textLength"),
+            (TEXT_EXTERNAL_HREF, "external <use> href"),
+        ] {
+            let decoded = decode_svg_document(&svg_document_for(SVG_TEXT_FIXTURE, ch))
+                .unwrap_or_else(|| panic!("{label}: decode fixture document"));
+            assert!(
+                decoded.windows(5).any(|w| w == b"<text"),
+                "{label}: fixture must contain <text>"
+            );
+            assert!(
+                preflight_svg_xml(&decoded, None).is_none(),
+                "{label}: must be rejected in XML preflight"
+            );
+            reset_usvg_tree_builds();
+            assert!(
+                rasterize_svg(SVG_TEXT_FIXTURE, 0, ch, 2, 12, 20).is_none(),
+                "{label}: rasterize_svg must fail closed"
+            );
+            assert_eq!(
+                usvg_tree_builds(),
+                0,
+                "{label}: rejection must happen before usvg::Tree::from_data"
+            );
+        }
+
+        let svg = |body: &str| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">{body}</svg>"##
+            )
+        };
+        let bad_docs = [
+            (
+                svg(r#"<text x="NaN" y="50">M</text>"#),
+                "non-finite text coordinate",
+            ),
+            (
+                svg(r#"<text x="10" y="50" dx="1e999">M</text>"#),
+                "overflowing text dx",
+            ),
+            (
+                svg(r#"<text x="10" y="50" font-size="1e999">M</text>"#),
+                "overflowing font-size",
+            ),
+            (
+                svg(r#"<text x="10" y="50" letter-spacing="100000000">M</text>"#),
+                "huge letter-spacing",
+            ),
+            (
+                svg(r#"<text x="10" y="50" rotate="0,100000000">M</text>"#),
+                "huge rotate angle",
+            ),
+            (
+                svg(r##"<text x="10" y="50"><textPath href="#p">M</textPath></text>"##),
+                "textPath without definition",
+            ),
+            (
+                svg(r#"<defs><text id="t">M</text></defs><tspan>M</tspan>"#),
+                "tspan outside text",
+            ),
+            (
+                svg(
+                    r#"<defs><style>@font-face{font-family:x;src:url(https://example.com/x.woff)}</style></defs><text x="10" y="50">M</text>"#,
+                ),
+                "CSS @font-face external font",
+            ),
+            (
+                svg(r#"<text x="10" y="50"><title>M</title>M</text>"#),
+                "non-plain element inside text",
+            ),
+            (
+                svg(r#"<text x="10" y="50" textLength="-5">M</text>"#),
+                "negative textLength",
+            ),
+            (
+                svg(r#"<use href="file:///etc/passwd#x"/><text x="10" y="50">M</text>"#),
+                "external href on use",
+            ),
+            (
+                svg(r#"<text x="10" y="50" style="font-size:1e999">M</text>"#),
+                "huge inline-style font-size",
+            ),
+            (
+                svg(r#"<g font-size="1e999"><text x="10" y="50">M</text></g>"#),
+                "huge inherited font-size",
+            ),
+            (
+                svg(
+                    r#"<text x="10" y="50" style="fill:url(https://example.com/x.svg#g)">M</text>"#,
+                ),
+                "external CSS url in inline style",
+            ),
+            (
+                svg(r#"<text x="10" y="50" fill="url(https://example.com/x.svg#g)">M</text>"#),
+                "external paint server url",
+            ),
+        ];
+        for (doc, label) in &bad_docs {
+            assert!(
+                preflight_svg_xml(doc.as_bytes(), None).is_none(),
+                "{label}: must be rejected in XML preflight"
+            );
+        }
+        let char_doc = |count: usize| {
+            svg(&format!(
+                r#"<text x="10" y="50" font-size="5">{}</text>"#,
+                "M".repeat(count)
+            ))
+        };
+        assert!(preflight_svg_xml(char_doc(MAX_SVG_TEXT_CHARS).as_bytes(), None).is_some());
+        assert!(preflight_svg_xml(char_doc(MAX_SVG_TEXT_CHARS + 1).as_bytes(), None).is_none());
+        let too_many_text_nodes = "<text>M</text>".repeat(MAX_SVG_TEXT_ELEMENTS + 1);
+        assert!(preflight_svg_xml(svg(&too_many_text_nodes).as_bytes(), None).is_none());
+
+        // Expanded <use> repeats multiply text characters toward the budget.
+        let text_use_doc = |count: usize| {
+            let mut doc = String::from(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><text id="t" x="0" y="50" font-size="5">MMMM</text></defs>"##,
+            );
+            for _ in 0..count {
+                doc.push_str(r##"<use href="#t"/>"##);
+            }
+            doc.push_str("</svg>");
+            doc
+        };
+        assert!(
+            preflight_svg_xml(text_use_doc(2).as_bytes(), None).is_some(),
+            "bounded text <use> expansion must pass"
+        );
+        assert!(
+            preflight_svg_xml(text_use_doc(70).as_bytes(), None).is_none(),
+            "expanded text characters over budget must be rejected"
+        );
+
+        // Mixing embedded raster images with text stays rejected (existing
+        // image fixture documents rely on this conservative fail-closed rule).
+        let mixed = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><image width="10" height="10" href="{}"/><text x="10" y="50">M</text></svg>"##,
+            PNG_RED_BLUE_DATA_URL
+        );
+        assert!(preflight_svg_xml(mixed.as_bytes(), None).is_none());
     }
 
     #[test]

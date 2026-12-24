@@ -438,6 +438,90 @@ atlas；SVG 为有界子集、COLR v1 有明确边界，见下）**。
 - 仍未做：SVG `<text>` 仍不支持；不含完整图片解码校验（预检校验头部与
   预算，渲染阶段解码失败按无像素/位图缺失回落），不改变 soak 阈值。
 
+### COLR/SVG 边缘补全记录（2026-12-25，分支 `feat/svg-colr-edges`，基于 `191545b`）
+
+- **COLR v1 负半径径向渐变**（`render-wgpu/src/color.rs`）：
+  - 规范化色带后 `r0`/`r1` 可能为负；新增
+    `adjust_radial_negative_radii`/`ColrGradientStop`/`sample_colr_color_line`，
+    按 COLR 规范“Radial gradients”实现说明处理：负半径圆不绘制；Pad 在半径 0
+    处用相邻 stop 插值颜色截断色带（保留正好在 tip 的 stop，尖变颜色留在绘制
+    侧）；Repeat 按周期 1、Reflect 按周期 2 生成反射色带并把两个圆按整周期平移
+    到半径非负切片；`r0 == r1 < 0` 不绘制（不置 failed，glyph 无像素时正常回落）；
+    推导几何非有限/超界（>1e6）或 tiny-skia 无法构造时 fail-closed 返回 `None`。
+  - 新 fixture `crates/render-wgpu/tests/fixtures/colr-v1-neg-radial-test.ttf`
+    （`scripts/gen_color_fixtures.py` 确定性生成，固定 head.modified，不改已有
+    fixture 字节）：U+1F620 投射 r0=-100、U+1F621 r1=-150、U+1F622 双负、
+    U+1F623 非同心负 r0（tip 圆）。
+  - 测试：`colr_v1_negative_radial_radii_truncate_at_radius_zero` 验证 r0<0 中心
+    插值 tip 色 (191,0,64)、边缘蓝；r1<0 中心 (85,0,170)；双负 Pad 仅末 stop
+    蓝色；非同心 tip 多色渐变；`adjust_radial_negative_radii_handles_degenerate_and_repeat_modes`
+    覆盖等负半径 Nothing、Repeat/Reflect/Pad 几何非负与色带范围。原有正半径/
+    径向渐变测试不回归。
+- **SVG `<text>/<tspan>`**：
+  - `render-wgpu/Cargo.toml` 给 resvg 增加 `text` feature（保留
+    `raster-images`、不启用 `system-fonts`/`memmap-fonts`/`svgz`）；所需
+    fontdb/harfrust/skrifa/unicode-bidi/unicode-script/unicode-vo/xmlwriter/
+    base64 均已在本机离线 registry+lockfile，**Cargo.lock 未改动**，
+    `--offline --locked` 通过。
+  - 字体源：`SvgFontSource` 仅从 `discover_font_path()`（`XTERVO_WGPU_FONT`/
+    `XTERVO_FONT_PATH` 或既有固定候选）解析出的单个终端等宽字体文件读取
+    （≤16 MiB），读入内存 `fontdb::Database` 并把 serif/sans/cursive/fantasy/
+    monospace generic family 全部映射到该 face；不扫描系统字体、不读 fontconfig、
+    不联网、`resolve_string` 恒 None。文档含文本但安全字体不可用/解析失败时在
+    `usvg::Tree::from_data` **之前**返回 `None`（fail-closed 回落单色）。
+  - 预检/校验：XML 预检只允许 plain `<text>/<tspan>`，拒绝 `<textPath>`/
+    `<tref>`/`<altGlyph*>`/`<glyphRef>`、text 内非 tspan 元素、嵌套 text、
+    tspan 脱离 text、文本与内嵌 `<image>` 混合文档（保持原有 image fixture
+    `<text>` 拒绝测试语义）、任意非 image 外部 `href`/`xlink:href`（只允许
+    `#fragment`）、`<?xml-stylesheet?>`、`<style>`/inline style 的 `@import`/
+    `@font-face`/非 `#id` `url(...)`。文本预算：总字符 ≤256（按 `<use>` 展开
+    重数 checked 累计）、文本元素 ≤64、布局后 glyph 数 ≤512；`x/y/dx/dy`、
+    `rotate`、`font-size`、`letter-spacing`/`word-spacing`、`baseline-shift`、
+    `textLength` 及其坐标列表必须解析成功、有限且绝对值 ≤65536（含祖先继承
+    属性与 inline style 关键长度属性），`textLength` 不允许负值；渲染树校验
+    (`SvgTreeValidator::validate_text`) 再次限制文本字符/glyph 总数、文本
+    transform/abs bbox 有限且 ≤65536，按 resvg 相同的 flattened group 路径
+    校验节点/路径段/图层/clip 预算，并把路径坐标 finite/≤65536 检查加入
+    `validate_path`。
+  - 新 fixture `svg-text-test.ttf` 确定性生成（含 name ID 6 PostScript name
+    供 fontdb 解析）：U+1F620 合法绿色 `<text>M` + 红色 `<tspan>M`、U+1F621
+    textPath、U+1F622 300 字符超限、U+1F623 超大 x、U+1F624 CSS @import、
+    U+1F625 超大 textLength、U+1F626 外部 use href。
+  - 测试：`svg_text_fixture_renders_plain_text_and_tspan_with_discovered_font`
+    （host 有字体时验证像素，无字体时验证 fail-closed）、
+    `svg_text_provided_font_renders_and_missing_font_fails_closed`（用 fixture
+    字体确定性像素/重复一致/无字体时 `usvg_tree_builds()==0`/非文本 SVG 不触碰
+    字体/空或超限字体拒绝）、`svg_text_abuse_documents_rejected_before_usvg`
+    覆盖 fixture 与 inline 滥用（textPath/超字符/超元素/超坐标/非有限/超大
+    attributes/rotate/font-size/letter-spacing/继承属性/inline style 超大
+    font-size/外链 CSS url/外部 use href/CSS @font-face/text 内 title/负
+    textLength/边界 256↔257/use 展开超限/文本+图片混合）全部在预检拒绝且不建
+    usvg 树。
+- **COLR v1 可变轴实例**：检查确认 `ColorGlyph::paint(LocationRef::default())`
+  的坐标为空/归一化全 0，即字体默认实例；skrifa `var_deltas` 在 coords 为空时
+  跳过全部 delta，默认实例语义正确（无需改代码路径）。新增确定性 fixture
+  `colr-v1-var-test.ttf`：raw fvar wght 400..700(default 400) +
+  PaintVarSolid palette0 alpha 1.0 与 ItemVariationStore delta（wght=700 alpha
+  变为 0）。测试 `colr_v1_default_instance_ignores_variation_deltas_and_axes_are_exposed`
+  断言 axes/默认 location 全 0、直接 skrifa 非默认 wght=700 确实应用 delta（alpha
+  0）、公共 `rasterize_colr_v1` 默认实例渲染红色。**任意非默认轴实例仍不支持**：
+  当前无用户级 axis 选择器/config/API，CPU/GPU color 缓存键（字符/span/style）
+  不含 variation coordinates；接入需要新增 API/UI 与缓存键/预算验证，文档
+  （FONT_FALLBACK §7、README）明确保留为未支持边界，不宣称支持。
+- **GPU 非 PNG sbix/JPEG-TIFF 评估**：GPU 经 swash `scale_color_bitmap`；swash
+  0.2.10 `BitmapFormat` 只有 Alpha/Packed/Color/Png，无 JPEG/TIFF 解码。CPU 经
+  owned_ttf_parser/ttf-parser 0.25.1 `glyph_raster_image`，其 `sbix` 解析器只
+  接受 `png `/`dupe`，`jpg `/`tiff` 直接返回 `None`（上游 TODO support JPEG and
+  TIFF），CPU 仅额外支持预乘 BGRA32 CBDT/EBDT。没有现成的安全有界 JPEG/TIFF
+  sbix 解码路径可低成本接线，因此本次不改代码，FONT_FALLBACK §7 记录精确边界
+  （新增需自写 sbix 图片类型解析 + 有界解码器/尺寸像素预算），继续回落单色。
+- 本地验证：`cargo test --release --offline --locked -p xtervo-render-wgpu -- --test-threads=1`
+  → lib 57 PASS（color 30，含新增 6 例）、`gpu_color_font_env` 1 PASS、
+  `gpu_images` 13 PASS + 1 ignored、`gpu_text` 38 PASS；`Cargo.lock` 无 diff；
+  generator 重跑已有 7 个 fixture 的 md5 全部保持不变并新增 3 个 fixture。
+  `cargo check --release --offline --locked -p xtervo-app --bin xtervo`
+  PASS（exit 0，仅既有告警）。未跑 2m/15m soak，不在本记录冒称完成长测。
+
 ## 1. 今天的真实边界
 
 现有 GPU 文字路径（`crates/render-wgpu/src/text.rs`）按 **cell.text 逐字符**：

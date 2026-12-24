@@ -98,13 +98,32 @@ TextBatch cells
   graphs** and bounded **OpenType `SVG ` table** documents (shared CPU/GPU
   rasterizer; shared SVG documents render the requested `glyph<ID>` with
   `<use>` semantics), and **CBDT/CBLC/sbix PNG color bitmaps** (GPU via swash
-  `scale_color_bitmap`; CPU keeps its ttf-parser/png path). SVG `<image>`
-  supports only bounded embedded `data:image/{png,jpeg,jpg,gif,webp};base64,...`
-  payloads (64 KiB decoded per image, 128 KiB decoded across `<use>` expansion,
-  64 images, dimensions ≤65536 and total image pixels within the existing 8M
-  budget); external/relative/file/HTTP hrefs, `data:image/svg+xml`, malformed
-  base64, oversized payloads and `<text>` are still rejected before usvg builds
-  the tree. Color candidates
+  `scale_color_bitmap`; CPU keeps its ttf-parser/png path). COLR v1 radial
+  gradients handle negative normalized `r0`/`r1` per the spec note: Pad
+  truncates the color line at radius 0 with an interpolated stop, Repeat/Reflect
+  shift the circles by whole periods to the positive side, and equal negative
+  radii draw nothing. Variation coordinates use the default instance
+  (`LocationRef::default()` normalized zeros); arbitrary non-default axis
+  instances are not selectable and remain unsupported (no UI/API/cache key).
+  SVG `<image>` supports only bounded embedded
+  `data:image/{png,jpeg,jpg,gif,webp};base64,...` payloads (64 KiB decoded per
+  image, 128 KiB decoded across `<use>` expansion, 64 images, dimensions ≤65536
+  and total image pixels within the existing 8M budget); external/relative/
+  file/HTTP hrefs, `data:image/svg+xml`, malformed base64, oversized payloads
+  and mixed text+image documents are rejected before usvg builds the tree.
+  Plain SVG `<text>`/`<tspan>` is supported with strict XML/render-tree bounds:
+  at most 256 text characters (after `<use>` expansion), 64 text elements and
+  512 laid-out glyphs; finite coordinates/attributes ≤65536 (including inherited
+  text attributes and inline-style length properties); no `<textPath>`, `<tref>`,
+  `<altGlyph>`, nested non-tspan elements, external hrefs, CSS `@import`/
+  `@font-face` or non-`#id` `url(...)`. Text uses resvg's `text` feature with
+  `system-fonts` disabled: only the single terminal mono font resolved by
+  `discover_font_path()` (bounded to 16 MiB) is loaded into an in-memory fontdb,
+  and a text document fails closed to monochrome before usvg tree building if
+  that font is unavailable. Non-PNG sbix JPEG/TIFF bitmaps remain unsupported:
+  swash only decodes PNG strikes and ttf-parser 0.25.1 returns `None` for
+  non-PNG sbix graphic types, so no bounded JPEG/TIFF decode path exists yet.
+  Color candidates
   follow the CPU order: primary face, `XTERVO_COLOR_FONT` override (color-capable
   fonts only; missing/non-color paths skipped safely), `XTERVO_FALLBACK_FONTS`,
   then built-in Noto color emoji paths. `GpuTextRenderer::color_font_candidates()`
@@ -290,3 +309,10 @@ Environment notes:
   behind `XTERVO_GPU_LIGATURES=1`, no combining marks or color glyphs. See
   [`docs/WGPU_TEXT_ATLAS_PROTOTYPE.md`](../../docs/archive/WGPU_TEXT_ATLAS_PROTOTYPE.md)
   for the full report and evidence.
+- **Color glyph edge limits**: SVG `<text>/<tspan>` is bounded plain text only
+  (no textPath/tref/altGlyph, no mixed text+image documents, no external/system
+  fonts), COLR v1 variation instances are default-instance only, and non-PNG
+  sbix JPEG/TIFF bitmaps are unsupported (PNG strikes only; CPU additionally
+  handles premultiplied BGRA32 CBDT/EBDT). See
+  [`docs/FONT_FALLBACK.md`](../../docs/FONT_FALLBACK.md) §7 for the complete
+  resource-bound and fallback contract.

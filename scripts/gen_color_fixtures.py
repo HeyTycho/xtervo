@@ -29,6 +29,18 @@ Outputs (under crates/render-wgpu/tests/fixtures/):
     canvas (passes at 512px canvas, rejected at 1024px).
   - colr-v1-oversized-test.ttf: COLR v1 paint graph whose raw bytes are tiny
     but whose expanded traversal is 87381 nodes (4-way LayerList DAG, depth 8).
+  - colr-v1-neg-radial-test.ttf: COLR v1 radial gradients whose color-line
+    normalization extrapolates a negative start radius (U+1F620), negative end
+    radius (U+1F621), both negative (U+1F622), and a non-concentric negative
+    start radius (U+1F623). Exercises truncation at radius 0.
+  - colr-v1-var-test.ttf: variable COLR v1 fixture with one `fvar` wght axis
+    (400..700, default 400) and PaintVarSolid on U+1F600: palette 0 red with
+    base alpha 1.0 and a variation delta making alpha 0 at wght=700. Default
+    instance (normalized location 0) must ignore the delta.
+  - svg-text-test.ttf: bounded plain `<text>`/`<tspan>` document (U+1F620) plus
+    abuse documents: `<textPath>` (U+1F621), >MAX_SVG_TEXT_CHARS characters
+    (U+1F622), huge x coordinate (U+1F623), CSS @import (U+1F624) and huge
+    textLength (U+1F625).
   - svg-image-test.ttf: OpenType `SVG ` table with bounded embedded raster
     images (`data:image/...;base64,...`) plus abuse documents. New empty glyphs
     are appended to colr-v0-test.ttf (gid 7+); mappings start at U+1F610:
@@ -327,6 +339,96 @@ def colr_v1_oversized_table():
     return bytes(header + base_list + layer_list + clip_list)
 
 
+def colr_v1_paints_table(paints, item_variation_store=None):
+    """COLR v1 table with BaseGlyphPaintRecords -> raw paint blobs.
+
+    `paints` maps base glyph id -> paint graph bytes. `item_variation_store` is
+    an optional raw ItemVariationStore appended after the ClipList.
+    """
+    gids = sorted(paints)
+    base_list = bytearray(struct.pack(">I", len(gids)))
+    base_list += b"\x00" * (6 * len(gids))
+    for i, gid in enumerate(gids):
+        blob = paints[gid]
+        paint_off = len(base_list)
+        struct.pack_into(">HI", base_list, 4 + i * 6, gid, paint_off)
+        base_list += blob
+
+    layer_list = struct.pack(">I", 0)
+    clip_list = struct.pack(">B", 1) + struct.pack(">I", 0)
+    header_len = 34
+    base_off = header_len
+    layer_off = base_off + len(base_list)
+    clip_off = layer_off + len(layer_list)
+    ivs_off = 0
+    body = bytearray()
+    if item_variation_store is not None:
+        ivs_off = clip_off + len(clip_list)
+        body += item_variation_store
+    header = bytearray()
+    header += struct.pack(">HH", 1, 0)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">H", 0)
+    header += struct.pack(">I", base_off)
+    header += struct.pack(">I", layer_off)
+    header += struct.pack(">I", clip_off)
+    header += struct.pack(">I", 0)
+    header += struct.pack(">I", ivs_off)
+    assert len(header) == header_len
+    return bytes(header + base_list + layer_list + clip_list + body)
+
+
+def var_solid(palette, alpha, var_index_base):
+    # PaintVarSolid: format=3, paletteIndex u16, alpha F2Dot14, varIndexBase u32.
+    return (
+        struct.pack(">B", 3)
+        + struct.pack(">H", palette)
+        + f2dot14(alpha)
+        + struct.pack(">I", var_index_base)
+    )
+
+
+def fvar_wght_table():
+    # One wght axis, 400..700 with default 400 (Fixed 16.16 values).
+    axis = (
+        b"wght"
+        + struct.pack(">iii", 400 << 16, 400 << 16, 700 << 16)
+        + struct.pack(">HH", 0, 1)
+    )
+    assert len(axis) == 20
+    header = struct.pack(">HHHHHHHH", 1, 0, 16, 2, 1, 20, 0, 0)
+    assert len(header) == 16
+    return header + axis
+
+
+def item_variation_store_wght_alpha_delta():
+    """ItemVariationStore: one wght region, one delta set changing alpha by -1.0.
+
+    Region axes: start 0.0, peak 1.0, end 1.0. Delta set 0 is a single signed
+    16-bit F2Dot14 delta of -16384 (alpha -1.0 at normalized wght=1.0).
+    """
+    region_list = (
+        struct.pack(">HH", 1, 1) + struct.pack(">hhh", 0, F2DOT14_ONE, F2DOT14_ONE)
+    )
+    item_data = (
+        struct.pack(">HHH", 1, 1, 1)
+        + struct.pack(">H", 0)
+        + struct.pack(">h", -16384)
+    )
+    header_len = 12
+    region_off = header_len
+    data_off = region_off + len(region_list)
+    header = (
+        struct.pack(">H", 1)
+        + struct.pack(">I", region_off)
+        + struct.pack(">H", 1)
+        + struct.pack(">I", data_off)
+    )
+    assert len(header) == header_len
+    return header + region_list + item_data
+
+
 def add_emoji_cmap(font, mapping):
     # Only the format 12 subtable can carry supplementary-plane emoji code points.
     found = False
@@ -409,6 +511,9 @@ FIXTURE_MODIFIED = {
     "svg-budget-test.ttf": 3880117771,
     "svg-image-test.ttf": 3880120000,
     "colr-v1-oversized-test.ttf": 3880110076,
+    "colr-v1-neg-radial-test.ttf": 3880125000,
+    "colr-v1-var-test.ttf": 3880125000,
+    "svg-text-test.ttf": 3880125000,
 }
 
 
@@ -863,6 +968,159 @@ def main():
     out_oversized = os.path.join(FIXTURES, "colr-v1-oversized-test.ttf")
     save_fixture(font, out_oversized)
 
+    # --- COLR v1 negative-radius radial gradient fixture ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    neg_names = ["neg_r0", "neg_r1", "neg_both", "neg_tip"]
+    neg_gids = add_extra_glyphs(font, neg_names, 0x1F620)
+    neg_paints = {
+        # Stops -1..1 normalized onto circles 100..300 -> projected r0 = -100.
+        neg_gids["neg_r0"]: paint_glyph(
+            GLYPH["dot"],
+            radial_gradient(
+                (500, 500), 100, (500, 500), 300,
+                [(-1.0, 0, 1.0), (1.0, 1, 1.0)],
+            ),
+        ),
+        # Stops 0..1.5 normalized onto circles 300..0 -> projected r1 = -150.
+        neg_gids["neg_r1"]: paint_glyph(
+            GLYPH["dot"],
+            radial_gradient(
+                (500, 500), 300, (500, 500), 0,
+                [(0.0, 0, 1.0), (1.5, 1, 1.0)],
+            ),
+        ),
+        # Stops -1..-0.5 normalized onto circles 50..200 -> r0=-100, r1=-25.
+        neg_gids["neg_both"]: paint_glyph(
+            GLYPH["dot"],
+            radial_gradient(
+                (500, 500), 50, (500, 500), 200,
+                [(-1.0, 0, 1.0), (-0.5, 1, 1.0)],
+            ),
+        ),
+        # Non-concentric circles, projected start radius -150 at tip (375,500).
+        neg_gids["neg_tip"]: paint_glyph(
+            GLYPH["dot"],
+            radial_gradient(
+                (300, 500), 50, (500, 500), 250,
+                [(-1.0, 0, 1.0), (1.0, 1, 1.0)],
+            ),
+        ),
+    }
+    font["COLR"] = RawTable("COLR", colr_v1_paints_table(neg_paints))
+    out_neg = os.path.join(FIXTURES, "colr-v1-neg-radial-test.ttf")
+    save_fixture(font, out_neg)
+
+    # --- Variable COLR v1 default-instance fixture ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    font["fvar"] = RawTable("fvar", fvar_wght_table())
+    var_paints = {
+        GLYPH["emoji"]: paint_glyph(
+            GLYPH["dot"], var_solid(0, 1.0, 0)
+        ),
+    }
+    font["COLR"] = RawTable(
+        "COLR",
+        colr_v1_paints_table(
+            var_paints,
+            item_variation_store=item_variation_store_wght_alpha_delta(),
+        ),
+    )
+    out_var = os.path.join(FIXTURES, "colr-v1-var-test.ttf")
+    save_fixture(font, out_var)
+
+    # --- SVG text fixture (plain text/tspan + abuse documents) ---
+    font = TTFont(BASE)
+    del font["COLR"]
+    del font["CPAL"]
+    text_names = [
+        "text_basic",
+        "text_path",
+        "text_many",
+        "text_huge_x",
+        "text_css_import",
+        "text_huge_len",
+        "text_external_href",
+    ]
+    text_gids = add_extra_glyphs(font, text_names, 0x1F620)
+    text_basic_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<text x="2" y="80" font-size="60" fill="#00ff00">M'
+        '<tspan fill="#ff0000">M</tspan></text>'
+        "</svg>"
+    ).encode("ascii")
+    text_path_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs><path id="p" d="M0,50 L100,50"/></defs>'
+        '<text x="0" y="50" font-size="20" fill="#00ff00">'
+        '<textPath href="#p">M</textPath></text>'
+        "</svg>"
+    ).encode("ascii")
+    text_many_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<text x="0" y="50" font-size="5" fill="#00ff00">'
+        + "M" * 300
+        + "</text></svg>"
+    ).encode("ascii")
+    text_huge_x_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<text x="100000000" y="50" font-size="20" fill="#00ff00">M</text>'
+        "</svg>"
+    ).encode("ascii")
+    text_css_import_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<defs><style>@import url("https://example.com/a.css");</style></defs>'
+        '<text x="10" y="50" font-size="20" fill="#00ff00">M</text>'
+        "</svg>"
+    ).encode("ascii")
+    text_huge_len_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<text x="10" y="50" font-size="20" textLength="100000000" '
+        'fill="#00ff00">M</text>'
+        "</svg>"
+    ).encode("ascii")
+    text_external_href_doc = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" '
+        'viewBox="0 0 100 100">'
+        '<use href="https://example.com/a.svg#glyph"/>'
+        '<text x="10" y="50" font-size="20" fill="#00ff00">M</text>'
+        "</svg>"
+    ).encode("ascii")
+    text_docs = [
+        (text_gids["text_basic"], text_gids["text_basic"], text_basic_doc),
+        (text_gids["text_path"], text_gids["text_path"], text_path_doc),
+        (text_gids["text_many"], text_gids["text_many"], text_many_doc),
+        (text_gids["text_huge_x"], text_gids["text_huge_x"], text_huge_x_doc),
+        (
+            text_gids["text_css_import"],
+            text_gids["text_css_import"],
+            text_css_import_doc,
+        ),
+        (
+            text_gids["text_huge_len"],
+            text_gids["text_huge_len"],
+            text_huge_len_doc,
+        ),
+        (
+            text_gids["text_external_href"],
+            text_gids["text_external_href"],
+            text_external_href_doc,
+        ),
+    ]
+    font["SVG "] = RawTable("SVG ", svg_table(text_docs))
+    # fontdb requires a PostScript name (name ID 6) to accept a face.
+    font["name"].setName("XtervoColrTest-Regular", 6, 3, 1, 0x409)
+    font["name"].setName("XtervoColrTest-Regular", 6, 1, 0, 0)
+    out_text = os.path.join(FIXTURES, "svg-text-test.ttf")
+    save_fixture(font, out_text)
+
     print(f"wrote {out_colr} ({os.path.getsize(out_colr)} bytes)")
     print(f"wrote {out_svg} ({os.path.getsize(out_svg)} bytes)")
     print(f"wrote {out_shared} ({os.path.getsize(out_shared)} bytes)")
@@ -870,6 +1128,9 @@ def main():
     print(f"wrote {out_budget} ({os.path.getsize(out_budget)} bytes)")
     print(f"wrote {out_image} ({os.path.getsize(out_image)} bytes)")
     print(f"wrote {out_oversized} ({os.path.getsize(out_oversized)} bytes)")
+    print(f"wrote {out_neg} ({os.path.getsize(out_neg)} bytes)")
+    print(f"wrote {out_var} ({os.path.getsize(out_var)} bytes)")
+    print(f"wrote {out_text} ({os.path.getsize(out_text)} bytes)")
 
 
 if __name__ == "__main__":
