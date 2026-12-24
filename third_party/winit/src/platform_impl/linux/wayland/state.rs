@@ -24,6 +24,7 @@ use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
 use sctk::subcompositor::SubcompositorState;
 
+use crate::platform_impl::wayland::clipboard::WinitClipboardShared;
 use crate::platform_impl::wayland::dnd::{DndCompletion, WinitDndShared};
 use crate::platform_impl::wayland::event_loop::sink::EventSink;
 use crate::platform_impl::wayland::output::MonitorHandle;
@@ -117,6 +118,9 @@ pub struct WinitState {
     /// Shared Wayland drag-and-drop bridge state.
     pub(crate) dnd: Arc<WinitDndShared>,
 
+    /// Shared native Wayland clipboard / primary selection bridge state.
+    pub(crate) clipboard: Arc<WinitClipboardShared>,
+
     /// Connection handle for flushing DnD protocol requests from the UI thread.
     pub(crate) connection: Option<Connection>,
 
@@ -168,6 +172,13 @@ impl WinitState {
             )
             .map_err(|error| WaylandError::Calloop(error.error))?;
         let dnd = WinitDndShared::new(globals, queue_handle, &seat_list, dnd_completion_tx);
+        let clipboard = WinitClipboardShared::new(
+            globals,
+            queue_handle,
+            &seat_list,
+            dnd.manager(),
+            dnd.data_devices_by_seat(),
+        );
 
         let (viewporter_state, fractional_scaling_manager) =
             if let Ok(fsm) = FractionalScalingManager::new(globals, queue_handle) {
@@ -211,6 +222,7 @@ impl WinitState {
             monitors: Arc::new(Mutex::new(monitors)),
             events_sink: EventSink::new(),
             dnd,
+            clipboard,
             connection: None,
             loop_handle,
             // Make it true by default.

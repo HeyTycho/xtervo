@@ -56,6 +56,7 @@ mod tabby_import;
 #[cfg(test)]
 mod test_support;
 mod themes;
+mod wayland_clipboard;
 mod wayland_dnd;
 // Transport 数据面/权限骨架（ACT-052 F3/F4）：纯函数与门禁数据结构，
 // 产品启用流程尚未接它；接线前保持显式 allow(dead_code)。
@@ -78,6 +79,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use slint::winit_030::winit::platform::wayland::clipboard::ClipboardKind;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{Model, ModelRc, VecModel};
 use x11rb::connection::Connection;
@@ -3099,28 +3101,51 @@ fn resolve_plugin_approval(st: &mut AppState, allow: bool) {
             );
             plugin_v3::HostOutcome::Ok(serde_json::json!({}))
         }
-        "clipboard.read" => match with_clipboard(st, |clipboard| clipboard.get_text()) {
-            Some(Ok(text)) => {
-                let text = plugin_v3::sanitize_text(&text, plugin_v3::MAX_CLIPBOARD_CHARS);
-                plugin_v3::HostOutcome::Ok(serde_json::json!({ "text": text }))
+        "clipboard.read" => {
+            if platform::backend() == platform::UiBackend::Wayland {
+                match wayland_clipboard::plugin_get_text(st) {
+                    Ok(text) => {
+                        let text = plugin_v3::sanitize_text(&text, plugin_v3::MAX_CLIPBOARD_CHARS);
+                        plugin_v3::HostOutcome::Ok(serde_json::json!({ "text": text }))
+                    }
+                    Err(error) => {
+                        plugin_v3::HostOutcome::Unavailable(format!("读取剪贴板失败: {error}"))
+                    }
+                }
+            } else {
+                match with_clipboard(st, |clipboard| clipboard.get_text()) {
+                    Some(Ok(text)) => {
+                        let text = plugin_v3::sanitize_text(&text, plugin_v3::MAX_CLIPBOARD_CHARS);
+                        plugin_v3::HostOutcome::Ok(serde_json::json!({ "text": text }))
+                    }
+                    Some(Err(error)) => {
+                        plugin_v3::HostOutcome::Unavailable(format!("读取剪贴板失败: {error}"))
+                    }
+                    None => plugin_v3::HostOutcome::Unavailable("剪贴板不可用".to_string()),
+                }
             }
-            Some(Err(error)) => {
-                plugin_v3::HostOutcome::Unavailable(format!("读取剪贴板失败: {error}"))
-            }
-            None => plugin_v3::HostOutcome::Unavailable("剪贴板不可用".to_string()),
-        },
+        }
         "clipboard.write" => {
             let text = params
                 .get("text")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            match with_clipboard(st, |clipboard| clipboard.set_text(text)) {
-                Some(Ok(())) => plugin_v3::HostOutcome::Ok(serde_json::json!({})),
-                Some(Err(error)) => {
-                    plugin_v3::HostOutcome::Unavailable(format!("写入剪贴板失败: {error}"))
+            if platform::backend() == platform::UiBackend::Wayland {
+                match wayland_clipboard::plugin_set_text(st, &text) {
+                    Ok(()) => plugin_v3::HostOutcome::Ok(serde_json::json!({})),
+                    Err(error) => {
+                        plugin_v3::HostOutcome::Unavailable(format!("写入剪贴板失败: {error}"))
+                    }
                 }
-                None => plugin_v3::HostOutcome::Unavailable("剪贴板不可用".to_string()),
+            } else {
+                match with_clipboard(st, |clipboard| clipboard.set_text(text)) {
+                    Some(Ok(())) => plugin_v3::HostOutcome::Ok(serde_json::json!({})),
+                    Some(Err(error)) => {
+                        plugin_v3::HostOutcome::Unavailable(format!("写入剪贴板失败: {error}"))
+                    }
+                    None => plugin_v3::HostOutcome::Unavailable("剪贴板不可用".to_string()),
+                }
             }
         }
         other => plugin_v3::HostOutcome::Error(format!("不支持的授权请求 {other}")),
@@ -15927,11 +15952,26 @@ fn with_clipboard<R>(st: &mut AppState, f: impl FnOnce(&mut arboard::Clipboard) 
     st.clipboard.as_mut().map(f)
 }
 
-/// 写系统剪贴板；保留原有日志格式（soak 统计依赖 `[clipboard] 复制`）。
-/// 返回可读错误给 Help 页等需要展示成功/失败状态的调用方。
-fn set_clipboard_checked(st: &mut AppState, text: &str) -> Result<(), String> {
-    // 只记长度：复制内容可能是密码/token，不能进 stderr/诊断包。
-    eprintln!("[clipboard] 复制 {} 字节", text.len());
+fn log_wayland_native_resolution(
+    resolution: wayland_clipboard::ResolveKind,
+    kind: ClipboardKind,
+    op: &str,
+    reason: Option<String>,
+) {
+    match resolution {
+        wayland_clipboard::ResolveKind::Native => {
+            wayland_clipboard::log_native_used_once(kind, op)
+        }
+        wayland_clipboard::ResolveKind::Fallback => {
+            wayland_clipboard::log_native_failed_once(
+                reason.as_deref().unwrap_or("native unavailable"),
+            )
+        }
+        wayland_clipboard::ResolveKind::Legacy => {}
+    }
+}
+
+fn arboard_set_text_checked(st: &mut AppState, text: &str) -> Result<(), String> {
     match with_clipboard(st, |cb| cb.set_text(text.to_string())) {
         Some(Ok(())) => Ok(()),
         Some(Err(e)) => {
@@ -15946,6 +15986,22 @@ fn set_clipboard_checked(st: &mut AppState, text: &str) -> Result<(), String> {
     }
 }
 
+/// 写系统剪贴板；保留原有日志格式（soak 统计依赖 `[clipboard] 复制`）。
+/// 返回可读错误给 Help 页等需要展示成功/失败状态的调用方。
+fn set_clipboard_checked(st: &mut AppState, text: &str) -> Result<(), String> {
+    // 只记长度：复制内容可能是密码/token，不能进 stderr/诊断包。
+    eprintln!("[clipboard] 复制 {} 字节", text.len());
+    let call = wayland_clipboard::try_set_text(st, ClipboardKind::Clipboard, text);
+    let reason = call.failure_reason().map(str::to_string);
+    let (result, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |_| Ok(()),
+        || arboard_set_text_checked(st, text),
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Clipboard, "set", reason);
+    result
+}
+
 fn set_clipboard(st: &mut AppState, text: &str) {
     if let Err(e) = set_clipboard_checked(st, text) {
         eprintln!("[clipboard] 写入失败: {e}");
@@ -15953,7 +16009,15 @@ fn set_clipboard(st: &mut AppState, text: &str) {
 }
 
 fn get_clipboard(st: &mut AppState) -> Option<String> {
-    with_clipboard(st, |cb| cb.get_text().ok()).flatten()
+    let call = wayland_clipboard::try_get_text(st, ClipboardKind::Clipboard);
+    let reason = call.failure_reason().map(str::to_string);
+    let (value, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |text| text,
+        || with_clipboard(st, |cb| cb.get_text().ok()).flatten(),
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Clipboard, "get", reason);
+    value
 }
 
 /// 剪贴板里的图像 → 临时 PNG 文件路径。
@@ -16084,6 +16148,9 @@ fn get_primary_image(st: &mut AppState) -> Option<arboard::ImageData> {
 
 /// 有图片就粘贴图片路径；返回 false 表示剪贴板没有图片。
 fn paste_clipboard_image(st: &mut AppState, primary: bool) -> bool {
+    if platform::backend() == platform::UiBackend::Wayland {
+        wayland_clipboard::log_image_limitation_once();
+    }
     let image = if primary {
         get_primary_image(st)
     } else {
@@ -16108,57 +16175,103 @@ fn paste_clipboard_image(st: &mut AppState, primary: bool) -> bool {
     }
 }
 
-/// 写 X11 PRIMARY（中键粘贴）。arboard 的 Linux 扩展 API 不需要 Wayland data-control。
+/// 写 PRIMARY（中键粘贴）：Wayland 原生优先，失败回退 arboard/XWayland。
 fn set_primary(st: &mut AppState, text: &str) {
     use arboard::{LinuxClipboardKind, SetExtLinux};
     eprintln!("[clipboard] PRIMARY 写入 {} 字节", text.len());
-    match with_clipboard(st, |cb| {
-        cb.set()
-            .clipboard(LinuxClipboardKind::Primary)
-            .text(text.to_string())
-    }) {
-        Some(Ok(())) => {}
-        Some(Err(e)) => eprintln!("[clipboard] PRIMARY 写入失败: {e}"),
-        None => {
-            platform::log_clipboard_unavailable_once();
-            eprintln!("[clipboard] 不可用");
-        }
-    }
+    let call = wayland_clipboard::try_set_text(st, ClipboardKind::Primary, text);
+    let reason = call.failure_reason().map(str::to_string);
+    let (result, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |_| Ok::<(), String>(()),
+        || match with_clipboard(st, |cb| {
+            cb.set()
+                .clipboard(LinuxClipboardKind::Primary)
+                .text(text.to_string())
+        }) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => {
+                eprintln!("[clipboard] PRIMARY 写入失败: {e}");
+                Err(format!("PRIMARY write failed: {e}"))
+            }
+            None => {
+                platform::log_clipboard_unavailable_once();
+                eprintln!("[clipboard] 不可用");
+                Err("clipboard unavailable".to_string())
+            }
+        },
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Primary, "set", reason);
+    let _ = result;
 }
 
 fn get_primary(st: &mut AppState) -> Option<String> {
     use arboard::{GetExtLinux, LinuxClipboardKind};
-    with_clipboard(st, |cb| {
-        cb.get().clipboard(LinuxClipboardKind::Primary).text().ok()
-    })
-    .flatten()
+    let call = wayland_clipboard::try_get_text(st, ClipboardKind::Primary);
+    let reason = call.failure_reason().map(str::to_string);
+    let (value, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |text| text,
+        || {
+            with_clipboard(st, |cb| {
+                cb.get().clipboard(LinuxClipboardKind::Primary).text().ok()
+            })
+            .flatten()
+        },
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Primary, "get", reason);
+    value
 }
 
 fn clear_clipboard(st: &mut AppState) {
     eprintln!("[clipboard] OSC 52 清空剪贴板");
-    match with_clipboard(st, |cb| cb.clear()) {
-        Some(Ok(())) => {}
-        Some(Err(e)) => eprintln!("[clipboard] 清空失败: {e}"),
-        None => {
-            platform::log_clipboard_unavailable_once();
-            eprintln!("[clipboard] 不可用");
-        }
-    }
+    let call = wayland_clipboard::try_clear(st, ClipboardKind::Clipboard);
+    let reason = call.failure_reason().map(str::to_string);
+    let (result, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |_| Ok::<(), String>(()),
+        || match with_clipboard(st, |cb| cb.clear()) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => {
+                eprintln!("[clipboard] 清空失败: {e}");
+                Err(format!("clear failed: {e}"))
+            }
+            None => {
+                platform::log_clipboard_unavailable_once();
+                eprintln!("[clipboard] 不可用");
+                Err("clipboard unavailable".to_string())
+            }
+        },
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Clipboard, "clear", reason);
+    let _ = result;
 }
 
 fn clear_primary(st: &mut AppState) {
     use arboard::{ClearExtLinux, LinuxClipboardKind};
     eprintln!("[clipboard] OSC 52 清空 PRIMARY");
-    match with_clipboard(st, |cb| {
-        cb.clear_with().clipboard(LinuxClipboardKind::Primary)
-    }) {
-        Some(Ok(())) => {}
-        Some(Err(e)) => eprintln!("[clipboard] PRIMARY 清空失败: {e}"),
-        None => {
-            platform::log_clipboard_unavailable_once();
-            eprintln!("[clipboard] 不可用");
-        }
-    }
+    let call = wayland_clipboard::try_clear(st, ClipboardKind::Primary);
+    let reason = call.failure_reason().map(str::to_string);
+    let (result, resolution) = wayland_clipboard::resolve_native_call(
+        call,
+        |_| Ok::<(), String>(()),
+        || match with_clipboard(st, |cb| {
+            cb.clear_with().clipboard(LinuxClipboardKind::Primary)
+        }) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => {
+                eprintln!("[clipboard] PRIMARY 清空失败: {e}");
+                Err(format!("PRIMARY clear failed: {e}"))
+            }
+            None => {
+                platform::log_clipboard_unavailable_once();
+                eprintln!("[clipboard] 不可用");
+                Err("clipboard unavailable".to_string())
+            }
+        },
+    );
+    log_wayland_native_resolution(resolution, ClipboardKind::Primary, "clear", reason);
+    let _ = result;
 }
 
 /// 用户主动复制（Ctrl+Shift+C / 右键 Copy / copy-on-select）：同时写普通剪贴板

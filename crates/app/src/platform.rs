@@ -212,13 +212,16 @@ pub fn caps() -> Caps {
 }
 
 /// 剪贴板不可用时的可读解释。只在当前后端是 Wayland 时调用；X11 保持原日志。
+///
+/// 文本走 `wl_data_device`（+ 可选 primary selection 协议），不依赖
+/// ext-/wlr-data-control；图片剪贴板仍由 arboard/XWayland 承担。
 pub fn clipboard_unavailable_hint() -> &'static str {
     if has_value(&SessionFacts::from_env().display) {
-        "原生 Wayland 剪贴板需要合成器提供 ext-/wlr-data-control（当前 GNOME/Mutter 未提供），\
-         且 XWayland 回退失败"
+        "原生 Wayland 文本剪贴板 (wl_data_device) 本次不可用，且 XWayland/arboard 回退失败；\
+         图片剪贴板仍需 arboard/XWayland（ext-/wlr-data-control 并非文本必需）"
     } else {
-        "原生 Wayland 剪贴板需要合成器提供 ext-/wlr-data-control（当前 GNOME/Mutter 未提供），\
-         也没有 DISPLAY 可回退 XWayland"
+        "原生 Wayland 文本剪贴板 (wl_data_device) 本次不可用，也没有 DISPLAY 可回退 XWayland；\
+         图片剪贴板仍需 arboard/XWayland（ext-/wlr-data-control 并非文本必需）"
     }
 }
 

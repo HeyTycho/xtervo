@@ -83,6 +83,9 @@ struct DeviceRuntime {
     device: WlDataDevice,
     drag_offer: Option<WlDataOffer>,
     pending_offer: Option<WlDataOffer>,
+    /// Current CLIPBOARD selection offer. Kept alive until a new selection
+    /// arrives (or selection is cleared), exactly like the protocol requires.
+    selection_offer: Option<WlDataOffer>,
     target: Option<TargetState>,
     last_x: f64,
     last_y: f64,
@@ -148,6 +151,7 @@ impl WinitDndShared {
                         device,
                         drag_offer: None,
                         pending_offer: None,
+                        selection_offer: None,
                         target: None,
                         last_x: 0.0,
                         last_y: 0.0,
@@ -322,6 +326,66 @@ impl WinitDndShared {
         );
         Ok(drag_id)
     }
+
+    pub(crate) fn manager(&self) -> Option<WlDataDeviceManager> {
+        self.manager.clone()
+    }
+
+    /// Clone the per-seat data device handles so the clipboard bridge can issue
+    /// `set_selection` on the same `wl_data_device` objects winit already owns.
+    pub(crate) fn data_devices_by_seat(&self) -> AHashMap<ObjectId, WlDataDevice> {
+        let devices = self.devices.lock().unwrap();
+        self.seat_devices
+            .iter()
+            .filter_map(|(seat, device_id)| {
+                devices.get(device_id).map(|dev| (seat.clone(), dev.device.clone()))
+            })
+            .collect()
+    }
+
+    /// Snapshot the active CLIPBOARD selection offer and its advertised MIMEs.
+    /// Prefers `preferred_seat` (the seat of the most recent input event).
+    pub(crate) fn current_selection_offer(
+        &self,
+        preferred_seat: Option<&ObjectId>,
+    ) -> Option<(WlDataOffer, Vec<String>)> {
+        let devices = self.devices.lock().unwrap();
+        let offers = self.offers.lock().unwrap();
+        let find = |dev: &DeviceRuntime| -> Option<(WlDataOffer, Vec<String>)> {
+            let offer = dev.selection_offer.as_ref()?;
+            let mimes = offers
+                .get(&offer.id())
+                .map(|meta| meta.mimes.clone())
+                .unwrap_or_default();
+            Some((offer.clone(), mimes))
+        };
+        if let Some(seat) = preferred_seat {
+            if let Some(device_id) = self.seat_devices.get(seat) {
+                if let Some(dev) = devices.get(device_id) {
+                    if let Some(found) = find(dev) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        devices.values().find_map(find)
+    }
+
+    /// Destroy cached CLIPBOARD selection offers after an explicit clear.
+    pub(crate) fn clear_selection_offers(&self) {
+        let mut old = Vec::new();
+        {
+            let mut devices = self.devices.lock().unwrap();
+            for dev in devices.values_mut() {
+                if let Some(offer) = dev.selection_offer.take() {
+                    old.push(offer);
+                }
+            }
+        }
+        for offer in old {
+            destroy_offer(&offer, self);
+        }
+    }
 }
 
 pub(crate) fn window_handler(state: &WinitState, window_id: WindowId) -> Option<DndHandler> {
@@ -385,7 +449,11 @@ fn fail_source_drag(shared: &WinitDndShared, drag_id: u64) -> Option<DndHandler>
     state.handler
 }
 
-fn write_pipe_bounded(fd: &OwnedFd, payload: &[u8]) -> bool {
+pub(crate) fn write_pipe_bounded_timeout(
+    fd: &OwnedFd,
+    payload: &[u8],
+    timeout: Duration,
+) -> bool {
     // The FD comes from the destination client; force non-blocking ourselves so
     // a blocking descriptor can never stall the write helper past the deadline.
     let flags = match rustix::fs::fcntl_getfl(fd.as_fd()) {
@@ -395,7 +463,7 @@ fn write_pipe_bounded(fd: &OwnedFd, payload: &[u8]) -> bool {
     if rustix::fs::fcntl_setfl(fd.as_fd(), flags).is_err() {
         return false;
     }
-    let deadline = Instant::now() + PIPE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut offset = 0usize;
     while offset < payload.len() {
         let now = Instant::now();
@@ -426,14 +494,29 @@ fn write_pipe_bounded(fd: &OwnedFd, payload: &[u8]) -> bool {
     true
 }
 
-fn read_pipe_bounded(fd: &OwnedFd) -> Result<Vec<u8>, ()> {
-    let deadline = Instant::now() + PIPE_TIMEOUT;
+fn write_pipe_bounded(fd: &OwnedFd, payload: &[u8]) -> bool {
+    write_pipe_bounded_timeout(fd, payload, PIPE_TIMEOUT)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PipeReadError {
+    Timeout,
+    TooLarge,
+    Io,
+}
+
+pub(crate) fn read_pipe_bounded_max(
+    fd: &OwnedFd,
+    max_len: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, PipeReadError> {
+    let deadline = Instant::now() + timeout;
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err(());
+            return Err(PipeReadError::Timeout);
         }
         let wait_ms = (deadline - now).as_millis().clamp(1, 100) as i32;
         let mut fds = [PollFd::from_borrowed_fd(fd.as_fd(), PollFlags::IN)];
@@ -441,37 +524,41 @@ fn read_pipe_bounded(fd: &OwnedFd) -> Result<Vec<u8>, ()> {
             Ok(0) => continue,
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
-            Err(_) => return Err(()),
+            Err(_) => return Err(PipeReadError::Io),
         }
         let revents = fds[0].revents();
         if revents.intersects(PollFlags::ERR | PollFlags::NVAL) {
-            return Err(());
+            return Err(PipeReadError::Io);
         }
         match rustix::io::read(fd.as_fd(), &mut buf) {
             Ok(0) => return Ok(data),
             Ok(n) => {
-                if data.len().saturating_add(n) > MAX_DND_PAYLOAD {
-                    return Err(());
+                if data.len().saturating_add(n) > max_len {
+                    return Err(PipeReadError::TooLarge);
                 }
                 data.extend_from_slice(&buf[..n]);
             }
             Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
-            Err(_) => return Err(()),
+            Err(_) => return Err(PipeReadError::Io),
         }
     }
+}
+
+fn read_pipe_bounded(fd: &OwnedFd) -> Result<Vec<u8>, ()> {
+    read_pipe_bounded_max(fd, MAX_DND_PAYLOAD, PIPE_TIMEOUT).map_err(|_| ())
 }
 
 fn spawn_write_payload(
     state: &WinitState,
     source: &WlDataSource,
     fd: OwnedFd,
-) {
+) -> bool {
     let info = {
         let sources = state.dnd.sources.lock().unwrap();
         sources.get(&source.id()).map(|drag| drag.payload.clone())
     };
     let Some(payload) = info else {
-        return;
+        return false;
     };
     // The write fd closes when this helper exits (success or failure). The
     // destination validates the received bytes against the exact source
@@ -481,6 +568,7 @@ fn spawn_write_payload(
         .spawn(move || {
             let _ = write_pipe_bounded(&fd, &payload);
         });
+    true
 }
 
 impl Dispatch<WlDataDeviceManager, GlobalData, WinitState> for WinitState {
@@ -704,28 +792,64 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                 }
             }
             wl_data_device::Event::Selection { id } => {
-                let (pending, drag_offer_id) = {
-                    let mut devices = state.dnd.devices.lock().unwrap();
-                    devices.get_mut(&device_id).map_or((None, None), |dev| {
-                        (
-                            dev.pending_offer.take(),
-                            dev.drag_offer.as_ref().map(Proxy::id),
-                        )
-                    })
+                let mut to_destroy: Vec<WlDataOffer> = Vec::new();
+                let mut push_unique = |offer: WlDataOffer| {
+                    if !to_destroy.iter().any(|old: &WlDataOffer| old.id() == offer.id()) {
+                        to_destroy.push(offer);
+                    }
                 };
-                let mut to_destroy = Vec::new();
-                if let Some(id) = id {
-                    if drag_offer_id.as_ref() != Some(&id.id()) {
-                        to_destroy.push(id);
+                {
+                    let mut devices = state.dnd.devices.lock().unwrap();
+                    match devices.get_mut(&device_id) {
+                        Some(dev) => {
+                            let drag_offer_id = dev.drag_offer.as_ref().map(Proxy::id);
+                            let old_selection = dev.selection_offer.take();
+                            let pending = dev.pending_offer.take();
+                            match id {
+                                Some(new_offer) => {
+                                    let new_id = new_offer.id();
+                                    if let Some(old) = old_selection {
+                                        if old.id() != new_id {
+                                            push_unique(old);
+                                        }
+                                    }
+                                    if let Some(pending) = pending {
+                                        if pending.id() != new_id
+                                            && drag_offer_id.as_ref() != Some(&pending.id())
+                                        {
+                                            push_unique(pending);
+                                        }
+                                    }
+                                    if drag_offer_id.as_ref() != Some(&new_id) {
+                                        dev.selection_offer = Some(new_offer);
+                                    }
+                                    // Never alias the active drag offer as a
+                                    // selection offer; destroying one later would
+                                    // invalidate the other. If a faulty compositor
+                                    // sends it as selection, simply ignore it.
+                                }
+                                None => {
+                                    if let Some(old) = old_selection {
+                                        if drag_offer_id.as_ref() != Some(&old.id()) {
+                                            push_unique(old);
+                                        }
+                                    }
+                                    if let Some(pending) = pending {
+                                        if drag_offer_id.as_ref() != Some(&pending.id()) {
+                                            push_unique(pending);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None => {
+                            if let Some(id) = id {
+                                push_unique(id);
+                            }
+                        }
                     }
                 }
-                if let Some(pending) = pending {
-                    if drag_offer_id.as_ref() != Some(&pending.id())
-                        && to_destroy.iter().all(|offer: &WlDataOffer| offer.id() != pending.id())
-                    {
-                        to_destroy.push(pending);
-                    }
-                }
+                // Destroy stale offers only after releasing the devices lock.
                 for offer in to_destroy {
                     destroy_offer(&offer, &state.dnd);
                 }
@@ -763,7 +887,17 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
     ) {
         match event {
             wl_data_source::Event::Send { mime_type: _, fd } => {
-                spawn_write_payload(state, source, fd);
+                let is_drag_source = state
+                    .dnd
+                    .sources
+                    .lock()
+                    .unwrap()
+                    .contains_key(&source.id());
+                if is_drag_source {
+                    let _ = spawn_write_payload(state, source, fd);
+                } else {
+                    state.clipboard.write_clipboard_source(source, fd);
+                }
             }
             wl_data_source::Event::Cancelled => {
                 if let Some(drag) = remove_source(&state.dnd, &source.id()) {
@@ -776,6 +910,8 @@ impl Dispatch<WlDataSource, (), WinitState> for WinitState {
                         DndEvent::Cancelled { drag_id: drag.drag_id }
                     };
                     emit_to(drag.handler, event);
+                } else {
+                    state.clipboard.cancel_clipboard_source(source);
                 }
             }
             wl_data_source::Event::DndFinished => {

@@ -229,3 +229,172 @@ pub mod dnd {
         }
     }
 }
+
+
+/// Minimal native Wayland CLIPBOARD / PRIMARY selection text API.
+///
+/// This uses the standard `wl_data_device` selection protocol (and
+/// `wp_primary_selection_unstable_v1` when the compositor advertises it), so
+/// it works on compositors without `ext-/wlr-data-control` (e.g. GNOME/Mutter).
+/// Only UTF-8 text is supported; callers should keep image handling on their
+/// existing X11/XWayland backend.
+pub mod clipboard {
+    use std::fmt;
+
+    use super::Window;
+
+    /// Text MIME types offered by xtervo, in preference order when reading.
+    pub const TEXT_MIME_TYPES: [&str; 3] = [
+        "text/plain;charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+    ];
+
+    /// Which selection to operate on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum ClipboardKind {
+        /// Ordinary Ctrl+C/Ctrl+V clipboard (`wl_data_device` selection).
+        Clipboard,
+        /// PRIMARY selection (`wp_primary_selection_unstable_v1`).
+        Primary,
+    }
+
+    /// Error from a native Wayland clipboard operation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ClipboardError {
+        /// Backend is not Wayland, the protocol global is unavailable, or the
+        /// window is gone.
+        Unsupported,
+        /// No recent keyboard/pointer input serial is available; Wayland
+        /// requires one for `set_selection`.
+        NoSerial,
+        /// Payload exceeds the bounded clipboard transfer limit.
+        PayloadTooLarge,
+        /// The selection owner did not finish writing within the read deadline.
+        Timeout,
+        /// The selection payload was not valid UTF-8 or was malformed.
+        InvalidData,
+        /// Reading from the selection pipe failed.
+        ReadFailed,
+        /// Flushing the Wayland connection failed.
+        Wayland,
+    }
+
+    impl fmt::Display for ClipboardError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Unsupported => write!(f, "Wayland clipboard is unavailable"),
+                Self::NoSerial => write!(f, "no recent Wayland input serial"),
+                Self::PayloadTooLarge => write!(f, "clipboard payload is too large"),
+                Self::Timeout => write!(f, "clipboard transfer timed out"),
+                Self::InvalidData => write!(f, "clipboard payload is not valid UTF-8 text"),
+                Self::ReadFailed => write!(f, "clipboard read failed"),
+                Self::Wayland => write!(f, "Wayland connection flush failed"),
+            }
+        }
+    }
+
+    impl std::error::Error for ClipboardError {}
+
+    /// Pick the preferred advertised text MIME type from `offered`.
+    ///
+    /// Exact matches against [`TEXT_MIME_TYPES`] win in the declared order;
+    /// an ASCII case-insensitive fallback handles clients that advertise e.g.
+    /// `text/plain;charset=UTF-8`, while returning the original advertised
+    /// string (which is what must be sent in `wl_data_offer.receive`).
+    pub fn preferred_text_mime(offered: &[String]) -> Option<&str> {
+        for want in TEXT_MIME_TYPES {
+            if let Some(mime) = offered.iter().find(|mime| mime.as_str() == want) {
+                return Some(mime.as_str());
+            }
+        }
+        for want in TEXT_MIME_TYPES {
+            if let Some(mime) =
+                offered.iter().find(|mime| mime.eq_ignore_ascii_case(want))
+            {
+                return Some(mime.as_str());
+            }
+        }
+        None
+    }
+
+    /// Additional native Wayland clipboard methods on [`Window`].
+    pub trait WindowExtWaylandClipboard {
+        /// Offer `text` as the selected clipboard/primary source. The source is
+        /// kept alive until replaced or cancelled by the compositor.
+        fn set_text(&self, kind: ClipboardKind, text: &str) -> Result<(), ClipboardError>;
+        /// Read the current selection as UTF-8 text.
+        ///
+        /// `Ok(None)` means there is no selection or it offers no text MIME.
+        /// Reads are bounded in both payload size and wall-clock time.
+        fn get_text(&self, kind: ClipboardKind) -> Result<Option<String>, ClipboardError>;
+        /// Clear the selection (also requires a recent input serial).
+        fn clear(&self, kind: ClipboardKind) -> Result<(), ClipboardError>;
+    }
+
+    impl WindowExtWaylandClipboard for Window {
+        fn set_text(&self, kind: ClipboardKind, text: &str) -> Result<(), ClipboardError> {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                return window.set_clipboard_text(kind, text);
+            }
+            let _ = (kind, text);
+            Err(ClipboardError::Unsupported)
+        }
+
+        fn get_text(&self, kind: ClipboardKind) -> Result<Option<String>, ClipboardError> {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                return window.get_clipboard_text(kind);
+            }
+            let _ = kind;
+            Err(ClipboardError::Unsupported)
+        }
+
+        fn clear(&self, kind: ClipboardKind) -> Result<(), ClipboardError> {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                return window.clear_clipboard(kind);
+            }
+            let _ = kind;
+            Err(ClipboardError::Unsupported)
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::clipboard::{preferred_text_mime, TEXT_MIME_TYPES};
+
+    #[test]
+    fn preferred_text_mime_follows_priority() {
+        let all = vec![
+            "text/plain".to_string(),
+            "UTF8_STRING".to_string(),
+            "text/plain;charset=utf-8".to_string(),
+        ];
+        assert_eq!(preferred_text_mime(&all), Some("text/plain;charset=utf-8"));
+        assert_eq!(TEXT_MIME_TYPES[0], "text/plain;charset=utf-8");
+        let two = vec!["text/plain".to_string(), "UTF8_STRING".to_string()];
+        assert_eq!(preferred_text_mime(&two), Some("UTF8_STRING"));
+        let one = vec!["text/plain".to_string()];
+        assert_eq!(preferred_text_mime(&one), Some("text/plain"));
+    }
+
+    #[test]
+    fn preferred_text_mime_accepts_case_variant_and_rejects_other_types() {
+        let variant = vec!["text/plain;charset=UTF-8".to_string()];
+        assert_eq!(
+            preferred_text_mime(&variant),
+            Some("text/plain;charset=UTF-8")
+        );
+        let non_text = vec![
+            "text/html".to_string(),
+            "image/png".to_string(),
+            "text/plain;charset=utf-16".to_string(),
+            "application/x-xtervo-tab-drag-v1".to_string(),
+        ];
+        assert_eq!(preferred_text_mime(&non_text), None);
+        assert_eq!(preferred_text_mime(&[]), None);
+    }
+}

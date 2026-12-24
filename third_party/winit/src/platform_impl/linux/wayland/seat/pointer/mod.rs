@@ -63,6 +63,14 @@ impl PointerHandler for WinitState {
         let device_id = crate::event::DeviceId(crate::platform_impl::DeviceId::Wayland(DeviceId));
 
         for event in events {
+            match &event.kind {
+                PointerEventKind::Enter { serial }
+                | PointerEventKind::Press { serial, .. }
+                | PointerEventKind::Release { serial, .. } => {
+                    self.clipboard.note_pointer_serial(seat, *serial);
+                }
+                _ => {}
+            }
             let surface = &event.surface;
 
             // The parent surface.

@@ -20,6 +20,7 @@ use crate::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
 use crate::event::{Ime, WindowEvent};
 use crate::event_loop::AsyncRequestSerial;
+use crate::platform::wayland::clipboard::ClipboardKind;
 use crate::platform::wayland::dnd::{DndHandler, StartDragError};
 use crate::platform_impl::{
     Fullscreen, MonitorHandle as PlatformMonitorHandle, OsError, PlatformIcon,
@@ -29,6 +30,7 @@ use crate::window::{
     WindowAttributes, WindowButtons, WindowLevel,
 };
 
+use super::clipboard::WinitClipboardShared;
 use super::dnd::WinitDndShared;
 use super::event_loop::sink::EventSink;
 use super::output::MonitorHandle;
@@ -84,6 +86,9 @@ pub struct Window {
 
     /// Shared Wayland DnD bridge state.
     dnd: Arc<WinitDndShared>,
+
+    /// Shared native Wayland clipboard / primary selection bridge state.
+    clipboard: Arc<WinitClipboardShared>,
 }
 
 impl Window {
@@ -97,6 +102,7 @@ impl Window {
         let monitors = state.monitors.clone();
         let connection = event_loop_window_target.connection.clone();
         let dnd = state.dnd.clone();
+        let clipboard = state.clipboard.clone();
 
         let surface = state.compositor_state.create_surface(&queue_handle);
         let compositor = state.compositor_state.clone();
@@ -244,6 +250,7 @@ impl Window {
             window_events_sink,
             connection,
             dnd,
+            clipboard,
         })
     }
 
@@ -271,6 +278,30 @@ impl Window {
         self.connection.flush().map_err(|_| StartDragError::Wayland)?;
         self.event_loop_awakener.ping();
         Ok(drag_id)
+    }
+
+    pub(crate) fn set_clipboard_text(
+        &self,
+        kind: ClipboardKind,
+        text: &str,
+    ) -> Result<(), crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard
+            .set_text(kind, &self.queue_handle, text, &self.connection)
+    }
+
+    pub(crate) fn get_clipboard_text(
+        &self,
+        kind: ClipboardKind,
+    ) -> Result<Option<String>, crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard
+            .get_text(kind, &self.dnd, &self.connection)
+    }
+
+    pub(crate) fn clear_clipboard(
+        &self,
+        kind: ClipboardKind,
+    ) -> Result<(), crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard.clear(kind, &self.dnd, &self.connection)
     }
 
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
