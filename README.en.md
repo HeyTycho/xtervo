@@ -355,8 +355,9 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 - Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
   winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
   winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
-  does not support it (no fake hover). The visual bell does not follow the system's
-  reduced-motion setting yet.
+  does not support it (no fake hover). The visual bell respects GNOME's reduced-motion
+  setting (`org.gnome.desktop.interface enable-animations`); other desktops default to
+  animating.
 - Window position/size: X11 is managed by the app layer; native Wayland does not allow
   clients to set global positions, so `set_position` is a no-op and Quake mode is
   unavailable (startup/settings say so explicitly). Wayland session snapshots only
@@ -388,14 +389,18 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   Settings focus edges are listed in `docs/IME_MATRIX.md`; other compositors/IMEs still
   need matrix testing. More Wayland limitations and verification details are in
   `docs/WAYLAND_ADAPTATION.md`.
-- Theme following the system depends on GNOME `gsettings`; non-GNOME environments fall
-  back to `gtk-theme` / `COLORFGBG` for a one-shot detection.
-- Custom themes are still scanned at startup; editing a theme file requires a restart
-  (hot reload is not implemented).
-- Settings has no font-family/line-height controls yet. Search results focus the exact
-  control (input/switch/stepper/segmented) or scroll/highlight the row/card; the Tab
-  focus chain is implemented. Dynamic list rows still require Tab; read-only path and
-  socket rows highlight without stealing keyboard focus.
+- Theme following the system uses GNOME `gsettings monitor` when available and also
+  polls `xdg-desktop-portal` `org.freedesktop.appearance color-scheme` (cross-desktop,
+  5s interval); if neither yields a value it falls back to `gtk-theme` / `COLORFGBG`
+  one-shot detection.
+- Custom theme files in the user themes directory are hot-reloaded (2s directory poll
+  with write debounce); editing a theme file no longer requires a restart. Plugin
+  Theme Packs are refreshed with the theme registry.
+- Settings exposes font family, weight, line height, letter spacing, render scale and
+  font size controls. Search results focus the exact control
+  (input/switch/stepper/segmented) or scroll/highlight the row/card; the Tab focus
+  chain is implemented. Dynamic list rows still require Tab; read-only path and socket
+  rows highlight without stealing keyboard focus.
 - Session snapshots restore layout/geometry/title/cwd/profile association and pinned
   tabs, but not running processes. Screen/scrollback contents are off by default;
   enabling "Restore scrollback and screen" (`restore_scrollback=true`) makes a clean
