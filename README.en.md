@@ -29,6 +29,16 @@
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo demo: colored output, htop, split panes, command palette, context menu"></p>
 
+> **Upstream & attribution**: xtervo uses the upstream **Alacritty** terminal library
+> `alacritty_terminal` 0.26.1 (Apache-2.0) as its VT parsing and terminal-state core,
+> with two small local patches maintained in `vendor/alacritty_terminal` (stable RowId
+> and xterm mouse-mode reset compatibility; see
+> [`docs/ALACRITTY_ROW_ID.md`](docs/ALACRITTY_ROW_ID.md)). The Slint UI, renderer and
+> image pipeline, PTY/session management, workspaces, SSH/SFTP/Serial, profiles,
+> plugins and MCP are implemented independently by xtervo. xtervo is not a wrapper or
+> GUI fork of Alacritty, but its terminal-emulation core is built on the Alacritty
+> project; thanks to upstream and its contributors.
+
 ## Core design
 
 - **A native GPU image pipeline** — Sixel, Kitty and iTerm2 images enter the **GPU Scene**
@@ -450,7 +460,13 @@ in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and
 
 ## Acknowledgements and trademarks
 
-Interaction and product decisions were informed by Tabby and other modern terminals;
+- **Alacritty**: the terminal-emulation core uses its
+  [`alacritty_terminal`](https://github.com/alacritty/alacritty) library (Apache-2.0);
+  copyright and the full license text are in
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and
+  [`vendor/alacritty_terminal/LICENSE-APACHE`](vendor/alacritty_terminal/LICENSE-APACHE).
+  Thanks to the Alacritty project and contributors.
+- **Tabby / Terminus**: interaction and product decisions were informed by Tabby and other modern terminals;
 xtervo does not aim to replace Tabby, clone it pixel-for-pixel, or be plugin-compatible.
 xtervo is not affiliated with, sponsored by, or endorsed by the authors of Tabby /
 Terminus. “Tabby” is a trademark of its owner; it is mentioned only for feature

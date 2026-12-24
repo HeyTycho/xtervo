@@ -73,7 +73,10 @@ python3 scripts/gen_third_party_notices.py   # 需要本地 .cargo/registry
 
 ## 5. 资产与内容来源
 
-- 代码：本仓库原创实现（VT 后端使用 alacritty_terminal 作为库，非拷贝代码）。
+- 代码：除 `vendor/alacritty_terminal` 中 vendored 的上游 Alacritty 终端库
+  （`alacritty_terminal` 0.26.1，Apache-2.0，含本地补丁，许可证见
+  `vendor/alacritty_terminal/LICENSE-APACHE` 与 `THIRD_PARTY_NOTICES.md`）外，
+  本仓库代码为原创实现。
 - 字体：**不随仓库分发字体文件**，只引用系统路径（JetBrains Mono / DejaVu / Noto CJK 等），
   字体许可由系统发行版负责。
 - 配色：内置主题只包含颜色数值（Tokyo Night、Dracula、Solarized、Yaru 等社区调色板）；

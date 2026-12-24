@@ -29,6 +29,14 @@
 
 <p align="center"><img src="docs/images/demo.gif" width="860" alt="xtervo 演示：彩色输出、htop、分屏、命令面板、右键菜单"></p>
 
+> **上游与归属说明**：xtervo 的 VT 解析与终端状态核心使用上游 **Alacritty** 的
+> `alacritty_terminal` 0.26.1（Apache-2.0），并在 `vendor/alacritty_terminal` 中维护
+> 两处小补丁（稳定 RowId、xterm 鼠标模式复位兼容，见
+> [`docs/ALACRITTY_ROW_ID.md`](docs/ALACRITTY_ROW_ID.md)）。Slint 界面、渲染与
+> 图片管线、PTY/会话管理、工作区、SSH/SFTP/Serial、Profile、插件与 MCP 等为 xtervo
+> 独立实现；xtervo 不是 Alacritty GUI 的套壳或 GUI 分支，但终端模拟核心确实建立在
+> Alacritty 项目之上，感谢上游及其贡献者。
+
 ## 核心设计
 
 - **原生 GPU 图像管线** — Sixel、Kitty 与 iTerm2 协议都进入 **GPU Scene**，与文字同层
@@ -398,6 +406,10 @@ GPL-3.0-only，见 [`LICENSE`](LICENSE)；第三方组件与商标声明见
 
 ## 致谢与商标
 
-交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
+- **Alacritty**：终端模拟核心使用其 [`alacritty_terminal`](https://github.com/alacritty/alacritty) 库（Apache-2.0），
+  版权与许可证全文见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 和
+  [`vendor/alacritty_terminal/LICENSE-APACHE`](vendor/alacritty_terminal/LICENSE-APACHE)；
+  感谢 Alacritty 项目及贡献者。
+- **Tabby / Terminus**：交互和产品取舍参考过 Tabby 等现代终端；xtervo 不追求替代、像素级复刻或插件兼容。
 xtervo 与 Tabby / Terminus 的作者及项目无隶属、赞助或背书关系。“Tabby”是其权利人
 的商标，本项目仅在功能参考与互操作说明中提及；不含 Tabby 的代码或美术资源。
