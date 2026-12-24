@@ -5,7 +5,9 @@
 [`scripts/test_release_local.sh`](#本地发布验证状态2026-12-14)：覆盖 AppImage、
 离线 `install-release.sh`、Docker 干净容器 tar/.deb 生命周期与 Flatpak 元数据校验；
 Flatpak 本地 Docker 构建/运行冒烟另见 `scripts/test_flatpak_build.sh`（见
-[`packaging/flatpak/README.md`](flatpak/README.md)）。
+[`packaging/flatpak/README.md`](flatpak/README.md)）。Snap manifest 与本地静态校验
+见 [`packaging/snap/README.md`](snap/README.md)；APT 仓库生成器只生成本地目录，
+不发布/不托管（见下文 APT 仓库）。
 
 ## 产物
 
@@ -208,6 +210,12 @@ SKIP_CONTAINER=1 ./scripts/test_release_local.sh   # 无 Docker 时只跑本机/
 ./scripts/test_flatpak_build.sh
 SKIP_GUI=1 ./scripts/test_flatpak_build.sh         # 跳过 Xvfb GUI smoke
 ./scripts/build_flatpak_bundle.sh                  # 导出 dist/xtervo-<version>-x86_64.flatpak
+
+# Snap manifest 静态校验（YAML/引用文件/现有 desktop/icon/metainfo；不发布）
+./scripts/test_snap_manifest.sh
+
+# APT 仓库生成器离线测试（fixture .deb + 临时 GPG key；不联网、不上传）
+./scripts/test_apt_repo.sh
 ```
 
 `test_packaging.sh` 覆盖（断言数随 Xvfb/shellcheck 等可选环境项变化，以运行输出为准）：
@@ -228,6 +236,21 @@ SKIP_GUI=1 ./scripts/test_flatpak_build.sh         # 跳过 Xvfb GUI smoke
 发布签名/验签另有 `scripts/test_release_signing.sh`：临时 GNUPGHOME、一次性
 key、`bash -n` 全部脚本，以及 `install-release.sh` 的好签名/坏签名/缺签名/
 指纹不符/checksum-only 路径。CI job `packaging-signing` 会跑同一脚本。
+
+`scripts/test_snap_manifest.sh` 离线校验 `packaging/snap/snapcraft.yaml`：PyYAML
+结构、`name/base/confinement/grade/platforms/adopt-info`、app `xtervo` 与
+`command: bin/xtervo`/`common-id`/`desktop`、`plugin: rust` 与 `rust-channel`
+对齐 `Cargo.toml` 的 `rust-version`（1.92）、build/stage packages、引用的
+desktop/icon/AppStream/Cargo/LICENSE 等文件存在且与现有 `packaging/flatpak` 元数据
+交叉一致；`snapcraft` 缺失时明确 SKIP 真实构建（不伪造），不调用
+`snap install/upload/publish`。
+
+`scripts/test_apt_repo.sh` 离线测试 `scripts/build_apt_repo.sh`：用 `dpkg-deb`
+构造两个小 fixture `.deb`，校验 `pool/`、`Packages[.gz]` 字段/哈希、
+`Release` 的 MD5Sum/SHA1/SHA256/SHA512 与大小、`gzip -n` 确定性及固定
+`SOURCE_DATE_EPOCH` 下二次生成逐字节一致；覆盖空目录/伪造 .deb/空文件/错架构/
+重复坐标/危险 `--out` 拒绝，以及 `gpg` 可用时用临时 key 的 Release.gpg/InRelease
+验签、指纹固定、错误指纹/不存在 key fail-closed 和口令（stdin）路径。
 
 `scripts/test_release_local.sh` 是本地可复现的发布/分发冒烟（不发布、不联网下载
 release 产物、不需要账号或私钥）：
@@ -276,15 +299,19 @@ release 产物、不需要账号或私钥）：
   ... --version` 与默认字体的 Xvfb GUI smoke，并可用
   `scripts/build_flatpak_bundle.sh` 导出 `.flatpak` bundle。仍**未发布到
   Flathub**、未接 release CI/自托管 `.flatpakrepo`，真实桌面/GPU/IME/Serial
-  等待验收；Snap 未产出。AppImage 构建脚本已固定工具/runtime 并在干净容器验证，
-  但尚未上传 release（见下）。
+  等待验收。Snap manifest（`packaging/snap/snapcraft.yaml`，core24/classic/amd64）
+  与本地静态校验已就绪，但**未用 snapcraft 实际构建、未上传/发布 Snap Store**
+  （需维护者账号与 classic confinement 审核，见下）。AppImage 构建脚本已固定
+  工具/runtime 并在干净容器验证，但尚未上传 release（见下）。
 - **AUR / Homebrew**：仓库内已带 `PKGBUILD`/formula，但**尚未发布**到 AUR 或
   Homebrew tap（需要维护者账号；发布前不要对外宣称可安装）。
 - **发布签名 / 仓库元数据**：GPG detached 签名（`SHA256SUMS.asc`）和
   `install-release.sh` 固定公钥验签**已实现但默认未启用**——需要有真实的
   release signing key 并配置 GitHub secret/发布公钥，见 `docs/RELEASING.md`
-  §4.6。`.deb` 本身未用 GPG 签名，也未生成 `Release`/`Packages` 仓库元数据；
-  SHA-256 只能校验完整性，不能证明来源。
+  §4.6。`.deb` 本身未用 GPG 签名；`scripts/build_apt_repo.sh` 可在本地生成
+  `pool/`、`Packages[.gz]`、`Release` 及可选 `Release.gpg`/`InRelease`（临时 key
+  已离线验证），但**未用真实 key 签署、未托管/上传到任何公开 APT 仓库**；未启用
+  或未验证签名时 SHA-256 只能校验完整性，不能证明来源。
 - **自包含运行时**：发布二进制仍动态链接系统库（fontconfig/freetype/X11/XKB），
   不能直接拷到缺少这些库的机器；`Depends` 只覆盖 Debian/Ubuntu 系包名。
 - **跨架构**：默认按本机 `rustc` host 生成（当前 x86_64）；交叉编译需自行设置
@@ -307,9 +334,11 @@ release 产物、不需要账号或私钥）：
 
 ## 其它分发渠道
 
-`scripts/package.sh` 之外，仓库还带四条分发通道（Flatpak 本地可构建/可启动并可
-产出 `.flatpak` bundle，但尚未提交 Flathub，见下）。前两条已端到端实测，后两条
-交付可发布文件/本地 bundle，实际公开上架由维护者完成。
+`scripts/package.sh` 之外，仓库还带 Flatpak、AppImage、AUR、Homebrew、Snap、APT
+仓库生成器六条分发/仓库通道。Flatpak 本地 Docker 构建/运行已验证并可产出
+`.flatpak` bundle；AppImage 本地固定工具构建已验证；AUR/Homebrew 交付可发布文件；
+Snap 交付 manifest 与静态校验；APT 交付本地仓库生成器。**所有公开上架/上传/真实
+签名仍由维护者完成，当前均未发布。**
 
 ### 一键安装（curl | sh）
 
@@ -358,22 +387,43 @@ appimagetool 仍会打印缺少 AppImage 内 `usr/share/metainfo/xtervo.appdata.
 的非致命警告：AppImage 的 desktop id 是 `xtervo`，与 Flatpak 的
 `io.github.HeyTycho.Xtervo` 尚未统一，当前没有放入 id 不匹配的 metainfo。
 **release 尚未上传 AppImage**，它也不在 `package.sh` 生成的 `SHA256SUMS` /
-可选签名里；接入 release workflow 时需把 AppImage 构建放到 `SHA256SUMS` 生成/签名
-之前，并上传对应校验和。
+可选签名里。仍缺的外部步骤（未执行、需要 tag/Release 写权限）：
+
+1. 把 AppImage 构建加到 release workflow 的 `SHA256SUMS` 生成/签名之前，或单独
+   生成并上传 `xtervo-<ver>-x86_64.AppImage.sha256`；
+2. 把 `.AppImage` 与对应校验和上传到 GitHub Release（需要维护者 tag push /
+   Actions `contents: write`；当前本分支不 push、不发布）；
+3. 若要去掉 appimagetool 的 metainfo 警告，先统一 desktop id（`xtervo` 与
+   `io.github.HeyTycho.Xtervo`）并放入匹配 id 的 metainfo；现有 AppImage desktop
+   与通用 `packaging/xtervo.desktop` 的差异是未写 `TryExec`，`Exec`/`Icon` 等已由
+   `desktop-file-validate` 校验；本分支未改 AppImage 代码/未上传。
 
 ### AUR（`xtervo-bin`，未发布）
 
 `packaging/aur/{PKGBUILD,.SRCINFO}` 安装官方 release tarball（`options=('!strip' '!debug')`
-保证 ELF 与发布包逐字节一致）。发布前：
+保证 ELF 与发布包逐字节一致；当前固定的是已发布 0.6.1 的 URL 与 SHA-256）。
+以下外部步骤尚未执行（需要 AUR 账号、Arch/makepkg 环境）：
 
-1. 把 Maintainer 换成真实 AUR 身份；
-2. 在 Arch 上 `makepkg -si` / `namcap PKGBUILD`；
-3. `git push` 到 `aur:xtervo-bin`（当前名称未被占用）。
+1. 新版本发布后，从该 release 的 `SHA256SUMS` 取
+   `xtervo-<version>-linux-x86_64.tar.gz` 的 sha256（不要猜），更新 `PKGBUILD`
+   的 `pkgver` 与 `sha256sums`，把 `Maintainer` 换成真实 AUR 身份；
+2. 在 Arch 上 `makepkg --printsrcinfo > .SRCINFO` 重新生成 `.SRCINFO`，并跑
+   `namcap PKGBUILD`、`makepkg -si` 验证；
+3. 配置 AUR 账号 SSH key 后 `git clone ssh://aur@aur.archlinux.org/xtervo-bin.git`
+   并 push `PKGBUILD` + `.SRCINFO`（发布前在 AUR 确认名称可用；未在 Arch 上构建）。
 
 ### Homebrew（未发布 tap）
 
-`packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF）。需要先建
-`HeyTycho/homebrew-xtervo` tap，再 `brew audit --strict --online xtervo` / `brew test`。
+`packaging/homebrew/xtervo.rb` 是 Linux-only formula（release 是 ELF；当前固定
+0.6.1）。以下外部步骤尚未执行（需要 GitHub 账号与 Linux Homebrew 环境）：
+
+1. 新版本发布后，用该 release 的 `SHA256SUMS` 更新 formula 的 `url`/`version`/
+   `sha256`（不要猜校验和）；
+2. 创建 `HeyTycho/homebrew-xtervo` tap 仓库，按 Homebrew 约定把 formula 放到
+   `Formula/xtervo.rb`；
+3. 在 Linux Homebrew 上运行 `brew audit --strict --online xtervo` 与
+   `brew test xtervo`；
+4. push 到 tap 后用户才能 `brew tap HeyTycho/xtervo && brew install xtervo`。
 
 ### Flatpak（本地 Docker 构建/宿主 shell/GUI smoke 已验证，可产出 `.flatpak`，未发布 Flathub）
 
@@ -394,6 +444,113 @@ archive 固定 URL/SHA-256 并通过 `SKIA_BINARIES_URL=file://...` 供离线构
 真实桌面 Wayland/GPU/IME/SSH/Vault/Serial 验收未做。发布步骤（bundle / 自托管
 repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/README.md)。
 
+### Snap（manifest/静态校验已就绪，未构建、未发布）
+
+`packaging/snap/snapcraft.yaml` 声明 `name/app: xtervo`（`snap run xtervo`，
+`command: bin/xtervo`）、`base/build-base: core24`、`confinement: classic`、
+`platforms: amd64`、`adopt-info: xtervo`（版本从 `Cargo.toml` 读取）、
+`plugin: rust` + `rust-channel: "1.92"`（与 `Cargo.toml` 的 `rust-version` 同步）。
+desktop/AppStream/图标复用现有打包：`packaging/flatpak/io.github.HeyTycho.Xtervo.desktop`、
+`packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml`、`assets/icon.png`
+（512）与 `assets/icon-small.png`（64），通过 app 的 `common-id`/`desktop` 与
+`usr/share/metainfo`、hicolor 图标集成。runtime 库通过 `stage-packages` 提供
+（fontconfig/freetype、X11/XKB/XCB、Wayland、libGL/libEGL、libudev、DejaVu 字体），
+GPU 驱动来自宿主，无 OpenGL 时软件回退；插件/宿主 shell/Serial/SSH 依赖 classic
+confinement（终端需要启动宿主真实 shell、访问 dotfile 与设备）。
+
+本地静态校验（离线、无 sudo、不发布）：
+
+```bash
+./scripts/test_snap_manifest.sh
+```
+
+构建/本地安装步骤（**需要 snapcraft/网络/root，当前环境未安装 snapcraft，未实际
+构建或发布**；详见 [`packaging/snap/README.md`](snap/README.md)）：
+
+```bash
+# Snapcraft 只识别项目根目录 snap/snapcraft.yaml；helper 在 target/snap-build/
+# 临时组装项目（不修改受跟踪文件），再调用 snapcraft pack（不 login/upload）
+./packaging/snap/build-snap.sh -- --destructive-mode   # 或按环境用 LXD backend
+# 产出 dist/xtervo_<version>_amd64.snap
+
+# 真实本地安装/卸载需要 sudo（测试不执行）：
+sudo snap install --dangerous --classic ./dist/xtervo_<version>_amd64.snap
+snap run xtervo --version
+sudo snap remove xtervo
+```
+
+仍需外部步骤：在维护者环境真实执行 `snapcraft pack` 并验收；`snapcraft login`；
+确认 Store 名称 `xtervo`；因 classic confinement 提交 Store 审核/批准；
+`snapcraft upload --release=stable ...` 发布与填写 Store 页面；如需 CI 上传需配置
+维护者 `SNAPCRAFT_STORE_CREDENTIALS` secret（当前未接 release workflow）。在完成
+这些外部步骤前**不要对外宣称 Snap 可安装/已发布**。
+
+### APT 仓库（本地生成/签名已验证，未托管/未发布）
+
+`scripts/build_apt_repo.sh` 从已构建 `.deb` 目录生成 Debian APT 仓库（默认输入
+`dist/`，默认输出 `dist/apt-repo/`）：
+
+```bash
+./scripts/build_apt_repo.sh                              # dist/ → dist/apt-repo/
+./scripts/build_apt_repo.sh dist --out /tmp/xtervo-apt   # 自定义输出
+SOURCE_DATE_EPOCH=1700000000 ./scripts/build_apt_repo.sh # 固定 Release Date/可复现
+
+# 可选签名（key 已在 keyring；或指定 GNUPGHOME）：
+XTERVO_APT_GPG_KEY=<指纹/邮箱> ./scripts/build_apt_repo.sh
+XTERVO_APT_GPG_KEY=<指纹> XTERVO_APT_GPG_FINGERPRINT=<40位指纹> \
+  XTERVO_GPG_HOMEDIR=/path/to/gnupg ./scripts/build_apt_repo.sh
+# 口令保护 key：XTERVO_GPG_PASSPHRASE 经 stdin 传入，不进 argv
+```
+
+产物：
+
+```text
+<out>/pool/main/x/xtervo/xtervo_<version>-1_amd64.deb
+<out>/dists/stable/main/binary-amd64/Packages
+<out>/dists/stable/main/binary-amd64/Packages.gz
+<out>/dists/stable/Release             # MD5Sum/SHA1/SHA256/SHA512 + 大小
+<out>/dists/stable/Release.gpg         # 设置 key/fingerprint 时
+<out>/dists/stable/InRelease           # 设置 key/fingerprint 时
+```
+
+`Packages` 由 `apt-ftparchive packages pool` 生成，`Release` 由
+`apt-ftparchive release` 生成（`Date` 取 `SOURCE_DATE_EPOCH`，默认 git HEAD 提交
+时间；`Packages.gz` 用 `gzip -n`，同输入重复生成逐字节一致）。脚本拒绝空目录/
+没有 `.deb`/伪造或空 `.deb`/架构不匹配/重复 Package+Version+Architecture/危险
+`--out`（`/`、仓库根/祖先、输入目录/祖先）；输入目录中的非 `.deb` 文件（如
+`dist/` 里的 tar.gz、二进制、`SHA256SUMS`）忽略。GPG 签名后立即自检；设置
+`XTERVO_APT_GPG_FINGERPRINT` 时还校验 `VALIDSIG` 签名指纹必须匹配，不匹配或 key
+不存在都会非 0 退出且不替换输出目录。脚本**不联网、不上传、不发布**。
+
+本地测试：
+
+```bash
+./scripts/test_apt_repo.sh
+```
+
+**仍需维护者的外部步骤（本分支不执行）**：
+
+1. 生成/确定真实 APT 仓库签名 key（建议独立于发布校验 key 或复用同一受保护
+   key），把私钥放维护者 keyring / CI secret，绝不提交仓库；把公钥（ASCII-armored，
+   如 `packaging/keys/apt-repo-signing-key.asc`）与 40 位指纹公布到文档/release notes；
+2. 从干净 tag 的 `scripts/package.sh` 产物生成仓库并用真实 key 签名，按
+   `gpg --verify dists/stable/Release.gpg dists/stable/Release` 与
+   `gpg --verify dists/stable/InRelease` 校验收到的文件；
+3. 准备 HTTPS 静态托管（GitHub Pages/对象存储/服务器）并上传 `apt-repo` 整个目录；
+   更新时先上传 `pool/` 新 `.deb`，再替换 `Packages`/`Packages.gz`/`Release`/
+   `Release.gpg`/`InRelease`（避免索引指向尚不存在的 pool 文件）；
+4. 在用户文档中给出固定公钥与源配置（示例，主机名/路径由维护者确定）：
+   ```bash
+   sudo install -d /etc/apt/keyrings
+   sudo cp apt-repo-signing-key.asc /etc/apt/keyrings/xtervo-archive-keyring.asc
+   echo "deb [signed-by=/etc/apt/keyrings/xtervo-archive-keyring.asc] https://<host>/apt stable main" \
+     | sudo tee /etc/apt/sources.list.d/xtervo.list
+   sudo apt update && sudo apt install xtervo
+   ```
+5. 如需 CI 自动构建/上传，需在 release workflow 配置签名 secret 与上传凭据
+   （当前未实现、未接 CI）；并在真实 Debian/Ubuntu 上验证 `apt update/install`。
+   仓库当前不包含上传脚本/网络发布代码。
+
 ## 本地发布验证状态（2026-12-14）
 
 **已验证（本机 Ubuntu 22.04；Docker `ubuntu:22.04` + `--network none`；不发布、
@@ -405,6 +562,8 @@ repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/READ
 ./scripts/test_release_local.sh             # 产物 + AppImage + 离线 install-release + 容器 + Flatpak 元数据
 ./scripts/test_flatpak_build.sh             # Flatpak 本地 Docker 构建/安装/宿主 shell/GUI smoke
 ./scripts/build_flatpak_bundle.sh           # 导出 dist/xtervo-<version>-x86_64.flatpak
+./scripts/test_snap_manifest.sh             # Snap manifest 静态校验（不构建/不发布）
+./scripts/test_apt_repo.sh                  # APT 仓库生成器离线测试（fixture + 临时 GPG key）
 ```
 
 2026-12-14 实测：`test_release_local.sh` 默认 85 项通过、0 失败（`SKIP_PACKAGE=1`
@@ -430,7 +589,13 @@ repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/READ
   shell；Xvfb 首帧 GUI smoke 在不配置 `font_family` 的默认字体下通过
   （winit-software，无 GPU 验证）；`cargo-sources.json` 与 pinned generator 生成
   结果逐字节一致；`build_flatpak_bundle.sh` 导出 `.flatpak` bundle；
-- 无构建产物被 git 跟踪（`dist/`、`target/`、AppImage、`.deb`、`.tar.gz`）。
+- 无构建产物被 git 跟踪（`dist/`、`target/`、AppImage、`.deb`、`.tar.gz`）；
+- 2026-12-25 新增离线验证（本分支，本机 Ubuntu 24.04；不联网/sudo/发布）：
+  `test_snap_manifest.sh` 10 项通过、0 失败（`desktop-file-validate`/`xmllint`/
+  `appstreamcli` 可用；`snapcraft` 缺失明确 SKIP，不伪造构建）；`test_apt_repo.sh`
+  42 项通过、0 失败（`gpg` 可用；fixture `.deb`、`Packages`/`Release` 校验和/大小/
+  确定性、异常输入拒绝、临时 key 的 `Release.gpg`/`InRelease` 验签与口令路径）；
+  `bash -n` 覆盖新增脚本。
 
 **未验证 / 阻塞（需要维护者账号、真实密钥、公开发布或额外工具）**：
 
@@ -439,8 +604,13 @@ repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/READ
 - 真实发布签名 key、`XTERVO_GPG_PRIVATE_KEY` secret、公布公钥/指纹，以及
   release workflow 的签名实际运行（临时 key 已验证安装器验签逻辑）；
 - AUR/Homebrew 实际发布（需要账号，未在 Arch/macOS 上构建）；
+- Snap 真实 `snapcraft pack` 构建、本地 `snap install --classic` 验收与 Snap Store
+  上架（需要 snapcraft/LXD/网络、维护者账号与 classic confinement 审核）；
+- APT 仓库真实签名 key、HTTPS 托管上传、CI 集成与真机 `apt update/install` 验收
+  （需要维护者密钥/基础设施；本分支只生成并验证本地目录）；
 - Flatpak Flathub 发布/CI/`.flatpakrepo` 与真实桌面环境验收：本地构建/运行、
   宿主 shell、`FLATPAK_ID` app_id 与默认字体 GUI smoke 已通过；Flathub 提交
   （需要维护者账号/review）、release CI 自动构建，以及 Wayland/GPU/IME/SSH/
   Vault/Serial 在真实 Flatpak 桌面下的验证尚未完成；
-- 自动更新、崩溃上传、Snap、APT 仓库仍未实现。
+- 自动更新、崩溃上传仍未实现；Snap 与 APT 仓库目前只有本地 manifest/生成脚本
+  与离线测试，未真实构建/未签名托管/未发布。

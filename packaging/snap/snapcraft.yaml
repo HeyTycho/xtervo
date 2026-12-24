@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# xtervo Snap manifest (x86_64 Linux).
+#
+# Status: local manifest + static validation only. This snap has NOT been built
+# with snapcraft in the repository environment and has NOT been uploaded or
+# published to the Snap Store. See packaging/snap/README.md and
+# packaging/README.md for the exact local build/install and external publishing
+# steps.
+#
+# The manifest lives under packaging/snap/ next to the other packaging
+# channels. Snapcraft only discovers snapcraft.yaml at the project root (or
+# PROJECT/snap/snapcraft.yaml), so packaging/snap/build-snap.sh stages a
+# temporary project directory and copies this file to snap/snapcraft.yaml
+# before invoking `snapcraft pack`.
+#
+# classic confinement is intentional: xtervo is a terminal emulator. It must
+# launch the user's real login shell from the host (not the core24 base), read
+# and write arbitrary user files and dotfiles (including ~/.ssh and ~/.config),
+# access serial/TTY devices, and load user plugins. Strict confinement cannot
+# provide that without breaking core terminal behaviour; publishing a classic
+# snap requires Snap Store review (see README).
+
+name: xtervo
+title: xtervo
+summary: Native terminal emulator written in Rust and Slint
+description: |
+  xtervo is a native Linux terminal emulator focused on low memory use and
+  low input latency. It is built with Rust and Slint and is not affiliated with
+  Tabby or its authors.
+
+  Features include a VT220/xterm-compatible terminal core with CJK, emoji and
+  Sixel/Kitty/iTerm2 inline images, tabs, split panes, workspaces, profiles
+  for local, SSH, Serial and Telnet sessions, SFTP, Vault, a plugin API, and
+  optional GPU rendering with software fallback.
+
+license: GPL-3.0-only
+website: https://github.com/HeyTycho/xtervo
+source-code: https://github.com/HeyTycho/xtervo
+issues: https://github.com/HeyTycho/xtervo/issues
+
+base: core24
+build-base: core24
+grade: stable
+confinement: classic
+compression: lzo
+# Store icon (512x512); desktop menu icon comes from the hicolor icons below.
+icon: assets/icon.png
+# Read version dynamically from Cargo.toml in override-build.
+adopt-info: xtervo
+platforms:
+  amd64:
+
+apps:
+  xtervo:
+    # App name is `xtervo` (`snap run xtervo`); snap commands are paths
+    # relative to the snap root, so the binary is installed at bin/xtervo.
+    command: bin/xtervo
+    # Share the reverse-DNS app id with the Flatpak packaging so the existing
+    # desktop entry and AppStream metainfo stay consistent.
+    common-id: io.github.HeyTycho.Xtervo
+    # Existing Flatpak desktop file (same id/metainfo) installed below.
+    # Snapcraft copies it to meta/gui, rewrites Exec to the snap command and
+    # resolves the bare Icon= against the primed hicolor icons.
+    desktop: usr/share/applications/io.github.HeyTycho.Xtervo.desktop
+
+parts:
+  xtervo:
+    plugin: rust
+    source: .
+    # Keep in sync with workspace.package.rust-version in Cargo.toml
+    # (test_snap_manifest.sh checks it).
+    rust-channel: "1.92"
+    build-packages:
+      - build-essential
+      - ca-certificates
+      - cmake
+      - curl
+      - libegl1-mesa-dev
+      - libfontconfig1-dev
+      - libfreetype6-dev
+      - libgl1-mesa-dev
+      - libudev-dev
+      - libwayland-dev
+      - libx11-dev
+      - libxcursor-dev
+      - libxi-dev
+      - libxkbcommon-dev
+      - libxkbcommon-x11-dev
+      - libxrandr-dev
+      - ninja-build
+      - perl
+      - pkg-config
+      - python3
+    # Runtime libraries for the NEEDED and dlopen()ed dependencies (X11/XKB,
+    # Wayland, OpenGL, fontconfig/freetype, udev) plus the default fallback
+    # font. GPU drivers still come from the host; without OpenGL xtervo falls
+    # back to its software renderer.
+    stage-packages:
+      - fonts-dejavu-core
+      - libegl1
+      - libfontconfig1
+      - libfreetype6
+      - libgl1
+      - libudev1
+      - libwayland-client0
+      - libx11-6
+      - libx11-xcb1
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libxrandr2
+    override-build: |
+      set -eu
+      # Build only the app binary; the workspace also contains test/spike
+      # crates. Cargo dependencies and the pinned Skia archive are fetched by
+      # the build (network required unless snapcraft's build cache is warm).
+      export CARGO_TARGET_DIR="$CRAFT_PART_BUILD/target"
+      cargo build --locked --release -p xtervo-app --bin xtervo
+
+      version="$(awk '
+        /^\[workspace\.package\]/ { in_pkg = 1; next }
+        /^\[/ { in_pkg = 0 }
+        in_pkg && $1 == "version" { gsub(/"/, "", $3); print $3; exit }
+      ' Cargo.toml)"
+      [ -n "$version" ] || { echo "cannot read workspace.package.version" >&2; exit 1; }
+      craftctl set version="$version"
+
+      install -Dm755 "$CARGO_TARGET_DIR/release/xtervo" "$CRAFT_PART_INSTALL/bin/xtervo"
+      install -Dm644 packaging/flatpak/io.github.HeyTycho.Xtervo.desktop \
+        "$CRAFT_PART_INSTALL/usr/share/applications/io.github.HeyTycho.Xtervo.desktop"
+      install -Dm644 assets/icon.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/512x512/apps/io.github.HeyTycho.Xtervo.png"
+      install -Dm644 assets/icon-small.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/64x64/apps/io.github.HeyTycho.Xtervo.png"
+      install -Dm644 packaging/flatpak/io.github.HeyTycho.Xtervo.metainfo.xml \
+        "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.HeyTycho.Xtervo.metainfo.xml"
+      install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/xtervo/LICENSE"
+      install -Dm644 THIRD_PARTY_NOTICES.md \
+        "$CRAFT_PART_INSTALL/usr/share/doc/xtervo/THIRD_PARTY_NOTICES.md"
+      install -Dm644 docs/LICENSING.md "$CRAFT_PART_INSTALL/usr/share/doc/xtervo/LICENSING.md"
