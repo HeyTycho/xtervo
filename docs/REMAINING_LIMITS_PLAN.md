@@ -149,3 +149,29 @@ Codex 审核项（重连 timer/稳定清零/复用 pane/Profile 保存/启动补
 - 验收：干净容器安装/升级/回滚已本地验证；真实 release 上传/下载与签名失败
   拒绝安装仍需在配置维护者账号/密钥后按 `docs/RELEASING.md` 补测；文档已同步
   `packaging/README.md` 与 `packaging/flatpak/README.md`。
+
+---
+
+## 8. 2026-12-25 后续批次（白天调研；**18:00 后执行**）
+
+现状：`main` `a535520` 已完成死代码清理、GPU-native 非不透明默认背景、
+SVG 内嵌位图、会话恢复可选重连远端 Profile；2m/15m soak PASS，RTX 5080
+X11 透明度矩阵与 render-wgpu/app/core 测试已记录（app 仅 1 个既有
+宿主 `~/.ssh/config` 相关环境失败）。剩余可开发限制按下表拆分；按
+`AGENTS.md` 工作时间规则，**本批次不在白天开工，2026-12-25 18:00 后执行**。
+每条在独立 worktree 开发，主进程统一审查合并；触及渲染/循环必须 2m+15m soak。
+
+| # | 工作流 | 代码落点 | 验收 / 门禁 | 外部条件 |
+|---|---|---|---|---|
+| 1 | 原生 Wayland 剪贴板 / PRIMARY | `third_party/winit` `wl_data_device`：跟踪 serial、set_selection/data_source、Selection offer 与有界 pipe 读取；`crates/app` 剪贴板抽象优先原生 Wayland，失败回退 XWayland/arboard；图片/PRIMARY 能力分级 | 纯 Wayland（`DISPLAY` 未设）与 XWayland 文本复制/粘贴互测；GTK Wayland 外部客户端互测；X11 回归；2m soak | GNOME ext-data-control 不存在，必须走普通 data_device |
+| 2 | 原生 Wayland 文件拖放 | `third_party/winit` DnD bridge 接收 `text/uri-list`（仅数据 offer、URL 解析/大小上限/拒绝外链文件）；`wayland_dnd` 路由到现有 `drop_files_into_pane` / hover 预览；X11 路径不动 | 单元：URI 列表解码/拒绝畸形/越界；e2e：外部 Wayland source 或 headless 注入 -> 路径插入 PTY；只读 pane 忽略；X11 `xdrop` 回归 | 复用现有 headless Mutter 注入工具；合成器不支持 file DnD 时明确 no-op |
+| 3 | 2026-12-24 真机问题修复 | GPU-native 分数缩放 target 宽度按逻辑 grid/scale 对齐（840 vs 810）；Sixel/IIP 在 Scene 中乘 scale_factor；GPU 选择非显示 GPU/无匹配`WGPU_ADAPTER_NAME` 改为可捕获失败并 CPU/Skia 回退，不 panic | 新单测 + 150%/100% 快照对比；错误 adapter 启动回退测试；e2e_gpu_native；15m soak | 混合 GPU Wayland 需区分「显示 GPU 与所选 GPU」；不可静默用错 GPU |
+| 4 | SVG/COLR 边缘补全 | `<text>`：受控字体库 + 有界文本预算；COLR v1 负半径按规范在 r=0 截断；可变轴实例（或明确 unsupported 文档）；GPU sbix JPEG/TIFF 评估 | fixture/像素单测；畸形/超限/资源滥用 fail-closed；现有 color/SVG 测试不回归 | 不引入系统字体扫描和外部网络资源；`<text>` 需先确认 resvg/usvg text 特性离线可用 |
+| 5 | 会话健壮性 | `restore_scrollback` 增加周期/异常崩溃前有界 autosave（默认关、预算沿用 v3 上限）；损坏/ENOSPC/权限失败日志与回退；会话明文/加密权衡（Vault 口令不可在启动前阻塞，先做可选加密方案调研） | 单测 roundtrip/预算/失败注入；e2e 崩溃 marker 后恢复；2m soak；不得改现有阈值 | 加密若需新密钥体系，先给方案不硬上 |
+| 6 | 发布/分发代码 | 自动更新：`--check-update`/设置入口，复用 release GPG 验签与 `install-release.sh` 安全路径，离线 fake release 测试；本地崩溃报告 bundle（panic 落盘、下次启动提示/`diag` 读取，不上传）；Snap manifest；APT 仓库生成脚本（`apt-ftparchive`/gpg） | 离线 fake release 升级/验签失败拒绝；panic 报告单测；脚本本地容器/目录测试；不执行真实发布 | 真实上传/发布 Flathub/AUR/Homebrew/AppImage 与签名 key 仍需账号/密钥/CI，代码与文档就绪不冒称已发布 |
+| 7 | Wayland 平台边界 | portal `GlobalShortcuts` 探测与可用时 Quake 注册（GNOME 46 无 portal 时明确 disabled，不假注册）；`xdg_toplevel_drag_v1` 协议能力探测/可用时接入调研；layer-shell/绝对窗口定位/窗口图标记录为协议边界 | mock D-Bus/能力矩阵单测；GNOME46 行为不回归；有协议环境 e2e（若可得） | GNOME 46 不提供 GlobalShortcuts/layer-shell/xdg_toplevel_drag_v1；不得用 XWayland 假阳性 |
+| 8 | 真机 IME 矩阵复测 | 当前宿主 GNOME 46 Wayland + fcitx5（已运行）；pinyin/RIME/ibus、候选窗位置、Ctrl/Alt 不吞键、Caps/Num Lock、焦点切换；更新 `docs/IME_MATRIX.md` | 真实与隔离会话证据；不以 Xvfb/XIM 代替 | 物理键盘焦点边界/多合成器仍需用户实机确认 |
+| 9 | GPU 字形光栅化评估 | 先用现有 GPU-native 统计/profile 测 CPU glyph raster 占比；评估 Skia/Swash GPU 字形或持久纹理收益；若收益明确再做小切片，禁止每帧新 buffer/整屏重绘掩盖 | 基准前后同机对照（damage/full/内存）；无明确收益则只留结论 | 大改渲染需独立分支与 15m soak；不默认破坏 CPU/软件回退 |
+
+执行顺序建议：3 -> 1 -> 2 -> 4 -> 5 -> 6 -> 7（8 可与测试并行，9 先测量再决定）；
+每项完成更新 README / FEATURE_MATRIX / 证据并按仓库流程提交、合并、推送远端。
