@@ -6,6 +6,7 @@ mod broadcast;
 mod commands;
 mod config;
 mod config_watch;
+mod crash;
 mod diag;
 mod drag_preview;
 mod feedback;
@@ -56,6 +57,7 @@ mod tabby_import;
 #[cfg(test)]
 mod test_support;
 mod themes;
+mod update;
 mod wayland_dnd;
 // Transport 数据面/权限骨架（ACT-052 F3/F4）：纯函数与门禁数据结构，
 // 产品启用流程尚未接它；接线前保持显式 allow(dead_code)。
@@ -19085,6 +19087,17 @@ fn print_diagnostics() {
         Some(p) => println!("log={}", p.display()),
         None => println!("log=(disabled)"),
     }
+    let crash_status = crate::crash::status();
+    println!("crash_dir={}", crash_status.dir.display());
+    match &crash_status.latest {
+        Some(path) => println!(
+            "crash_report={} crash_reports={} crash_unread={}",
+            path.display(),
+            crash_status.reports.len(),
+            crash_status.unread.len()
+        ),
+        None => println!("crash_report=(none) crash_reports=0 crash_unread=0"),
+    }
     let session = platform::SessionFacts::from_env();
     println!("{}", platform::diagnose_summary());
     println!("xdg_app_id={}", platform::xdg_app_id());
@@ -19346,8 +19359,11 @@ fn print_help() {
 --export-profiles PATH 无 UI：导出自有格式 Profile（含版本号，不含密码）后退出\n  \
 --import-profiles PATH 无 UI：导入自有格式 Profile 后退出\n  \
 --profile-rows [QUERY] 内部探针：打印设置页 Profile 行（分组/折叠）后退出\n  \
---diagnose          打印环境/窗口/最近日志后退出（排查右键/焦点问题）\n  \
-  diag [env|snapshot|replay|trace|metrics|observability|scene-diff]  harness 可调用 JSON 诊断（xtervo diag help）\n  \
+--diagnose          打印环境/窗口/最近日志/崩溃报告后退出（排查右键/焦点问题）\n  \
+--check-update      无 UI：检查 GitHub release 是否有新版本后退出（不下载/不安装）\n  \
+--update            无 UI：下载并校验最新 release，再调用包内 install.sh 安装（等价 --check-update --install）\n  \
+  --prefix DIR      与 --update 同用：安装根目录（默认 $XTERVO_PREFIX 或 ~/.local）\n  \
+  diag [env|snapshot|replay|trace|metrics|observability|scene-diff|crash]  harness 可调用 JSON 诊断（xtervo diag help）\n  \
 -V, --version       显示版本、git commit 与构建时间\n  \
 -h, --help          显示帮助\n\n\
 快捷键: Ctrl+Shift+T 新建标签 / Ctrl+Shift+N 新建窗口 / Ctrl+Shift+W 关闭 / Ctrl+Shift+F 搜索 / Ctrl+Shift+C 复制 / Ctrl+Shift+V 粘贴\n\
@@ -23677,6 +23693,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_help();
         return Ok(());
     }
+    // 自动更新 CLI：无 UI/无 log/无配置迁移副作用（--check-update 不写文件）。
+    if let Some(code) = update::run_if_requested(&argv[1..]) {
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        std::process::exit(code);
+    }
     migrate::migrate_legacy_user_data();
 
     if argv.get(1).map(String::as_str) == Some("diag") {
@@ -23688,6 +23711,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     logging::init();
+    crash::notify_on_startup();
     if argv.iter().any(|a| a == "--diagnose") {
         print_diagnostics();
         return Ok(());

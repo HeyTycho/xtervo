@@ -133,10 +133,17 @@ to Flathub** (no release CI or self-hosted `.flatpakrepo`).
 Local verification (`scripts/test_release_local.sh`) covers reproducible AppImage
 builds, clean-container AppImage/tar/.deb runs, and the offline `install-release.sh`
 lifecycle. AUR and Homebrew are **not published yet**, and the AppImage is **not
-uploaded to a release**. Auto-update, crash reporting/upload, Snap, an APT repository,
-and default-on release signing are still not implemented and have no buttons.
-Upgrades go through the new tarball's `install.sh` or a new `.deb`; rollback uses
-`install.sh --rollback`. See
+uploaded to a release**. Explicit CLI auto-update is available (`xtervo --check-update`,
+`xtervo --update` / `--check-update --install`): it checks the GitHub release API,
+downloads into a private temp directory, always verifies SHA-256, enforces `gpgv`
+verification when a pinned key/fingerprint is configured, and only runs the verified
+package's `install.sh --prefix` (preserving previous-version rollback). There is no
+silent/background updater or update UI. Panics also write a bounded, redacted local
+crash report under the state crash directory; nothing is uploaded and there is no
+"send report" button (`--diagnose` and `xtervo diag crash` expose it). Crash
+reporting/upload, Snap, an APT repository, and default-on release signing are still not
+implemented and have no buttons. Upgrades go through the new tarball's `install.sh` or
+a new `.deb`; rollback uses `install.sh --rollback`. See
 [Installation](installation.md), the
 [platform support matrix](https://github.com/HeyTycho/xtervo/blob/main/docs/PLATFORM_SUPPORT.md)
 and [`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).

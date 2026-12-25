@@ -11,7 +11,10 @@ xtervo duplicates its stderr into a per-run log file. Panics, window/input warni
 | Override | `XTERVO_LOG_DIR=/path/to/logs` |
 | File name | `xtervo-<epoch seconds>.log` |
 | Retention | the newest 8 files |
-| File logging off | `XTERVO_LOG=0` |
+| Crash report directory | `~/.local/state/xtervo/crash/` (or `$XDG_STATE_HOME/xtervo/crash/`; `XTERVO_LOG_DIR=.../logs` uses sibling `crash/`) |
+| Crash reports | `crash-<epoch>-<ms>-<pid>.txt`, newest 5 kept, max 128 KiB each |
+| Crash dir override | `XTERVO_CRASH_DIR` |
+| File logging off | `XTERVO_LOG=0` (panic still prints to stderr; crash reports are still attempted) |
 
 Each launch names its log file after the current Unix time in seconds. At startup, older `xtervo-*.log` files beyond the newest eight are deleted; there is no size-based rotation. A very chatty session can therefore produce a large file.
 
@@ -37,6 +40,10 @@ backtrace:
 ```
 
 A panic is visible even when `XTERVO_LOG=0`, because the hook still prints to stderr. Backtraces contain symbol names and local source paths.
+
+The panic hook also writes a local sanitized crash report (`crash-*.txt`, directory 0700/file 0600) under the crash directory: version/commit/build/target, UTC time, OS/arch/kernel, PID, sanitized CLI args, panic message, backtrace, and the last 40 log lines. Secrets (`password=`, `token=`, `--token value`, `KEY=value`, Authorization/Bearer, URL credentials, private keys, known token prefixes/JWTs, and sensitive environment-variable values) are redacted, and full environment dumps are never included. Each report is capped at 128 KiB and only the newest 5 are kept. Nothing is uploaded or sent over the network; failing to write a report never suppresses the normal panic output.
+
+On the next launch, unread reports produce a concise `[crash] ... <path>` notice in stderr and the log (once per report). `xtervo --diagnose` prints `crash_dir=`, `crash_report=`, `crash_reports=`, and `crash_unread=`, and `xtervo diag crash [--json]` exposes the report list/content read-only.
 
 ## One-shot diagnosis: `xtervo --diagnose`
 

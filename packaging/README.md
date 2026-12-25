@@ -260,15 +260,31 @@ release 产物、不需要账号或私钥）：
 首次运行（或 `REBUILD_SMOKE_IMAGE=1`）时 `docker build` 通过 apt 装运行库与 Xvfb；
 之后测试运行本身完全离线。`KEEP_TEST=1` 保留临时目录与容器日志。
 
+## 自动更新 CLI 与本地崩溃报告
+
+- **自动更新（显式 CLI，无 UI 静默更新）**：`xtervo --check-update` 只检查最新
+  release（GitHub API，可用 `XTERVO_UPDATE_API_URL` / `XTERVO_RELEASE_BASE_URL`
+  覆盖用于离线测试）；`xtervo --update`（或 `--check-update --install`）下载
+  tar.gz + `SHA256SUMS`，配置固定公钥（`XTERVO_GPG_KEY_FILE`/`XTERVO_GPG_KEY` +
+  可选 `XTERVO_GPG_FINGERPRINT`）时用 `gpgv` 强制验签，始终校验 SHA-256，解压到
+  私有临时目录后只执行包内 `install.sh --prefix`（默认 `$XTERVO_PREFIX` 或
+  `~/.local`），保留安装器上一版/`--rollback`；无 sudo/后台服务/账号发布。
+  版本相等或远端更旧时不更新；网络/验签/校验和失败非零退出。
+  离线回归：`./scripts/test_update_local.sh`（不联网，详见 `docs/RELEASING.md` §4.7）。
+- **本地崩溃报告（不上传）**：panic 时除日志外，在 `~/.local/state/xtervo/crash/`
+  （或 `XTERVO_LOG_DIR` 兄弟目录/`XTERVO_CRASH_DIR`）写脱敏 `crash-*.txt`
+  （版本/commit/时间/OS/backtrace/最近日志；0600、≤128 KiB、保留 5 份）；
+  下次启动日志提示 `[crash] <path>`，`--diagnose` 与 `xtervo diag crash` 可查看。
+  不联网、不自动上传，也没有“发送报告”按钮。详见 `docs/LOGGING.md`。
+
 ## 未完成 / 明确不做
 
 以下能力**没有**实现，也没有对应的假按钮或占位 UI：
 
-- **自动更新**：不检查更新、不下载、不静默替换。升级方式就是重新运行新 tar 的
-  `install.sh` 或安装新 `.deb`；回滚走 `--rollback`。整个程序没有新增网络依赖。
-- **崩溃报告/上传**：不收集、不上传崩溃转储，也没有“发送报告”按钮。panic
-  仍只写本地 stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
-  日志轮转见 `docs/LOGGING.md`。
+- **崩溃上传 / 自动发送**：没有上传或发送按钮；本地脱敏报告见上，panic 仍写
+  stderr 与日志（`XTERVO_LOG_DIR`，默认 `~/.local/state/xtervo/logs`）。
+- **静默自动更新 / 更新 UI**：仅提供显式 CLI（`--check-update`/`--update`），
+  不后台检查、不静默替换；`.deb` 升级仍走 apt/手动安装，回滚走 `--rollback`。
 - **Flatpak / Snap**：Flatpak manifest、`cargo-sources.json`（pinned generator
   生成并已提交）、AppStream metainfo 已就绪；2026-12-23 在 Docker Fedora 41
   容器完成本地 `flatpak-builder --repo=...` 构建、宿主 shell
@@ -420,6 +436,10 @@ repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/READ
   卸载，配置保持；tar 默认 `~/.local` 与自定义 prefix 均验证；
 - `install-release.sh` 离线（fake curl + 本地 release 目录）完成安装 → 升级 →
   回滚 → 二次回滚 → 卸载、第二 prefix、坏校验和拒绝安装；
+- `scripts/test_update_local.sh` 离线验证 `--check-update`/`--update`：本地假
+  release（真实 `install.sh` 与最小包）安装/升级/回滚、checksum-only、GPG 好/
+  缺/坏签名/指纹不符、坏 API/asset/checksum、版本相等不更新、无状态副作用与
+  本地崩溃报告 `[crash]`/`diag crash`；
 - Flatpak manifest/desktop/AppStream metainfo/`cargo-sources.json` 静态校验通过；
 - Flatpak 本地 Docker 构建/运行：`test_flatpak_build.sh` 在 Fedora 41 容器
   （Flatpak 1.16.1 + flatpak-builder 1.4.4）安装 25.08 runtime/SDK/rust-stable，
@@ -443,4 +463,5 @@ repo / Flathub）与精确证据见 [`packaging/flatpak/README.md`](flatpak/READ
   宿主 shell、`FLATPAK_ID` app_id 与默认字体 GUI smoke 已通过；Flathub 提交
   （需要维护者账号/review）、release CI 自动构建，以及 Wayland/GPU/IME/SSH/
   Vault/Serial 在真实 Flatpak 桌面下的验证尚未完成；
-- 自动更新、崩溃上传、Snap、APT 仓库仍未实现。
+- 崩溃上传、Snap、APT 仓库仍未实现；自动更新 CLI 本地离线验证通过，但真实
+  GitHub Release 下载/维护者签名 key 的在线验收仍需发布后补测。

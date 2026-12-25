@@ -57,6 +57,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         "scene-diff" | "scene_diff" => scene_diff_cli(&args[1..]),
         "trace-layer" | "trace_layer" => trace_layer::cli(&args[1..]),
         "doctor" | "doctor-check" => doctor_cli(&args[1..]),
+        "crash" => crash_cli(&args[1..]),
         "serve" => serve(&args[1..]),
         "help" | "-h" | "--help" => {
             println!("{}", help_text());
@@ -87,6 +88,7 @@ fn help_text() -> &'static str {
                                   合成夹具 --fixture clean|images|filter-edge；--json\n\
      doctor [--issue] [--frame FILE] [--metrics FILE]\n\
                                   Doctor 确定性诊断；--issue 输出八节 issue markdown\n\
+     crash [--json]              列出本地脱敏崩溃报告并显示最新报告（只读，不上传）\n\
      serve [--socket PATH] [--token T]  MCP/JSON-RPC stdio server\n\
        无参数时自动读取 config/state：$XDG_RUNTIME_DIR/xtervo/mcp.sock\n\
        + state token；--socket/--token 与环境变量仍是测试/CI override\n\
@@ -134,7 +136,58 @@ fn print_json(value: &Value) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn crash_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let status = crate::crash::status();
+    if args.iter().any(|a| a == "--json") {
+        let reports: Vec<Value> = status
+            .reports
+            .iter()
+            .map(|path| {
+                let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                json!({
+                    "path": path.display().to_string(),
+                    "bytes": bytes,
+                    "unread": status.unread.contains(path),
+                })
+            })
+            .collect();
+        let report = status
+            .latest
+            .as_ref()
+            .and_then(|path| crate::crash::read_report(path))
+            .unwrap_or_default();
+        let value = json!({
+            "schema": "xtervo.diag.v1",
+            "kind": "crash",
+            "dir": status.dir.display().to_string(),
+            "latest": status.latest.as_ref().map(|p| p.display().to_string()),
+            "reports": reports,
+            "unread": status.unread.len(),
+            "report": report,
+        });
+        return print_json(&value);
+    }
+    println!("crash_dir: {}", status.dir.display());
+    println!("reports: {}", status.reports.len());
+    println!("unread: {}", status.unread.len());
+    match &status.latest {
+        Some(path) => {
+            println!("latest: {}", path.display());
+            if let Some(report) = crate::crash::read_report(path) {
+                println!("---");
+                print!("{report}");
+                if !report.ends_with('\n') {
+                    println!();
+                }
+            }
+        }
+        None => println!("latest: (none)"),
+    }
+    Ok(())
+}
+
 fn env_json() -> Value {
+    let crash = crate::crash::status();
     json!({
         "schema": "xtervo.diag.v1",
         "kind": "env",
@@ -155,6 +208,10 @@ fn env_json() -> Value {
         "config": Config::path().display().to_string(),
         "profiles": profile::ProfileStore::path().display().to_string(),
         "log": logging::path().map(|p| p.display().to_string()),
+        "crash_dir": crash.dir.display().to_string(),
+        "crash_report": crash.latest.as_ref().map(|p| p.display().to_string()),
+        "crash_reports": crash.reports.len(),
+        "crash_unread": crash.unread.len(),
     })
 }
 

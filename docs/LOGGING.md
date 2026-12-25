@@ -8,8 +8,11 @@ xtervo 默认把 stderr（包括 panic）同时写入按次启动的日志文件
 |---|---|
 | 日志目录 | `~/.local/state/xtervo/logs/`（`XDG_STATE_HOME` 存在时跟随） |
 | 文件 | `xtervo-<epoch 秒>.log`，保留最近 8 个 |
+| 崩溃报告目录 | `~/.local/state/xtervo/crash/`（`XDG_STATE_HOME` 跟随；`XTERVO_LOG_DIR=.../logs` 时为其兄弟目录 `crash/`） |
+| 崩溃报告文件 | `crash-<epoch>-<ms>-<pid>.txt`，保留最近 5 份、单份上限 128 KiB |
 | `XTERVO_LOG_DIR` | 覆盖日志目录（测试/多实例） |
-| `XTERVO_LOG=0` | 关闭文件日志（panic 仍打印到 stderr） |
+| `XTERVO_CRASH_DIR` | 显式覆盖崩溃报告目录（测试/隔离） |
+| `XTERVO_LOG=0` | 关闭文件日志（panic 仍打印到 stderr，崩溃报告仍会尝试落盘） |
 | `SLINT_BACKEND` | 显式指定后端：`winit-skia` / `winit-software`；不设时默认 GPU（无 `/dev/dri` 自动软件）。`winit-skia-wgpu` 可对比 Vulkan/wgpu 路径，`winit-skia-opengl` 强制 GL |
 | `XTERVO_RENDER_PROFILE=1` | 打印每帧「pane 绘制 / Image 交接 / Skia 合成」耗时；含 `full/rows/copy/full_redraws`（P1-06） |
 | `XTERVO_RESIZE_PROFILE=1` | 打印 resize apply 次数/耗时、背景隐藏/恢复、resize 汇总 |
@@ -33,7 +36,7 @@ xtervo 默认把 stderr（包括 panic）同时写入按次启动的日志文件
 xtervo --diagnose
 ```
 
-会打印：版本/pid、DISPLAY/Wayland/Slint backend、config/profiles 路径、日志路径、屏幕尺寸、指针位置、**当前活动窗口（pid/几何/title）**、本进程窗口、**其他 xtervo 实例窗口**，以及最近 40 行日志。
+会打印：版本/pid、DISPLAY/Wayland/Slint backend、config/profiles 路径、日志路径、崩溃报告目录/最新报告路径、屏幕尺寸、指针位置、**当前活动窗口（pid/几何/title）**、本进程窗口、**其他 xtervo 实例窗口**，以及最近 40 行日志。`xtervo diag crash [--json]` 只读列出本地崩溃报告并输出最新报告内容；`xtervo diag env` 也包含 `crash_dir`/`crash_report`/`crash_unread`。
 
 ## 渲染后端怎么读日志
 
@@ -101,7 +104,7 @@ xtervo --diagnose
 
    关闭那个旧实例即可。
 
-## panic
+## panic 与本地崩溃报告
 
 panic 会带 `Backtrace::force_capture()` 写入同一日志（也打印到 stderr），格式：
 
@@ -111,8 +114,23 @@ backtrace:
    0: ...
 ```
 
+同时 panic hook 会在崩溃报告目录写一份**本地脱敏报告**（`crash-*.txt`，目录 0700、文件 0600）：
+
+- 内容：版本、commit、构建时间/target、UTC 时间、OS/架构/内核、pid、sanitized CLI args、
+  panic 信息、backtrace、最近 40 行日志（有界）；
+- 脱敏：`password=`/`token=`/`--token xxx`/`KEY=value`、Authorization/Bearer、
+  URL userinfo/查询参数、私钥块、已知 token 前缀/JWT，以及敏感环境变量值；
+  不导出环境变量表；
+- 上限：单份 ≤128 KiB，保留最近 5 份；目录/文件权限分别为 0700/0600；
+- **不上传、不联网**；写报告失败不会影响原有 panic 输出。
+
+下次启动时若发现未读报告，会在 stderr/日志打印一条 `[crash] 检测到未读崩溃报告：<path>`；
+同一报告只提示一次。`xtervo --diagnose` / `xtervo diag crash` 可随时查看路径与内容，
+`--diagnose` 同时输出 `crash_dir=`、`crash_report=`、`crash_reports=`、`crash_unread=`。
+
 ## 报 bug 时提供什么
 
 - `xtervo --diagnose` 的完整输出；
 - 对应时间的 `xtervo-*.log`（或其中 `[trace]`/`[ui]`/`[panic]` 相关段落）；
+- 如有 `crash-*.txt` 本地崩溃报告（已脱敏，可先自行检查后再附上）；
 - 是否在 tmux/vim 鼠标模式、是否使用 Wayland、是否多开 xtervo。

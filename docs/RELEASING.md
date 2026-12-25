@@ -318,6 +318,47 @@ keyserver 或 release 下载公钥，信任锚必须由用户带外确定。
 在临时 GNUPGHOME 生成一次性 key，覆盖签名、公钥验签、坏签名、缺签名、指纹
 不符、checksum-only，以及所有 shell 脚本 `bash -n`；不联网、不构建 Rust。
 
+### 4.7 自动更新 CLI 与本地崩溃报告
+
+用户可用无 UI CLI 检查/安装最新 release（不执行 API 响应，只执行校验通过包内的
+`install.sh --prefix`，并保留安装器的 previous/`--rollback` 路径）：
+
+```bash
+xtervo --check-update          # 只查询 latest API 并比较版本；不下载/不安装/不写状态
+xtervo --update                # 下载 tar.gz + SHA256SUMS（+可选 .asc）→ 校验 → install.sh
+xtervo --check-update --install --prefix /opt/xtervo   # 等价 --update；默认 $XTERVO_PREFIX 或 ~/.local
+```
+
+安全/离线覆盖：
+
+- 默认 API/download URL 与 `scripts/install-release.sh` 一致：
+  `https://api.github.com/repos/HeyTycho/xtervo/releases/latest` 与
+  `https://github.com/HeyTycho/xtervo/releases/download/v<version>/xtervo-<version>-linux-<arch>.tar.gz`；
+- 离线测试覆盖：`XTERVO_UPDATE_API_URL`、`XTERVO_RELEASE_BASE_URL`（可指向
+  `file://` 目录或本地 HTTP）、`XTERVO_GPG_KEY_FILE`、`XTERVO_GPG_KEY`、
+  `XTERVO_GPG_FINGERPRINT`、`XTERVO_PREFIX`；
+- 校验：始终核对 SHA-256；配置固定公钥后强制 `gpgv` 验证 `SHA256SUMS.asc`
+  （缺签名/坏签名/指纹不符/无校验和都拒绝），curl 带连接/总超时并下载到私有
+  临时目录，解压拒绝路径穿越/链接，只执行包内 `install.sh`，不用 sudo/后台服务；
+- 无更新（版本相等或远端更旧）时直接退出 0，不下载/不安装；网络/解析/验签失败
+  非零退出并打印可读错误；`--help`/`--version`/更新 CLI 不初始化日志/UI；
+- 离线冒烟（需要已构建的 release 二进制）：
+
+```bash
+./scripts/test_update_local.sh        # 或 XTERVO_BIN=/path/to/xtervo ./scripts/test_update_local.sh
+```
+
+用本地假 release（真实 `scripts/install.sh` + 最小包）、一次性 GPG key、`file://`
+URL 与 fake curl 超时覆盖安装/升级/回滚、checksum-only、好签名、缺/坏签名、
+指纹不符、坏 API/asset/checksum、版本相等不更新、`--check-update` 无副作用，以及
+本地崩溃报告未读提示/`diag crash`，全程不联网、不发布。
+
+本地崩溃报告（`~/.local/state/xtervo/crash/crash-*.txt`）由 panic hook 生成，
+脱敏/限额/0600 与下次启动 `[crash]` 提示见 `docs/LOGGING.md`；不上传。仓库内
+`cargo test -p xtervo-app --bin xtervo crash::tests` 覆盖格式化、脱敏、截断、轮转、
+未读检测与子进程 panic 冒烟。真实 release 上传/下载与维护者签名 key 仍属于外部
+发布步骤，不在离线测试范围内。
+
 ---
 
 ## 5. Hotfix
