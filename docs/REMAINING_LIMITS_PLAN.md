@@ -175,3 +175,31 @@ X11 透明度矩阵与 render-wgpu/app/core 测试已记录（app 仅 1 个既�
 
 执行顺序建议：3 -> 1 -> 2 -> 4 -> 5 -> 6 -> 7（8 可与测试并行，9 先测量再决定）；
 每项完成更新 README / FEATURE_MATRIX / 证据并按仓库流程提交、合并、推送远端。
+
+### 2026-12-25 执行结果（用户确认“现在可以开始”后）
+
+- 已完成并合并到 `main`：
+  - Wayland 原生剪贴板/PRIMARY（`fdc5d08`，wl_data_device + primary selection；纯
+    Wayland headless e2e 12 PASS/0 FAIL）；外部 `text/uri-list` 文件拖放
+    （`c458426`，e2e 10 PASS/0 FAIL；拒绝 HTTP/畸形/非目标 MIME）。
+  - 渲染修复（`cb7f85f`）：150% GPU-native target 810x456、Sixel 96x9、无效
+    WGPU_ADAPTER_NAME 清除回退、混合 GPU 非显示适配器检测后 CPU/Skia 回退、不 panic。
+  - SVG/COLR 边缘（`933fcd4`）：COLR v1 负半径径向规范处理、受限纯文本
+    `<text>/<tspan>`、可变轴默认实例验证；外部资源/textPath/任意轴/非 PNG sbix 仍边界。
+  - 会话滚动历史周期 autosave（`a9f19e5`，opt-in `autosave_scrollback`，15s 有界
+    后台捕获、与布局写入协调、SIGKILL 恢复 e2e PASS）；加密仅方案文档
+    `docs/SESSION_ENCRYPTION_PROPOSAL.md`。
+  - 自动更新 CLI + 本地卸载/回滚路径 + 本地脱敏崩溃报告（`b19e543`，
+    `scripts/test_update_local.sh` 112 PASS）；Snap manifest 与 APT 仓库生成脚本
+    （`dcc4f6a`，静态/离线测试 PASS，未实际 pack/签名托管/发布）。
+  - GlobalShortcuts portal 探测与可用时注册生命周期（`a547570`，13 项测试含 mock
+    portal）；GNOME46 明确 unavailable、无假注册；`xdg_toplevel_drag_v1`/layer-shell/
+    绝对定位/窗口图标边界记录于 `docs/WAYLAND_ADAPTATION.md` §8。
+- 验证：`xtervo-scene`/`xtervo-render-wgpu` 全测通过；`xtervo-app` 962 passed /
+  1 failed（既有宿主 `~/.ssh/config` 相关环境失败）/ 2 ignored；2m/15m soak 与
+  合并后 e2e 见 `.logs/keep/merged-features-2026-12-25/`；渲染/循环改动按规则跑门禁。
+- 仅外部条件阻塞：真实 GlobalShortcuts 合成器 e2e、Flathub/AUR/Homebrew/AppImage/
+  Snap/APT 发布与真实签名 key、真实 GitHub release 在线下载验收、IME 多桌面真机矩阵、
+  Wayland 协议边界（定位/layer-shell/xdg_toplevel_drag_v1/窗口图标）、纯 Wayland 图片剪贴板。
+- GPU 字形光栅化评估：见 `docs/GPU_GLYPH_RASTER_EVALUATION.md`，当前无每帧光栅瓶颈，
+  本批不做重写。

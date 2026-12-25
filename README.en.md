@@ -229,7 +229,7 @@ inside the repository instead:
 export CARGO_HOME=$PWD/.cargo
 ```
 
-Runtime: Linux (X11; Wayland through XWayland), Rust 1.92+, Slint 1.18.
+Runtime: Linux (X11 or native Wayland; XWayland fallback supported), Rust 1.92+, Slint 1.18.
 With `/dev/dri` xtervo uses the GPU (Skia); otherwise it falls back to `winit-software`.
 
 ### Packaging and install scripts
@@ -313,20 +313,25 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Known limitations
 
-> As of 2026-12-24, **3 of the original 7 remaining limitations are done**
+> As of 2026-12-25, **3 of the original 7 remaining limitations are done**
 > (settings control-level focus, multi-page atlas, session v3 scrollback/screen
-> restore). **Three are partial**: shaping + COLR/SVG (A/B/C/D landed; shaping is
-> opt-in, COLR v0/v1, a bounded SVG subset and embedded raster images are supported
-> with the edge cases listed in `docs/FONT_FALLBACK.md`), the IME matrix (Ubuntu KVM
-> Wayland fcitx5 pinyin/RIME/ibus + Debian X11 verified; other rows unverified), and
-> release (local packaging/container/signature and Flatpak local Docker build/smoke
-> verification done; account publishing and Flathub submission not done). Native
-> Wayland cross-window tab DnD is implemented via a minimal vendored winit
-> 0.30.13 patch (`third_party/winit`, no Slint changes; on by default; see
-> `docs/WAYLAND_DND_DECISION.md` for boundaries). New on 2026-12-24: GPU-native
-> translucent default backgrounds, embedded raster images in SVG glyphs, and opt-in
-> reconnect for restored remote profiles. Other bullets below are platform
-> boundaries or implemented behavior, not TODOs.
+> restore). **Three remain partial**: shaping + COLR/SVG (shaping is opt-in; COLR v0/v1,
+> a bounded SVG subset including embedded raster images and bounded `<text>` are
+> supported; external resources, arbitrary variable-axis instances and non-PNG sbix
+> remain fallback, see `docs/FONT_FALLBACK.md`), the IME matrix (Ubuntu KVM Wayland
+> fcitx5 pinyin/RIME/ibus + Debian X11 verified; a 2026-12-25 host GNOME 46 Wayland
+> re-run passed fcitx5 pinyin, RIME/ibus skipped because host data packages are missing;
+> other rows unverified), and release (local packaging/container/signature and Flatpak
+> local Docker build/smoke verification done; Snap manifest, APT repo script, explicit
+> auto-update CLI and local crash reports are implemented; account upload/publishing
+> and a real signing key are not done). Native Wayland cross-window tab DnD, native
+> clipboard/PRIMARY and external `text/uri-list` file drops are implemented via a
+> minimal vendored winit 0.30.13 patch (no Slint changes; see
+> `docs/WAYLAND_DND_DECISION.md` and `docs/WAYLAND_ADAPTATION.md` for boundaries).
+> New on 2026-12-25: opt-in periodic scrollback autosave, fractional-HiDPI GPU target
+> and Sixel scaling fixes, hybrid-GPU panic-free fallback, COLR v1 negative radial
+> radii and bounded SVG `<text>`, and GlobalShortcuts portal probing. Other bullets
+> below are platform boundaries or implemented behavior, not TODOs.
 
 - Terminal glyph rasterization is still CPU-based (fontdue), but uses double-buffered
   persistent frames: `Image` is only a refcount clone, no per-frame full
@@ -343,8 +348,15 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   opacity alpha), while glyphs/AA edges, inline images, selection/search fills, color
   emoji and explicit cell backgrounds stay opaque (alpha=255); theme/opacity changes
   force a full repaint. Translucent panes use one extra offscreen RGBA target and one
-  damage-scissored finalize pass. Real NVIDIA GPU frame-rate/latency data is still
-  waiting for user re-testing.
+  damage-scissored finalize pass. A 2026-12-25 evaluation found glyphs are rasterized on
+  CPU only on atlas misses and stay resident; post-first-frame cursor/damage frames do
+  not rasterize glyphs, so no full GPU glyph-rasterizer rewrite was made (see
+  `docs/GPU_GLYPH_RASTER_EVALUATION.md`). Fractional HiDPI GPU-native targets now use the
+  physical size of the logical grid (60x16 @ 1.5 => 810x456, not 840x464) and inline
+  Sixel/IIP images scale by `scale_factor` (64x6 @ 1.5 => 96x9). If a requested
+  `WGPU_ADAPTER_NAME` has no match or selects a non-display GPU on hybrid Wayland,
+  preflight logs the reason and falls back to CPU/Skia instead of panicking. Real NVIDIA
+  GPU frame-rate/latency data is still waiting for user re-testing.
 - Tabs can be reordered by dragging (a drop indicator shows the target gap). Splits
   support divider dragging, double-clicking a pane handle to maximize/restore, and
   dragging a handle onto another pane to swap. X11 supports dragging a tab out to
@@ -360,20 +372,32 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   `wayland_native_tab_drag = false` to fall back to the old approximation; the tab
   context menu / command palette `Move Tab to New Window` remains available.
   (Ctrl+Shift+PageUp/PageDown also moves tabs.)
-- Native file drag-and-drop bridging currently covers X11/winit only: Slint 1.18.1's
-  winit backend does not translate `HoveredFile`/`DroppedFile` into `DataTransfer`, and
-  winit 0.30.13's Wayland backend has no DnD implementation. Native Wayland explicitly
-  does not support it (no fake hover). The visual bell respects GNOME's reduced-motion
-  setting (`org.gnome.desktop.interface enable-animations`); other desktops default to
-  animating.
+- External file drops work on X11 and native Wayland: the `third_party/winit`
+  `wl_data_device` bridge accepts only `text/uri-list` and fail-closed parses local
+  `file://` URIs (64 KiB / 256 paths / 4096-byte path cap; rejects HTTP, remote hosts,
+  malformed encoding, NUL, query/fragment). Hover uses window-local coordinates and
+  routes through the existing `drop_files_into_pane` path (read-only panes ignored);
+  invalid or non-`text/uri-list` offers are destroyed without a drop. The visual bell
+  respects GNOME's reduced-motion setting (`org.gnome.desktop.interface
+  enable-animations`); other desktops default to animating.
 - Window position/size: X11 is managed by the app layer; native Wayland does not allow
-  clients to set global positions, so `set_position` is a no-op and Quake mode is
-  unavailable (startup/settings say so explicitly). Wayland session snapshots only
-  store the size (`position_known=false`), so they never pollute the next X11 restore
-  with `(0,0)`.
-- Clipboard/PRIMARY: works on X11 and on “Wayland window + XWayland”; pure Wayland needs
-  the compositor to provide ext-/wlr-data-control, which GNOME/Mutter 46 does not, and a
-  readable reason is printed once on failure.
+  clients to set global positions, so `set_position` is a no-op. Quake mode on native
+  Wayland probes `org.freedesktop.portal.GlobalShortcuts`; GNOME/Mutter 46 lacks that
+  portal so startup/settings explicitly report Quake unavailable with no fake grab or
+  show log. When the portal is available, xtervo binds the shortcut and on activation
+  requests window attention/activation only (Wayland full Quake positioning/dropdown/
+  always-on-top/unminimize is not claimed; `xdg_toplevel_drag_v1`, layer-shell and
+  runtime window icons remain protocol/compositor boundaries). Wayland session snapshots
+  only store the size (`position_known=false`), so they never pollute the next X11
+  restore with `(0,0)`.
+- Clipboard/PRIMARY: X11 uses X11 selection; native Wayland uses `wl_data_device`
+  selection offers with bounded pipe reads (1 MiB / 500 ms) and
+  `zwp_primary_selection_device_manager_v1` when advertised. Set/clear require a recent
+  Wayland input serial (`NoSerial` otherwise); failures fall back to arboard/XWayland,
+  and a readable reason is logged once. Image clipboard still uses arboard/XWayland
+  (unavailable on pure Wayland without `DISPLAY`, logged once); unfocused pure-Wayland
+  paste may have no selection offer until focused; compositors without primary-selection
+  protocol fall back as well.
 - Window icon: X11 uses runtime `_NET_WM_ICON`; Wayland associates the installed
   `xtervo.desktop` with `app_id=xtervo`, and no icon is written at runtime.
 - Terminal fonts can be chosen from installed monospace families; the bundled
@@ -386,17 +410,28 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   lazy separate RGBA color atlas, 8 MiB total by default). SVG `<image>` supports
   bounded embedded data-URL raster images (PNG/JPEG/GIF/WebP: ≤64 KiB decoded per
   image, ≤128 KiB total, ≤64 images, ≤65536 px edge, pixel area charged to the 8M
-  budget; external/relative hrefs, malformed/oversized payloads, SVG-inside-SVG and
-  `<text>` remain rejected/fallback). SVG `<text>`/external resources and a few COLR
-  v1 edge cases (negative normalized radial radii, axis instances) still fall back to
-  monochrome/placeholder (see `docs/FONT_FALLBACK.md`).
+  budget; external/relative hrefs, malformed/oversized payloads and SVG-inside-SVG
+  remain rejected/fallback). Bounded plain SVG `<text>/<tspan>` is supported using a
+  single in-memory local mono font from `discover_font_path()` (no system font scan or
+  network; <=256 chars, <=64 text elements, <=512 laid-out glyphs; textPath/tref/
+  altGlyph/external hrefs/CSS imports/mixed text+image rejected). COLR v1 negative
+  normalized radial radii now follow the spec (truncate at radius 0; Pad interpolated,
+  Repeat/Reflect shifted, degenerate/unsafe geometry fails closed), and default
+  variable-axis instances are handled correctly, but arbitrary non-default axis
+  instances remain unsupported. GPU non-PNG sbix (JPEG/TIFF) still falls back to
+  monochrome; external resources/textPath remain boundaries (see
+  `docs/FONT_FALLBACK.md`).
 - IME: X11 uses winit's XIM (fcitx5 / ibus); native Wayland uses text-input-v3. Chinese
   input has been tested with GNOME 46 + fcitx5 (pinyin); fcitx5 RIME (luna_pinyin),
   ibus-libpinyin and X11 fcitx5 XIM (pinyin/RIME) have also been regressed separately.
   Debian 12 headless sway 1.7 (wlroots 0.15.1) + fcitx5 pinyin also passed a
   text-input-v3 commit in a KVM guest (synthetic wtype virtual-keyboard injection only;
   real evdev/uinput/physical input and focus-boundary SKIP items are in
-  `docs/IME_MATRIX.md`). Uncovered rows such as Wayland candidate-window visibility and
+  `docs/IME_MATRIX.md`). A 2026-12-25 host GNOME 46 Wayland headless rerun
+  (`e2e_wayland_phase1.sh`, pure Wayland without DISPLAY) passed 15/0/2 including
+  fcitx5 pinyin text-input-v3; RIME skipped because the host lacks
+  `/usr/share/rime-data/luna_pinyin.schema.yaml` and ibus-libpinyin is not installed on
+  this host. Uncovered rows such as Wayland candidate-window visibility and
   Settings focus edges are listed in `docs/IME_MATRIX.md`; other compositors/IMEs still
   need matrix testing. More Wayland limitations and verification details are in
   `docs/WAYLAND_ADAPTATION.md`.
@@ -417,12 +452,18 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   enabling "Restore scrollback and screen" (`restore_scrollback=true`) makes a clean
   exit save each pane's visible screen plus bounded history (0–2000 lines, 500 by
   default) into session v3 as gzip+base64, restored before any PTY output. The
-  snapshot and its `.bak` are unencrypted on disk (and may contain secrets), and a
-  hard crash may miss the latest history. With `restore_session_on_startup=true`
-  autosave runs every 2s (layout-only, never blocking the UI); unclean exits are
-  detected via a running marker and restored. Session v3 stores geometry/maximized/
-  active_tab/tabs for all windows plus the optional per-pane scrollback; a corrupt
-  primary falls back to the previous `.bak`. SSH/Serial/Telnet tabs keep their
+  snapshot and its `.bak` are unencrypted on disk (and may contain secrets); a design
+  proposal only exists in `docs/SESSION_ENCRYPTION_PROPOSAL.md`, no encryption product
+  code yet. With `restore_session_on_startup=true` layout autosave runs every 2s
+  (never blocking the UI); setting `autosave_scrollback=true` (Settings -> Terminal ->
+  Behavior; effective only when `restore_scrollback && restore_session_on_startup`)
+  adds a bounded background scrollback capture every 15s that respects the existing
+  cell/compression/32 MiB budgets, never overlaps layout writes, and uses atomic writes;
+  a SIGKILL restores the latest safe snapshot via the running marker, while save
+  failures (ENOSPC/permissions) log and keep the previous session/.bak. Unclean exits
+  are detected via the running marker and restored. Session v3 stores geometry/
+  maximized/active_tab/tabs for all windows plus the optional per-pane scrollback; a
+  corrupt primary falls back to the previous `.bak`. SSH/Serial/Telnet tabs keep their
   title/layout/cwd and fall back to a plain shell by default; see the opt-in reconnect
   toggle below.
 - Session restore keeps SSH/Serial/Telnet profiles as a plain shell by default. Set
@@ -455,9 +496,20 @@ Changelog: [`CHANGELOG.md`](CHANGELOG.md).
   runs, clean-container tar/.deb install/upgrade/rollback/uninstall, and the offline
   `install-release.sh` flow (`scripts/test_release_local.sh`). AUR and Homebrew are
   **not published yet**, and the AppImage is **not uploaded to a release**.
-  Auto-update, crash reporting/upload, Snap, and an APT repository are still not
-  implemented; release signing is implemented but off by default. Upgrades go through
-  the new tar's `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
+  Explicit CLI auto-update is available (`xtervo --check-update`, `xtervo --update` /
+  `--check-update --install`): it verifies SHA-256, enforces `gpgv` verification when a
+  pinned key/fingerprint is configured, extracts into a private temp dir and only runs
+  the verified package's `install.sh --prefix`, preserving rollback; there is no
+  background/silent updater or update UI (offline regression:
+  `scripts/test_update_local.sh`). Panics write a bounded redacted local crash report
+  (0600, <=128 KiB, newest 5; never uploaded) with a next-start notice, `--diagnose`
+  and `xtervo diag crash`; crash upload is not implemented. Snap manifest
+  (`packaging/snap/`, static validation only; no `snapcraft pack` run/publish) and APT
+  repository generator (`scripts/build_apt_repo.sh`, local Packages/Release/GPG
+  verification tests; no signing key/hosting/upload) are implemented. Release signing
+  is implemented but off by default; real release upload/download and signing-key
+  acceptance still need maintainer accounts/keys. Upgrades go through the new tar's
+  `install.sh` or a new `.deb`; rollback uses `install.sh --rollback`.
   Platform matrix: [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md). See
   [`packaging/README.md`](packaging/README.md).
 

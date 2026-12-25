@@ -31,8 +31,9 @@ update UI. `xtervo --check-update` only queries the latest release; `xtervo --up
 (or `--check-update --install`) downloads the release tarball, verifies SHA-256, requires
 `gpgv` verification when a pinned public key/fingerprint is configured, and runs the
 verified package's `install.sh --prefix` while preserving rollback. Crash upload,
-published AppImage/Flatpak/Snap packages, an APT repository, and default-on release
-signing are not implemented. Panics write a bounded, redacted local crash report that
+published AppImage/Flatpak/Snap packages, a hosted APT repository, and default-on
+release signing are not implemented (Snap manifest and APT repo generator scripts exist
+for maintainers; publishing still requires accounts/keys). Panics write a bounded, redacted local crash report that
 is never uploaded (`--diagnose` / `xtervo diag crash`). Release artifacts can optionally
 be signed with GPG (`SHA256SUMS.asc`), and `scripts/install-release.sh` can verify a
 pinned public key and fingerprint; see
@@ -45,11 +46,12 @@ manually as described above. See also
 
 ## Does xtervo work on Wayland?
 
-Yes. Wayland sessions are supported through XWayland (the documented runtime path), and
-native Wayland has additional limitations: clients cannot set global window positions,
-so `set_position` is a no-op and Quake mode is unavailable; native file drag-and-drop is
-unsupported; clipboard access needs `ext-/wlr-data-control`; and session snapshots store
-only the window size. See [Known limitations](known-limitations.md) for details.
+Yes. Native Wayland is supported (XWayland remains available as fallback): native
+`wl_data_device` clipboard/PRIMARY text and external `text/uri-list` file drops are
+implemented; window positioning and full Quake mode remain limited (GNOME 46 has no
+`GlobalShortcuts` portal, so Quake is explicitly disabled; layer-shell/`xdg_toplevel_drag_v1`
+and runtime window icons are protocol boundaries); session snapshots store only the
+window size. See [Known limitations](known-limitations.md) for details.
 
 ## How do I use fcitx5 or another input method?
 
@@ -60,10 +62,12 @@ whether the session is X11 or Wayland, and the relevant logs.
 
 ## Why doesn't copy/paste work on Wayland?
 
-Clipboard and PRIMARY work on X11 and on "Wayland window + XWayland". Pure Wayland needs
-the compositor to provide `ext-/wlr-data-control`, which GNOME/Mutter 46 does not. When
-the operation fails, xtervo prints a readable reason once. Native Wayland clipboard
-support therefore depends on the compositor.
+Clipboard/PRIMARY works on X11 and native Wayland via `wl_data_device` (plus
+`zwp_primary_selection_device_manager_v1` when advertised). Pure Wayland needs a recent
+input serial to own the selection; if native access fails it falls back to
+XWayland/arboard and prints a readable reason once. Image clipboard still requires
+XWayland/arboard (unavailable on pure Wayland without `DISPLAY`); unfocused pure-Wayland
+paste may have no selection offer until focused.
 
 ## Is xtervo using the GPU or software rendering?
 

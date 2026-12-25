@@ -811,3 +811,15 @@ fcitx5/sway 包及字体符号链接保留（见 3.10）；真实 `~/.config/fci
 手动改成 PASS；先查 `fcitx5.log`、`rime-schemas.txt`、`ime-state.txt` 与原 RIME
 配置目录。如果 ibus 行 `ibus engine` 不是 `libpinyin`，脚本同样 SKIP（exit 2），
 先查 `ibus.log`、`input-sources.txt` 与 `gnome-shell.log`。
+
+## 2026-12-25 宿主机复测（GNOME 46 Wayland headless）
+
+- 环境：当前宿主机 Ubuntu（GNOME Shell 46，Wayland），`scripts/e2e_wayland_phase1.sh`
+  使用私有 HOME/XDG/DBus/instance + headless Mutter，`XTERVO_WL_NO_X11=1`（纯 Wayland，
+  无 DISPLAY）；二进制为合并后 `target/release/xtervo`。
+- 结果：`PASS=15 FAIL=0 SKIP=2`；包含 `text-input-v3` 提交中文通过（fcitx5 pinyin），
+  纯 Wayland 无 XWayland 误导数据、Quake 明确降级、无假注册；证据
+  `.logs/exp-dev-wave/ime-phase1/`（含 `01-wl-start.png`/`03-wl-ime.png`）。
+- `scripts/e2e_wayland_rime.sh`：宿主机缺 `/usr/share/rime-data/luna_pinyin.schema.yaml`，
+  脚本按约定输出 `SKIP`（exit 2），不计为 PASS；ibus 行未运行（宿主机未安装
+  `ibus-libpinyin`）。两项仍以既有 KVM 矩阵证据为准，不伪造宿主机通过。

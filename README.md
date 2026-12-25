@@ -300,16 +300,20 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 
 ## 已知限制
 
-> 截至 2026-12-24：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
-> atlas、滚动历史/屏幕恢复 v3）；**3 项部分完成**：连字 shaping + COLR/SVG
-> （A/B/C/D 已落地：shaping 默认关闭；COLR v0/v1、有界 SVG 子集与内嵌位图已支持，
-> SVG 文本/外部资源与 COLR v1 少数边界见 `docs/FONT_FALLBACK.md`）、IME
-> 矩阵（Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11 已验证，其余未测）、发布分发（本地打包/容器/签名
-> 验签与 Flatpak 本地 Docker 构建/运行已验证，账号发布与 Flathub 发布未做）；原生 Wayland 跨窗口 Tab DnD
-> 已通过 `third_party/winit` 最小补丁实现（未改 Slint；默认开启，决策/边界见 `docs/WAYLAND_DND_DECISION.md`）。
-> 2026-12-24 新增完成：非不透明默认背景 GPU-native 合成、SVG 内嵌位图
-> （PNG/JPEG/GIF/WebP data URL）、会话恢复可选重连远端 Profile。其余条目是平台
-> 边界或已实现行为说明，不是待办。
+> 截至 2026-12-25：原 7 项剩余限制中 **3 项已完成**（设置控件级焦点、多页
+> atlas、滚动历史/屏幕恢复 v3）；**3 项仍部分完成**：连字 shaping + COLR/SVG
+> （shaping 默认关闭；COLR v0/v1、有界 SVG 子集含内嵌位图与受限 `<text>` 已支持，
+> 外部资源、任意可变轴实例与非 PNG sbix 位图仍回落，见 `docs/FONT_FALLBACK.md`）、
+> IME 矩阵（Ubuntu KVM Wayland fcitx5 pinyin/RIME/ibus + Debian X11 已验证；2026-12-25
+> 宿主机 GNOME 46 Wayland 复测 fcitx5 pinyin 通过，RIME/ibus 因宿主机缺数据包 SKIP，
+> 其余未测）、发布分发（本地打包/容器/签名验签、Flatpak 本地 Docker 构建/运行已验证，
+> Snap manifest 与 APT 仓库脚本、自动更新 CLI、本地崩溃报告已实现；账号上传/上架与
+> 真实签名 key 未做）。
+> 2026-12-25 新增完成：原生 Wayland `wl_data_device` 剪贴板/PRIMARY 与外部
+> `text/uri-list` 文件拖放、会话恢复可选重连与周期滚动历史 autosave、GPU-native
+> 分数 HiDPI/Sixel 缩放与混合 GPU 选择回退、COLR v1 负半径径向渐变与受限 SVG `<text>`、
+> `--check-update`/`--update`、本地脱敏崩溃报告、Snap/APT 仓库产物、GlobalShortcuts
+> portal 探测。其余条目是平台边界或已实现行为说明，不是待办。
 
 - 终端字形光栅仍是 CPU（按需生成 atlas），但已改为双缓冲持久帧：`Image` 只做 refcount
   clone，不再每帧整屏 `SharedPixelBuffer` 拷贝；默认请求 GPU-native（Skia/WGPU30
@@ -322,7 +326,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   限制的直通 alpha 终合 pass。GPU 字形图集默认 4 页 1024² R8 texture array（4 MiB，
   `XTERVO_ATLAS_PAGES=1..=8` 可调）：先顺序填页，页满后整页 LRU 驱逐当前帧未引用
   的页；只有单帧可见字形把全部页都占用、确实放不下时才清空重建并重试当前帧
-  （仍放不下则回退，不静默丢字形）。
+  （仍放不下则回退，不静默丢字形）。2026-12-25 评估：字形光栅只在 atlas miss 时
+  在 CPU 进行并常驻上传；首帧后光标/局部刷新帧不再光栅化，未发现每帧 CPU 字形
+  瓶颈，因此暂不重写 GPU 字形光栅器（见 `docs/GPU_GLYPH_RASTER_EVALUATION.md`）。
+  GPU-native 在 150% 等分数缩放下按逻辑 grid 计算真实物理 target（60x16@1.5 →
+  810x456，不再 840x464），内联 Sixel/IIP 按 `scale_factor` 缩放（64x6@1.5 →
+  96x9）；混合 GPU Wayland 下若 `WGPU_ADAPTER_NAME` 无匹配或选中非显示 GPU，
+  预检会记录原因并回退 CPU/Skia 而不是 panic。
 - 标签页支持拖拽排序（有落点提示）；分屏支持分隔条拖拽、双击 pane 手柄
   最大化/还原、拖拽手柄交换 pane。X11 支持把 Tab **拖出窗口**松手新建窗口，
   也支持拖到另一个 xtervo 窗口内松手（PTY/runtime 迁移，目标已有 Tab 保留）。
@@ -335,6 +345,14 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   同源；`xdg_toplevel_drag_v1` 跟手未接）。关闭原生开关回退旧的 Slint
   拖拽/单窗口近似；Wayland 也可用 Tab 右键「移到新窗口」或命令面板
   `Move Tab to New Window`。
+- 原生 Wayland 外部文件拖放已支持：`third_party/winit` 的 `wl_data_device` bridge
+  只接受 `text/uri-list`，按 64 KiB / 256 项 / 单路径 4096 字节上限 fail-closed
+  解析本地 `file://` URI（拒绝 HTTP/远程 host/畸形编码/NUL/query/fragment），
+  带窗口局部坐标 hover 并通过现有 `drop_files_into_pane` 插入/忽略只读 pane；
+  非 `text/uri-list` 与不合法列表销毁 offer 且不触发 drop。纯 Wayland 剪贴板/
+  PRIMARY 走 `wl_data_device` + `zwp_primary_selection_device_manager_v1`（若合成器
+  提供）：需要最近输入 serial；原生失败时回退 arboard/XWayland，图片剪贴板仍走
+  arboard/XWayland（纯 Wayland 无 `DISPLAY` 时不可用并记录一次限制）。
 - 字体可选本机等宽字体（内置 JetBrains Mono / DejaVu 回退），中文自动回退
   WenQuanYi Micro Hei / Droid / Noto CJK，彩色 emoji 默认开启（Noto Color Emoji
   CBDT/CBLC/sbix，`XTERVO_COLOR_EMOJI=0` 可关）。GPU-native 路径可用
@@ -345,8 +363,12 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   按需分配的 RGBA color atlas，默认总常驻 8 MiB；`XTERVO_COLOR_EMOJI=0` 可关）；
   SVG `<image>` 内嵌位图已支持受限 data URL（PNG/JPEG/GIF/WebP；单图解码 ≤64 KiB、
   总解码 ≤128 KiB、图数 ≤64、单边 ≤65536、像素总量计入 8M 预算；预检拒绝外链/畸形/超限/
-  SVG-in-SVG）。SVG `<text>`/外部资源、COLR v1 负半径径向渐变与可变轴实例等边界仍回落
-  单色/占位（详见 `docs/FONT_FALLBACK.md`）。
+  SVG-in-SVG）。SVG `<text>/<tspan>` 已支持受限纯文本子集（仅使用 `discover_font_path()`
+  提供的单一本地等宽字体内存库，不扫系统字体/不联网；≤256 字符、≤64 text 节点、
+  ≤512 布局字形，拒绝 textPath/tref/altGlyph/外链/CSS import/混合图文）；COLR v1
+  负半径径向渐变按规范在 r=0 截断（Pad 插值/Repeat/Reflect/退化安全），可变轴默认实例
+  正确处理但任意非默认轴实例仍不支持；GPU 非 PNG sbix（JPEG/TIFF）仍回落单色。
+  外部资源、textPath 等其余 SVG/COLR 边界详见 `docs/FONT_FALLBACK.md`。
 - IME：X11 走 winit 的 XIM（fcitx5 / ibus）；原生 Wayland 走 text-input-v3。
   GNOME 46 + fcitx5（pinyin）已在 KVM guest 的真实 Wayland session 中实测提交中文；
   fcitx5 RIME（luna_pinyin）、ibus-libpinyin 与 X11 fcitx5 XIM（pinyin/RIME）也已单独回归，
@@ -354,8 +376,11 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   text-input-v3 提交（仅 wtype 虚拟键盘注入；真实 evdev/uinput/物理键盘与焦点边界等
   SKIP 项见 [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)）。Fedora 42 上的 KDE/KWin 6.6.4
   headless 尝试只建立到 fcitx5 input-method-v1 上下文，未取得可用输入提交路径，按
-  SKIP 记录（上述矩阵第 18 行），不计为通过。Wayland 候选窗可见性和
-  Settings 焦点边界等未覆盖项见上述矩阵。其他合成器/输入法仍需矩阵验证。
+  SKIP 记录（上述矩阵第 18 行），不计为通过。2026-12-25 在宿主机 GNOME 46 Wayland
+  headless 复测 `e2e_wayland_phase1.sh`（纯 Wayland，无 DISPLAY）：PASS=15 FAIL=0
+  SKIP=2（fcitx5 pinyin text-input-v3 提交中文通过）；`e2e_wayland_rime.sh` 因宿主机缺
+  `/usr/share/rime-data/luna_pinyin.schema.yaml` SKIP，ibus-libpinyin 宿主机未安装未跑。
+  Wayland 候选窗可见性和 Settings 焦点边界等未覆盖项见上述矩阵。其他合成器/输入法仍需矩阵验证。
 - 设置页搜索支持 ↑/↓ 选择、Enter 打开；命中后可聚焦到具体控件（输入框/开关/
   步进器/分段选择）或滚动到行/卡片，`Tab` 焦点链已补。动态列表行仍需用 Tab
   进入；只读路径/只读 socket 行会高亮并滚动而不是抢键盘焦点。
@@ -374,8 +399,13 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   合计不超过 1,000,000 cells 预算；pane 变宽时 actor 按当前实际尺寸裁剪历史。
   Unix 上 session.json、临时文件与 `.bak` 创建即 0600（仅所有者读写）；内容仍是
   磁盘明文（可能含密码/令牌），且异常崩溃时可能没有最新历史。
-  `restore_session_on_startup=true` 时每 2s autosave（autosave 只存布局，不阻塞
-  UI）；异常退出通过 running marker 检测并恢复。默认恢复远端 Profile 时仍回退普通
+  `restore_session_on_startup=true` 时每 2s autosave（默认只存布局，不阻塞 UI）；
+  额外开启 `autosave_scrollback=true`（Settings → Terminal → Behavior，仅当
+  `restore_scrollback && restore_session_on_startup` 生效）时，后台每 15s 做一次
+  有界滚动历史捕获，不与布局写入/导出重叠、复用现有 cell/压缩/32 MiB 预算和原子写；
+  SIGKILL 后可由 running marker 恢复最近一次安全快照；保存失败/ENOSPC 有日志且保留
+  原 session/.bak。会话加密目前只有方案文档 `docs/SESSION_ENCRYPTION_PROPOSAL.md`，
+  产品代码仍未加密。异常退出通过 running marker 检测并恢复。默认恢复远端 Profile 时仍回退普通
   shell（保留标题/布局/cwd）；设置页 Terminal → Behavior 开启 `restore_connect_profiles`
   （仅启动/恢复生效）后，恢复会尝试通过现有启动路径重连 SSH/Serial/Telnet：
   Serial/Telnet 启动失败回退普通 shell；SSH 仅在有效 `StrictHostKeyChecking` 为
@@ -395,9 +425,16 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
   本地已验证 AppImage
   可复现构建与干净容器运行，以及 tar/.deb 干净容器安装/升级/回滚/卸载、
   `install-release.sh` 离线流程（`scripts/test_release_local.sh`）。但
-  **AUR/Homebrew 尚未发布，AppImage 尚未上传 release**。自动更新、崩溃报告、
-  Snap、APT 仓库仍未实现；发布签名已实现但默认未启用。平台支持矩阵见
-  [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)。
+  **AUR/Homebrew 尚未发布，AppImage 尚未上传 release**。自动更新提供显式 CLI
+  `xtervo --check-update` / `--update`（或 `--check-update --install`）：校验
+  SHA-256、配置固定公钥时用 `gpgv` 强制验签、解压到私有临时目录后只执行包内
+  `install.sh --prefix`，保留 rollback 且不后台静默更新；离线回归
+  `scripts/test_update_local.sh`。panic 写入本地脱敏崩溃报告（0600、≤128 KiB、保留 5 份，
+  不上传），下次启动提示且 `--diagnose`/`xtervo diag crash` 可读。Snap manifest
+  （`packaging/snap/`，静态校验通过，未实际 `snapcraft pack`/未上架）与 APT 仓库
+  生成脚本（`scripts/build_apt_repo.sh`，本地 Packages/Release/GPG 验签测试通过，未托管/上传）
+  已实现。发布签名已实现但默认未启用；真实 release 上传/下载与签名 key 在线验收仍需
+  维护者账号/密钥。平台支持矩阵见 [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)。
 
 ## 反馈与许愿
 
