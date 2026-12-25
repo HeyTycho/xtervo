@@ -95,6 +95,7 @@ nav:
       - GPU 性能: GPU_PERFORMANCE.md
       - 渲染路线: RENDERING_ROADMAP.md
   - 状态与报告:
+      - 已知限制: KNOWN_LIMITATIONS.md
       - Mainline 状态: MAINLINE_STATUS.md
       - 功能矩阵: FEATURE_MATRIX.md
       - 闭环报告: CLOSURE.md
