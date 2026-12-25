@@ -64,11 +64,11 @@ pub fn filter_scene_text_to_damage_bounds(
                 continue;
             };
             let cell_rect = |cell: &TextCell| {
-                let x = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
-                let y = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
+                let x = layout.column_edge(f32::from(cell.col));
+                let y = layout.row_edge(f32::from(cell.row));
                 let span = if cell.attributes.wide { 2.0 } else { 1.0 };
-                let right = x + layout.cell_width * span;
-                let bottom = y + layout.cell_height;
+                let right = layout.column_edge(f32::from(cell.col) + span);
+                let bottom = layout.row_edge(f32::from(cell.row) + 1.0);
                 (x, y, right, bottom)
             };
             let hit = |cell: &TextCell| {
@@ -211,6 +211,37 @@ impl TextLayout {
             origin_y: self.origin_y + dy,
             ..self
         }
+    }
+
+    /// Pixel-snapped left edge of grid column `col`.
+    ///
+    /// Fractional HiDPI layouts (for example a 9px logical cell at 150% =
+    /// 13.5 physical pixels) need every cell boundary rounded from its
+    /// absolute grid coordinate so adjacent cells share one exact edge and tile
+    /// the target without seams or overlaps. The last column edge equals the
+    /// logical grid width times the scale factor (60 cells * 13.5 = 810).
+    #[inline]
+    pub fn column_edge(&self, col: f32) -> f32 {
+        (self.origin_x + col * self.cell_width).round()
+    }
+
+    /// Pixel-snapped top edge of grid row `row`.
+    #[inline]
+    pub fn row_edge(&self, row: f32) -> f32 {
+        (self.origin_y + row * self.cell_height).round()
+    }
+
+    /// Pixel-snapped `[left, top, right, bottom]` of a cell spanning
+    /// `span` columns and one row.
+    pub fn snapped_cell_rect(&self, row: u16, col: u16, span: u16) -> [f32; 4] {
+        let col = f32::from(col);
+        let row = f32::from(row);
+        [
+            self.column_edge(col),
+            self.row_edge(row),
+            self.column_edge(col + f32::from(span.max(1))),
+            self.row_edge(row + 1.0),
+        ]
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -929,10 +960,10 @@ fn push_glyph_quad(
     slot: GlyphSlot,
     x: f32,
     baseline_y: f32,
-    cell_x: f32,
-    cell_width: f32,
-    cell_y: f32,
-    cell_height: f32,
+    cell_left: f32,
+    cell_top: f32,
+    cell_right: f32,
+    cell_bottom: f32,
     color: [f32; 4],
     frame: &mut TextGeometry,
 ) -> Option<f32> {
@@ -944,12 +975,12 @@ fn push_glyph_quad(
     let center = left + slot.w as f32 / 2.0;
     let (right, bottom) = (left + slot.w as f32, top + slot.h as f32);
 
-    // Round the cell edges so clipped quads stay pixel-aligned with the damage
-    // rects, which the scene builder derives from integer cell rectangles.
-    let clipped_left = left.max(cell_x.round());
-    let clipped_top = top.max(cell_y.round());
-    let clipped_right = right.min((cell_x + cell_width).round());
-    let clipped_bottom = bottom.min((cell_y + cell_height).round());
+    // Cell edges are already snapped to whole pixels by TextLayout, so the
+    // clip matches the damage rects and the cell background tiling exactly.
+    let clipped_left = left.max(cell_left);
+    let clipped_top = top.max(cell_top);
+    let clipped_right = right.min(cell_right);
+    let clipped_bottom = bottom.min(cell_bottom);
     if clipped_right <= clipped_left || clipped_bottom <= clipped_top {
         // Fully outside the cell: nothing can be painted. Keep the ink center
         // so a combining mark can still be centered on the base glyph.
@@ -987,23 +1018,23 @@ fn push_glyph_quad(
 fn push_color_quad(
     atlas: &GlyphAtlas,
     slot: GlyphSlot,
-    cell_x: f32,
-    cell_y: f32,
-    cell_width: f32,
-    cell_height: f32,
+    cell_left: f32,
+    cell_top: f32,
+    cell_right: f32,
+    cell_bottom: f32,
     frame: &mut TextGeometry,
 ) -> Option<f32> {
     if slot.is_empty() {
         return None;
     }
-    let left = (cell_x + slot.xmin as f32).round();
-    let top = (cell_y + slot.ymin as f32).round();
+    let left = (cell_left + slot.xmin as f32).round();
+    let top = (cell_top + slot.ymin as f32).round();
     let center = left + slot.w as f32 / 2.0;
     let (right, bottom) = (left + slot.w as f32, top + slot.h as f32);
-    let clipped_left = left.max(cell_x.round());
-    let clipped_top = top.max(cell_y.round());
-    let clipped_right = right.min((cell_x + cell_width).round());
-    let clipped_bottom = bottom.min((cell_y + cell_height).round());
+    let clipped_left = left.max(cell_left);
+    let clipped_top = top.max(cell_top);
+    let clipped_right = right.min(cell_right);
+    let clipped_bottom = bottom.min(cell_bottom);
     if clipped_right <= clipped_left || clipped_bottom <= clipped_top {
         return Some(center);
     }
@@ -1088,9 +1119,11 @@ fn build_frame(
             if attributes.wide {
                 frame.wide_cells += 1;
             }
-            let x0 = (layout.origin_x + f32::from(cell.col) * layout.cell_width).round();
-            let y0 = (layout.origin_y + f32::from(cell.row) * layout.cell_height).round();
-            let span_width = layout.cell_width * span as f32;
+            let col_f = f32::from(cell.col);
+            let row_f = f32::from(cell.row);
+            let [x0, y0, x1, y1] = layout.snapped_cell_rect(cell.row, cell.col, span as u16);
+            let span_width = x1 - x0;
+            let row_height = y1 - y0;
             // SceneBuilder appends zero-width marks (e.g. VS16) to cell.text.
             // Only VS16 changes color-emoji preference for geometric arrows.
             let has_vs16 = cell.text.chars().any(|mark| mark == '\u{FE0F}');
@@ -1108,7 +1141,7 @@ fn build_frame(
                     .is_some_and(|default| default & 0x00ff_ffff == cell.background & 0x00ff_ffff);
             if !same_as_clear {
                 frame.solids.push(SolidInstance {
-                    rect: [x0, y0, span_width, layout.cell_height],
+                    rect: [x0, y0, span_width, row_height],
                     color: rgba(cell.background),
                 });
             }
@@ -1130,7 +1163,10 @@ fn build_frame(
 
             let style = FontStyle::from_attributes(attributes);
             let foreground = rgba(cell.foreground);
-            let baseline_y = y0 + layout.baseline.round();
+            // Cumulative grid baseline: row * cell_height + baseline in the
+            // scaled layout, rounded once to the physical pixel grid.
+            let baseline_y =
+                (layout.origin_y + row_f * layout.cell_height + layout.baseline).round();
             match shape_plans.get(cell_index).and_then(Option::as_ref) {
                 // A preceding shaped cluster covers this cell's glyph. The
                 // background/selection counters above still ran, and underline/
@@ -1140,11 +1176,12 @@ fn build_frame(
                 }
                 Some(CellShape::Start { glyphs, span_cells }) => {
                     frame.ligature_quads += 1;
-                    let cluster_width = layout.cell_width * f32::from(*span_cells);
-                    let left = x0.max(0.0).floor() as u32;
-                    let top = y0.max(0.0).floor() as u32;
-                    let right = (x0 + cluster_width).max(0.0).ceil() as u32;
-                    let bottom = (y0 + layout.cell_height).max(0.0).ceil() as u32;
+                    let cluster_right = layout.column_edge(col_f + f32::from(*span_cells));
+                    let cluster_width = cluster_right - x0;
+                    let left = x0.max(0.0) as u32;
+                    let top = y0.max(0.0) as u32;
+                    let right = cluster_right.max(0.0) as u32;
+                    let bottom = y1.max(0.0) as u32;
                     if right > left && bottom > top {
                         frame.ligature_regions.push(DamageRect::new(
                             left,
@@ -1169,9 +1206,9 @@ fn build_frame(
                                     x0 + planned.x,
                                     baseline_y,
                                     x0,
-                                    cluster_width,
                                     y0,
-                                    layout.cell_height,
+                                    cluster_right,
+                                    y1,
                                     foreground,
                                     &mut frame,
                                 );
@@ -1182,7 +1219,7 @@ fn build_frame(
                                         x0,
                                         y0,
                                         cluster_width,
-                                        layout.cell_height,
+                                        row_height,
                                         foreground,
                                         &mut frame,
                                     );
@@ -1229,16 +1266,8 @@ fn build_frame(
                                 if let Some(slot) = ensured.slot {
                                     let mark_x = center - slot.w as f32 / 2.0;
                                     push_glyph_quad(
-                                        atlas,
-                                        slot,
-                                        mark_x,
-                                        baseline_y,
-                                        x0,
-                                        span_width,
-                                        y0,
-                                        layout.cell_height,
-                                        foreground,
-                                        &mut frame,
+                                        atlas, slot, mark_x, baseline_y, x0, y0, x1, y1,
+                                        foreground, &mut frame,
                                     );
                                 }
                             }
@@ -1253,7 +1282,9 @@ fn build_frame(
                         use unicode_width::UnicodeWidthChar;
                         let cells = ch.width().unwrap_or(1).clamp(1, span);
                         let char_width = layout.cell_width * cells as f32;
-                        let x = x0 + advance_index as f32 * layout.cell_width;
+                        let char_col = col_f + advance_index as f32;
+                        let x = layout.column_edge(char_col);
+                        let char_right = layout.column_edge(char_col + cells as f32);
                         advance_index += cells as i32;
 
                         // Color glyphs (COLR v0/v1, SVG, CBDT/sbix): only emoji code
@@ -1271,15 +1302,8 @@ fn build_frame(
                                 cell_h,
                             ) {
                                 frame.color_glyphs += 1;
-                                base_center = push_color_quad(
-                                    atlas,
-                                    slot,
-                                    x0,
-                                    y0,
-                                    span_width,
-                                    layout.cell_height,
-                                    &mut frame,
-                                );
+                                base_center =
+                                    push_color_quad(atlas, slot, x0, y0, x1, y1, &mut frame);
                                 continue;
                             }
                         }
@@ -1296,15 +1320,15 @@ fn build_frame(
                                     slot,
                                     x + pad,
                                     baseline_y,
-                                    // Clip to the columns this character itself
-                                    // advances over. A synthetic cell can hold more
-                                    // than one base char ("a\tb"); each one still owns
-                                    // exactly its own cell span, while the normal
-                                    // one-char cell maps to `x0..x0+cell_width`.
+                                    // Clip to the snapped columns this character
+                                    // itself advances over. A synthetic cell can hold
+                                    // more than one base char ("a\tb"); each one still
+                                    // owns exactly its own grid span, while the normal
+                                    // one-char cell maps to `x0..x1`.
                                     x,
-                                    char_width,
                                     y0,
-                                    layout.cell_height,
+                                    char_right,
+                                    y1,
                                     foreground,
                                     &mut frame,
                                 );
@@ -1312,12 +1336,7 @@ fn build_frame(
                             _ => {
                                 if ensured.missing {
                                     push_placeholder(
-                                        x0,
-                                        y0,
-                                        span_width,
-                                        layout.cell_height,
-                                        foreground,
-                                        &mut frame,
+                                        x0, y0, span_width, row_height, foreground, &mut frame,
                                     );
                                 } else if !ch.is_whitespace() {
                                     frame.missing_outlines += 1;
@@ -1330,10 +1349,10 @@ fn build_frame(
             }
 
             // Underline/strikeout are cell geometry, not glyph shapes. Their
-            // positions match the CPU renderer (bottom-2 / middle).
-            let cell_height = layout.cell_height.round();
+            // positions match the CPU renderer (bottom-2 / middle) and stay
+            // inside the snapped cell bounds at fractional scales.
             if attributes.underline || attributes.double_underline {
-                let underline_y = y0 + cell_height - 2.0;
+                let underline_y = y1 - 2.0;
                 frame.solids.push(SolidInstance {
                     rect: [x0, underline_y, span_width, 1.0],
                     color: foreground,
@@ -1347,7 +1366,7 @@ fn build_frame(
             }
             if attributes.strikethrough {
                 frame.solids.push(SolidInstance {
-                    rect: [x0, y0 + (cell_height / 2.0).floor(), span_width, 1.0],
+                    rect: [x0, y0 + (row_height / 2.0).floor(), span_width, 1.0],
                     color: foreground,
                 });
             }
@@ -2338,4 +2357,108 @@ pub fn read_target_rgba8(
     drop(mapped);
     buffer.unmap();
     Ok(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fractional_layout() -> TextLayout {
+        TextLayout {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            cell_width: 13.5,
+            cell_height: 28.5,
+            font_size_px: 23,
+            baseline: 22.5,
+            default_background: None,
+        }
+    }
+
+    #[test]
+    fn fractional_cell_edges_tile_physical_target_without_seams() {
+        let layout = fractional_layout();
+        // 60 cols * 13.5 = 810; 16 rows * 28.5 = 456, exactly matching the
+        // logical grid scaled by 1.5.
+        assert_eq!(layout.column_edge(60.0), 810.0);
+        assert_eq!(layout.row_edge(16.0), 456.0);
+
+        // Adjacent cells share one snapped edge: widths alternate 14/13 (cols)
+        // and 29/28 (rows), summing exactly to the target dimensions.
+        assert_eq!(layout.column_edge(1.0), 14.0);
+        assert_eq!(layout.column_edge(2.0), 27.0);
+        assert_eq!(layout.column_edge(3.0), 41.0);
+        assert_eq!(layout.row_edge(1.0), 29.0);
+        assert_eq!(layout.row_edge(2.0), 57.0);
+        assert_eq!(layout.row_edge(3.0), 86.0);
+
+        let mut previous = 0.0;
+        for col in 1..=60 {
+            let edge = layout.column_edge(col as f32);
+            let width = edge - previous;
+            assert!(
+                (13.0..=14.0).contains(&width),
+                "col {col} width {width} must be 13 or 14 physical pixels"
+            );
+            previous = edge;
+        }
+        assert_eq!(previous, 810.0);
+
+        let mut previous = 0.0;
+        for row in 1..=16 {
+            let edge = layout.row_edge(row as f32);
+            let height = edge - previous;
+            assert!(
+                (28.0..=29.0).contains(&height),
+                "row {row} height {height} must be 28 or 29 physical pixels"
+            );
+            previous = edge;
+        }
+        assert_eq!(previous, 456.0);
+
+        assert_eq!(layout.snapped_cell_rect(0, 0, 1), [0.0, 0.0, 14.0, 29.0]);
+        assert_eq!(layout.snapped_cell_rect(1, 1, 1), [14.0, 29.0, 27.0, 57.0]);
+        // A wide cell spans snapped two-column edges without an internal seam.
+        assert_eq!(layout.snapped_cell_rect(0, 0, 2), [0.0, 0.0, 27.0, 29.0]);
+    }
+
+    #[test]
+    fn fractional_damage_filter_uses_snapped_cell_edges() {
+        let layout = fractional_layout();
+        let cell = |col: u16| TextCell {
+            row: 0,
+            col,
+            text: "x".into(),
+            foreground: 0x00ff_ffff,
+            background: 0,
+            attributes: xtervo_scene::TextAttributes::default(),
+        };
+        let mut batch = TextBatch::new(1);
+        for col in 0..3 {
+            batch.push(cell(col));
+        }
+        let mut scene = Scene::default();
+        // Exact snapped bounds of col 1: [14,27) x [0,29).
+        scene.damage = xtervo_scene::DamageRegion {
+            rects: vec![DamageRect::new(14, 0, 13, 29)],
+            full: false,
+        };
+        scene.layers.push(xtervo_scene::SceneLayer {
+            z_index: 0,
+            items: vec![DrawItem::Text(batch)],
+        });
+        filter_scene_text_to_damage_bounds(&mut scene, &layout, false);
+        let cols: Vec<u16> = scene
+            .text_batch()
+            .expect("text batch")
+            .cells
+            .iter()
+            .map(|cell| cell.col)
+            .collect();
+        assert_eq!(
+            cols,
+            vec![1],
+            "snapped damage bounds must keep exactly the intersecting fractional cell"
+        );
+    }
 }

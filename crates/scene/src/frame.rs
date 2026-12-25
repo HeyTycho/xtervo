@@ -75,6 +75,9 @@ pub struct FrameSceneBuilder<'a> {
     style: SelectionStyle,
     /// 图片 source ID 的命名空间（GPU 多 pane 时用 pane id）。
     source_namespace: u64,
+    /// Display scale factor used to convert logical inline-image pixels to
+    /// physical destination pixels (1.0 for 1x/headless callers).
+    display_scale: f32,
 }
 
 impl<'a> FrameSceneBuilder<'a> {
@@ -88,7 +91,22 @@ impl<'a> FrameSceneBuilder<'a> {
             background: None,
             style: SelectionStyle::default(),
             source_namespace: 0,
+            display_scale: 1.0,
         }
+    }
+
+    /// Sets the display scale factor for inline image destination geometry.
+    ///
+    /// Inline image source pixels keep their CPU/Slint logical size at 1x and
+    /// scale with the window DPI: a 64x6 image is 96x9 physical pixels at 1.5x.
+    /// Non-finite or non-positive values fall back to 1.0.
+    pub fn display_scale(mut self, scale: f32) -> Self {
+        self.display_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        self
     }
 
     /// Overrides the scene revision. Defaults to [`Frame::generation`].
@@ -140,6 +158,7 @@ impl<'a> FrameSceneBuilder<'a> {
             background,
             style,
             source_namespace,
+            display_scale,
         } = self;
 
         let mut layers: BTreeMap<i32, Vec<DrawItem>> = BTreeMap::new();
@@ -160,7 +179,7 @@ impl<'a> FrameSceneBuilder<'a> {
         // deterministic; BTreeMap fixes the cross-layer order.
         for image in &frame.images {
             if let Some((layer_z, instance)) =
-                image_instance(frame, viewport, image, source_namespace)
+                image_instance(frame, viewport, image, source_namespace, display_scale)
             {
                 layers
                     .entry(layer_z)
@@ -382,6 +401,7 @@ fn image_instance(
     viewport: Viewport,
     image: &InlineImage,
     source_namespace: u64,
+    display_scale: f32,
 ) -> Option<(i32, ImageInstance)> {
     if image.width == 0 || image.height == 0 {
         return None;
@@ -407,14 +427,20 @@ fn image_instance(
 
     let cell_w = viewport.cell_w.max(1.0);
     let cell_h = viewport.cell_h.max(1.0);
+    // Inline image source pixels are logical-sized at 1x (CPU/Slint shows a
+    // 64x6 source as 64x6 logical px and Slint scales it to 96x9 physical at
+    // 1.5x). The GPU scene is in physical target pixels, so apply the display
+    // scale to the un-cropped source size and fit box consistently.
+    let scaled_src_w = image.width as f32 * display_scale;
+    let scaled_src_h = image.height as f32 * display_scale;
     let cells_w = meta
         .map(|meta| meta.cells_w)
         .filter(|cells| *cells > 0)
-        .unwrap_or_else(|| pixels_to_cells(image.width, cell_w));
+        .unwrap_or_else(|| pixels_to_cells(scaled_src_w, cell_w));
     let cells_h = meta
         .map(|meta| meta.cells_h)
         .filter(|cells| *cells > 0)
-        .unwrap_or_else(|| pixels_to_cells(image.height, cell_h));
+        .unwrap_or_else(|| pixels_to_cells(scaled_src_h, cell_h));
 
     let x = image.col as f32 * cell_w;
     let y = image.row as f32 * cell_h;
@@ -427,7 +453,12 @@ fn image_instance(
         // the pane-fit behavior; otherwise only shrink to fit the remaining viewport.
         let avail_w = (viewport.cell_w.max(0.0) * viewport.cols as f32 - x).max(cell_w);
         let avail_h = (viewport.cell_h.max(0.0) * viewport.rows as f32 - y.max(0.0)).max(cell_h);
-        fit_inline_image_size(source_rect.w, source_rect.h, avail_w, avail_h)
+        fit_inline_image_size(
+            source_rect.w * display_scale,
+            source_rect.h * display_scale,
+            avail_w,
+            avail_h,
+        )
     };
     let destination = Rect::new(x, y, display_w, display_h);
     if destination.is_empty() || !destination.is_finite() {
@@ -472,8 +503,8 @@ fn image_instance(
     ))
 }
 
-fn pixels_to_cells(pixels: u32, cell_pixels: f32) -> u16 {
-    let cells = (pixels as f32 / cell_pixels.max(1.0)).ceil();
+fn pixels_to_cells(pixels: f32, cell_pixels: f32) -> u16 {
+    let cells = (pixels.max(0.0) / cell_pixels.max(1.0)).ceil();
     cells.clamp(1.0, u16::MAX as f32) as u16
 }
 

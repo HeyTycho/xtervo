@@ -381,13 +381,21 @@ pub fn retain_for(window: WindowId, active: &[u64]) {
 pub struct PaneFrame<'a> {
     pub pane: u64,
     pub frame: &'a Frame,
-    /// Renderer 的物理像素网格（与 `frame` 必须一致，否则本帧回 CPU）。
+    /// Renderer 的网格列/行（与 `frame` 必须一致，否则本帧回 CPU）。
     pub cols: usize,
     pub rows: usize,
-    pub cell_w: usize,
-    pub cell_h: usize,
+    /// 物理像素 cell 尺寸。分数缩放（150% 逻辑 9x19）时为 13.5x28.5，
+    /// 不再向上取整成 14x29，否则 target 宽度 840 会被 Slint 缩回 810（发糊）。
+    pub cell_w: f32,
+    pub cell_h: f32,
+    /// 与逻辑网格 * scale 精确对齐的物理 target 尺寸（60 cols @1.5 = 810x456）。
+    pub target_width: u32,
+    pub target_height: u32,
     pub baseline: i32,
     pub font_size: f32,
+    /// 显示缩放因子（物理像素 / 逻辑像素），用于把内联图片目标尺寸
+    /// 从 CPU/Slint 的逻辑像素语义换算到物理 target 像素。
+    pub display_scale: f32,
     /// [regular, bold, italic, bold_italic]，与 CPU `FontSet` 一致。
     pub font_paths: [&'a str; 4],
     /// 主题默认背景（0x00RRGGBB），同时作为 Scene background/clear。
@@ -741,27 +749,32 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
         // 布局/PTY resize 的中间态：本帧不冒险用错网格，回 CPU。
         return None;
     }
-    if input.cell_w == 0 || input.cell_h == 0 {
+    if !input.cell_w.is_finite()
+        || !input.cell_h.is_finite()
+        || input.cell_w <= 0.0
+        || input.cell_h <= 0.0
+    {
         return None;
     }
     if !ensure_state(input) {
         return None;
     }
 
-    let width = (input.cols * input.cell_w) as u32;
-    let height = (input.rows * input.cell_h) as u32;
+    let width = input.target_width;
+    let height = input.target_height;
     if width == 0 || height == 0 {
         return None;
     }
 
     let viewport = Viewport {
-        cell_w: input.cell_w as f32,
-        cell_h: input.cell_h as f32,
+        cell_w: input.cell_w,
+        cell_h: input.cell_h,
         cols: input.cols,
         rows: input.rows,
     };
     let mut scene = SceneBuilder::from_frame(input.frame, viewport)
         .source_namespace(input.pane)
+        .display_scale(input.display_scale)
         .background(BackgroundInstance {
             color: input.theme_bg & 0x00ff_ffff,
         })
@@ -769,8 +782,8 @@ fn render_pane_image(input: &PaneFrame<'_>) -> Option<slint::Image> {
     let layout = TextLayout {
         origin_x: 0.0,
         origin_y: 0.0,
-        cell_width: input.cell_w as f32,
-        cell_height: input.cell_h as f32,
+        cell_width: input.cell_w,
+        cell_height: input.cell_h,
         font_size_px: input.font_size.round().clamp(1.0, u16::MAX as f32) as u16,
         baseline: input.baseline as f32,
         default_background: Some(input.theme_bg & 0x00ff_ffff),

@@ -21,8 +21,8 @@ use xtervo_render_wgpu::{
     HeadlessGpu, ImageError, ImageSourceView, PixelDiff, TextLayout, TextSection, TextTarget,
 };
 use xtervo_scene::{
-    scene_from_frame, DrawItem, ImageInstance, PhysicalSize, Scene, SceneLayer, TextAttributes,
-    TextBatch, TextCell, Viewport,
+    scene_from_frame, DrawItem, ImageInstance, PhysicalSize, Scene, SceneBuilder, SceneLayer,
+    TextAttributes, TextBatch, TextCell, Viewport,
 };
 
 const CLEAR: [u8; 4] = [16, 18, 24, 255];
@@ -1035,6 +1035,74 @@ fn frame_images_upload_and_scene_composition() {
     assert_eq!(pixel(&gpu, target_size.width, 10, 0), [255, 0, 255, 255]);
     assert_eq!(pixel(&gpu, target_size.width, 33, 33), [0, 255, 255, 255]);
     assert_eq!(pixel(&gpu, target_size.width, 100, 80), CLEAR);
+}
+
+/// 150% HiDPI: a 64x6 Sixel/IIP source in a 13.5x28.5 physical cell viewport
+/// must occupy 96x9 physical pixels in the GPU-native target (matching CPU/
+/// Skia's logical 64x6 scaled by 1.5), not 64x6.
+#[test]
+fn fractional_scale_frame_image_uses_scaled_physical_destination() {
+    let mut fixture = image_fixture(160, 96);
+    let viewport = Viewport {
+        cell_w: 13.5,
+        cell_h: 28.5,
+        cols: 10,
+        rows: 3,
+    };
+    let red = [220u8, 40, 40, 255];
+    let pixels = solid(64, 6, red);
+    let mut frame = Frame::new(viewport.cols, viewport.rows);
+    frame.generation = 9;
+    frame.full = true;
+    frame.images.push(InlineImage {
+        id: 200,
+        source_id: 902,
+        row_id: 88,
+        row: 0,
+        col: 0,
+        width: 64,
+        height: 6,
+        data: Arc::from(pixels.clone()),
+        z_index: -1,
+        above_text: false,
+    });
+
+    let scene = SceneBuilder::from_frame(&frame, viewport)
+        .display_scale(1.5)
+        .build();
+    let image = scene.images().next().expect("scaled frame image");
+    assert_eq!(image.destination, Rect::new(0.0, 0.0, 96.0, 9.0));
+    assert_eq!(image.clip, Rect::new(0.0, 0.0, 96.0, 9.0));
+    assert_eq!(image.source_rect, Rect::new(0.0, 0.0, 64.0, 6.0));
+    assert_eq!(image.source_size, (64, 6));
+
+    fixture
+        .images
+        .upload_source(SourceId(902), 64, 6, &pixels)
+        .expect("upload scaled frame image");
+    let layers = collect_image_layers(&scene);
+    assert_eq!(layers.below.len(), 1);
+    fixture
+        .images
+        .render_with_geometry(&fixture.target, Some(CLEAR), &layers.below)
+        .expect("render scaled frame image");
+    let gpu = readback(&fixture);
+    let mut red_pixels = 0u32;
+    for y in 0..96 {
+        for x in 0..160 {
+            if pixel(&gpu, 160, x, y) == red {
+                red_pixels += 1;
+            }
+        }
+    }
+    assert_eq!(
+        red_pixels,
+        96 * 9,
+        "64x6 at 1.5x must cover exactly 96x9 physical pixels"
+    );
+    assert_eq!(pixel(&gpu, 160, 95, 8), red);
+    assert_eq!(pixel(&gpu, 160, 96, 0), CLEAR);
+    assert_eq!(pixel(&gpu, 160, 0, 9), CLEAR);
 }
 
 #[cfg(target_os = "linux")]

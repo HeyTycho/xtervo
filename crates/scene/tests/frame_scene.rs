@@ -615,6 +615,127 @@ fn sixel_style_image_without_crop_keeps_pane_fit_geometry() {
 }
 
 #[test]
+fn sixel_image_scales_with_display_scale_in_physical_scene() {
+    let mut frame = Frame::new(10, 5);
+    // 64x6 source (source pixels are logical at 1x, physical = source * scale).
+    frame.images.push(image(1, 9, 900, 0, 0, 64, 6, -1, false));
+
+    let vp_1x = viewport(20, 8);
+    let scene_1x = SceneBuilder::from_frame(&frame, vp_1x)
+        .display_scale(1.0)
+        .build();
+    let image_1x = image_at(&scene_1x, 1);
+    assert_eq!(image_1x.destination, Rect::new(0.0, 0.0, 64.0, 6.0));
+    assert_eq!(image_1x.clip, Rect::new(0.0, 0.0, 64.0, 6.0));
+
+    // 150% physical layout: 9x19 logical cells become 13.5x28.5 physical.
+    let vp_150 = Viewport {
+        cell_w: 13.5,
+        cell_h: 28.5,
+        cols: 20,
+        rows: 8,
+    };
+    let scene_150 = SceneBuilder::from_frame(&frame, vp_150)
+        .display_scale(1.5)
+        .build();
+    let image_150 = image_at(&scene_150, 1);
+    assert_eq!(
+        image_150.destination,
+        Rect::new(0.0, 0.0, 96.0, 9.0),
+        "source 64x6 must render 96x9 physical at 1.5x like CPU/Skia"
+    );
+    assert_eq!(
+        image_150.clip,
+        Rect::new(0.0, 0.0, 96.0, 9.0),
+        "clip stays inside the physical viewport"
+    );
+}
+
+#[test]
+fn fractional_scale_preserves_image_crop_clip_and_fit_budget() {
+    let vp = Viewport {
+        cell_w: 13.5,
+        cell_h: 28.5,
+        cols: 20,
+        rows: 8,
+    };
+
+    // Explicit crop + explicit cell rect (Kitty-style): destination uses the
+    // physical cell grid; source crop stays in source pixels.
+    let mut cropped = Frame::new(20, 8);
+    cropped
+        .images
+        .push(image(1, 9, 901, 0, 0, 64, 6, -1, false));
+    cropped.image_placements.push(meta(
+        1,
+        901,
+        Some(ImageCrop {
+            x: 8,
+            y: 1,
+            w: 32,
+            h: 4,
+        }),
+        2,
+        1,
+        -1,
+        false,
+    ));
+    let scene = SceneBuilder::from_frame(&cropped, vp)
+        .display_scale(1.5)
+        .build();
+    let placed = image_at(&scene, 1);
+    assert_eq!(placed.source_rect, Rect::new(8.0, 1.0, 32.0, 4.0));
+    assert_eq!((placed.cells_w, placed.cells_h), (2, 1));
+    assert_eq!(
+        placed.destination,
+        Rect::new(0.0, 0.0, 27.0, 28.5),
+        "explicit cell rect scales with the physical 13.5x28.5 grid"
+    );
+    assert_eq!(placed.clip, Rect::new(0.0, 0.0, 27.0, 28.5));
+
+    // Crop without explicit cells keeps the fit rule in scaled physical pixels:
+    // 32x4 logical * 1.5 = 48x6 physical.
+    let mut crop_only = Frame::new(20, 8);
+    crop_only
+        .images
+        .push(image(2, 9, 902, 0, 0, 64, 6, -1, false));
+    crop_only.image_placements.push(meta(
+        2,
+        902,
+        Some(ImageCrop {
+            x: 8,
+            y: 1,
+            w: 32,
+            h: 4,
+        }),
+        0,
+        0,
+        -1,
+        false,
+    ));
+    let scene = SceneBuilder::from_frame(&crop_only, vp)
+        .display_scale(1.5)
+        .build();
+    let crop_placed = image_at(&scene, 2);
+    assert_eq!(crop_placed.source_rect, Rect::new(8.0, 1.0, 32.0, 4.0));
+    assert_eq!(crop_placed.destination, Rect::new(0.0, 0.0, 48.0, 6.0));
+
+    // Oversized source is downscaled to the remaining physical pane budget and
+    // clipped there (never overflowing the 20*13.5 x 8*28.5 image viewport).
+    let mut big = Frame::new(20, 8);
+    big.images
+        .push(image(3, 9, 903, 0, 0, 1000, 100, -1, false));
+    let scene = SceneBuilder::from_frame(&big, vp)
+        .display_scale(1.5)
+        .build();
+    let fitted = image_at(&scene, 3);
+    assert!((fitted.destination.w - 270.0).abs() < 0.01);
+    assert!((fitted.destination.h - 27.0).abs() < 0.01);
+    assert!((fitted.clip.w - 270.0).abs() < 0.01);
+    assert!((fitted.clip.h - 27.0).abs() < 0.01);
+}
+
+#[test]
 fn placement_metadata_is_paired_by_id_not_vector_index() {
     let mut frame = Frame::new(10, 5);
     frame
