@@ -480,4 +480,24 @@ mod tests {
         gate.on_release(at(base, 150));
         assert!(gate.on_press(at(base, 400)));
     }
+
+    #[test]
+    fn parse_hotkey_supports_backquote_and_tilde_keysyms() {
+        // 非美布局/美式布局都可能把 Backquote 录成 ` 或 ~；两者都是单字符 keysym，
+        // 不能被 hotkey 解析器当成空键或非法修饰键拒绝。
+        let (mask, keysym) = parse_hotkey("ctrl+alt+`").expect("ctrl+alt+` 应可解析");
+        assert!(mask.contains(ModMask::CONTROL));
+        assert!(mask.contains(ModMask::M1));
+        assert_eq!(keysym, 0x60, "Backquote keysym");
+
+        let (mask, keysym) = parse_hotkey("ctrl+shift+~").expect("ctrl+shift+~ 应可解析");
+        assert!(mask.contains(ModMask::CONTROL));
+        assert!(mask.contains(ModMask::SHIFT));
+        assert_eq!(keysym, 0x7e, "AsciiTilde keysym");
+
+        assert_eq!(keysym_for("F12"), Some(0xffc9));
+        assert!(keysym_for("ab").is_none());
+        assert!(parse_hotkey("ctrl+shift").is_err());
+        assert!(parse_hotkey("hyper+x").is_err());
+    }
 }

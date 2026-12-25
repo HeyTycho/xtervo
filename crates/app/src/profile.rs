@@ -2633,6 +2633,66 @@ kind = "local"
     }
 
     #[test]
+    fn grouped_indices_large_inventory_is_stable_sorted_and_lossless() {
+        // Tabby 的 profiles.util 回归覆盖：10k Profile / 1k 分组时顺序稳定、
+        // 无重复桶、无索引丢失，且未分组固定最后。
+        let mut profiles = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            let group = match i % 5 {
+                0 => String::new(),
+                1 => format!("Team-{:03}", (i / 5) % 1_000),
+                2 => format!("team-{:03}", (i / 5) % 1_000),
+                3 => "Ops".to_string(),
+                _ => format!("lab-{:03}", (i / 5) % 1_000),
+            };
+            profiles.push(Profile {
+                name: format!("profile-{i:05}"),
+                group,
+                ..Profile::default()
+            });
+        }
+
+        let buckets = grouped_indices(&profiles, "");
+        assert_eq!(buckets.last().and_then(|b| b.name.as_ref()), None);
+        assert_eq!(buckets.last().unwrap().indices.len(), 2_000);
+
+        // 命名分组按大小写不敏感排序，大小写不同仍保留为两个桶。
+        let mut prev: Option<String> = None;
+        let mut all: Vec<usize> = Vec::with_capacity(10_000);
+        for bucket in &buckets {
+            if let Some(name) = &bucket.name {
+                let key = name.to_lowercase();
+                if let Some(p) = &prev {
+                    assert!(p <= &key, "分组排序错误: {p} > {key}");
+                }
+                prev = Some(key);
+            }
+            for &idx in &bucket.indices {
+                assert_eq!(
+                    profiles[idx].effective_group().is_some(),
+                    bucket.name.is_some()
+                );
+                // 组内保持 store 顺序
+                if let Some(&last) = all.last() {
+                    if profiles[last].effective_group() == profiles[idx].effective_group() {
+                        assert!(last < idx, "组内顺序被打乱: {last} >= {idx}");
+                    }
+                }
+                all.push(idx);
+            }
+        }
+        all.sort_unstable();
+        assert_eq!(all, (0..10_000).collect::<Vec<_>>(), "索引必须恰好覆盖一次");
+        assert_eq!(buckets, grouped_indices(&profiles, ""), "重复调用必须稳定");
+
+        // 分组名搜索只保留命中的桶。
+        let filtered = grouped_indices(&profiles, "ops");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name.as_deref(), Some("Ops"));
+        assert_eq!(filtered[0].indices.len(), 2_000);
+    }
+
+    #[test]
     fn bundle_export_marks_vault_refs_and_never_carries_secrets() {
         let mut store = ProfileStore::default();
         store

@@ -27101,6 +27101,21 @@ mod tests {
     }
 
     #[test]
+    fn paste_normalization_handles_crlf_blank_lines_and_utf8() {
+        // CRLF 必须归一成单个 CR，而不是 CR CR；混合换行/空行/UTF-8/空输入保持一致。
+        assert_eq!(normalize_paste("\r\n"), "\r");
+        assert_eq!(normalize_paste("a\r\n\r\nb"), "a\r\rb");
+        assert_eq!(normalize_paste("a\rb\nc\r\nd"), "a\rb\rc\rd");
+        assert_eq!(normalize_paste("你好\r\n🙂"), "你好\r🙂");
+        assert_eq!(normalize_paste(""), "");
+        assert_eq!(paste_payload("", false), Vec::<u8>::new());
+        assert_eq!(
+            paste_payload(&normalize_paste(""), true),
+            b"\x1b[200~\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
     fn paste_normalization_and_brackets() {
         assert_eq!(normalize_paste("a\r\nb\nc"), "a\rb\rc");
         assert_eq!(normalize_paste("plain"), "plain");
