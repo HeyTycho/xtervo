@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Quake Mode 的 X11 全局热键（被动 grab）。
+//! Quake Mode 全局热键：X11 被动 grab + Wayland GlobalShortcuts portal。
 //!
-//! 只支持 X11：Wayland 没有等价的全局热键协议，由调用方记录回退日志。
-//! 热键在独立线程里阻塞等待 KeyPress，再通过 `slint::invoke_from_event_loop`
-//! 回到 UI 线程。自动重复由 [`ToggleGate`] 过滤。
+//! - **X11**：保持原实现。热键在独立线程里阻塞等待 KeyPress，再通过
+//!   `slint::invoke_from_event_loop` 回到 UI 线程；自动重复由 [`ToggleGate`] 过滤。
+//! - **Wayland**：没有 X11 全局 grab（XWayland grab 对 Wayland 窗口是假阳性）。
+//!   通过 [`crate::portal_shortcuts`] 探测/注册 `org.freedesktop.portal.GlobalShortcuts`
+//!   （GNOME 46 没该接口时明确 disabled）；portal 可用时也只有全局快捷键激活钩子，
+//!   不做绝对定位/下拉隐藏（见 `docs/WAYLAND_ADAPTATION.md`）。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +20,8 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
+use crate::platform::{self, UiBackend};
+use crate::portal_shortcuts::{self, PortalEvent, PortalProbe};
 use crate::xconn;
 
 /// 同一热键两次 toggle 的最小间隔（防手抖/极快重复）。
@@ -74,26 +79,89 @@ impl ToggleGate {
 /// 在 release 后 <30ms 内又按下；X11 repeat 对几乎是连续到达的。
 const REPEAT_PAIR_GAP: Duration = Duration::from_millis(30);
 
-struct ActiveHotkey {
+struct X11Active {
     hotkey: String,
     stop: Arc<AtomicBool>,
     handle: JoinHandle<()>,
 }
 
+struct PortalActive {
+    hotkey: String,
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+enum ActiveHotkey {
+    X11(X11Active),
+    Portal(PortalActive),
+}
+
 static ACTIVE: Mutex<Option<ActiveHotkey>> = Mutex::new(None);
+static PORTAL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LATEST_PORTAL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn stop_active(active: Option<ActiveHotkey>) {
-    if let Some(active) = active {
-        active.stop.store(true, Ordering::Relaxed);
-        let _ = active.handle.join();
+    match active {
+        Some(ActiveHotkey::X11(active)) => {
+            active.stop.store(true, Ordering::Relaxed);
+            let _ = active.handle.join();
+        }
+        Some(ActiveHotkey::Portal(active)) => {
+            active.cancel.store(true, Ordering::Release);
+            if let Some(handle) = active.handle {
+                let _ = handle.join();
+            }
+        }
+        None => {}
     }
+}
+
+/// 探测当前 Wayland 会话是否暴露 GlobalShortcuts portal（每进程只探测/打印
+/// 一次；GNOME 46 上明确 `[quake] ... portal missing`）。
+pub fn probe_wayland_portal() -> &'static PortalProbe {
+    portal_shortcuts::ensure_probe_logged()
+}
+
+/// 当前是否由 Wayland GlobalShortcuts portal 提供 Quake 快捷键能力。
+pub fn wayland_portal_supported() -> bool {
+    if platform::caps().global_hotkey {
+        return false;
+    }
+    if platform::backend() != UiBackend::Wayland {
+        return false;
+    }
+    portal_shortcuts::ensure_probe_logged().available()
+}
+
+/// 后台 portal worker 失败/激活回调回到 UI 线程前检查代次，避免旧会话的
+/// 迟到事件回滚/触发新配置。
+pub fn is_current_portal_generation(generation: u64) -> bool {
+    generation != 0 && LATEST_PORTAL_GENERATION.load(Ordering::Acquire) == generation
+}
+
+/// 退出时释放全局快捷键（X11 ungrab / Wayland portal Session.Close）。
+pub fn shutdown() {
+    let active = ACTIVE.lock().ok().and_then(|mut guard| guard.take());
+    LATEST_PORTAL_GENERATION.store(0, Ordering::Release);
+    stop_active(active);
 }
 
 /// 进程级 Quake 全局热键服务：启用/禁用、切换热键都立即生效，无需重启。
 ///
-/// 禁用或换键时会停止旧监听线程，线程退出前显式 ungrab 并关闭 X 连接，
+/// X11：禁用或换键时停止旧监听线程（线程退出前显式 ungrab 并关闭连接），
 /// 立刻把快捷键还给其它程序；旧键解绑后才注册新键，避免同一连接/同一键冲突。
+///
+/// Wayland：只有探测到 `GlobalShortcuts` portal 才允许启用。启用/换键会异步
+/// 执行 `CreateSession` + `BindShortcuts`（结果通过回调回到 UI）；失败时 worker
+/// 回调会回滚 `quake_enabled` 并记录原因。禁用时同步停止 worker 并 Close session。
 pub fn reconfigure(enabled: bool, hotkey: &str) -> Result<(), String> {
+    if platform::caps().global_hotkey {
+        return reconfigure_x11(enabled, hotkey);
+    }
+    reconfigure_portal(enabled, hotkey)
+}
+
+fn reconfigure_x11(enabled: bool, hotkey: &str) -> Result<(), String> {
     let mut guard = ACTIVE
         .lock()
         .map_err(|_| "quake hotkey lock poisoned".to_string())?;
@@ -101,25 +169,27 @@ pub fn reconfigure(enabled: bool, hotkey: &str) -> Result<(), String> {
         stop_active(guard.take());
         return Ok(());
     }
-    if guard
-        .as_ref()
-        .is_some_and(|active| active.hotkey == hotkey)
-    {
-        return Ok(());
+    if let Some(ActiveHotkey::X11(active)) = guard.as_ref() {
+        if active.hotkey == hotkey {
+            return Ok(());
+        }
     }
     let previous = guard.take();
-    let previous_hotkey = previous.as_ref().map(|active| active.hotkey.clone());
+    let previous_hotkey = match &previous {
+        Some(ActiveHotkey::X11(active)) => Some(active.hotkey.clone()),
+        _ => None,
+    };
     stop_active(previous);
     match start_listener(hotkey) {
         Ok(active) => {
-            *guard = Some(active);
+            *guard = Some(ActiveHotkey::X11(active));
             Ok(())
         }
         Err(error) => {
             // 换键失败时尽量把旧热键恢复回来，避免一次冲突让 Quake 彻底失联。
             if let Some(old) = previous_hotkey {
                 if let Ok(restored) = start_listener(&old) {
-                    *guard = Some(restored);
+                    *guard = Some(ActiveHotkey::X11(restored));
                 }
             }
             Err(error)
@@ -127,8 +197,113 @@ pub fn reconfigure(enabled: bool, hotkey: &str) -> Result<(), String> {
     }
 }
 
+fn reconfigure_portal(enabled: bool, hotkey: &str) -> Result<(), String> {
+    let mut guard = ACTIVE
+        .lock()
+        .map_err(|_| "quake hotkey lock poisoned".to_string())?;
+    if !enabled {
+        LATEST_PORTAL_GENERATION.store(0, Ordering::Release);
+        stop_active(guard.take());
+        return Ok(());
+    }
+    let probe = portal_shortcuts::ensure_probe_logged();
+    if !probe.available() {
+        return Err(probe.failure_reason());
+    }
+    // 同步校验 hotkey（非法配置不进后台、不占用 session）。
+    portal_shortcuts::quake_shortcut_spec(hotkey)?;
+    if let Some(ActiveHotkey::Portal(active)) = guard.as_ref() {
+        let finished = active
+            .handle
+            .as_ref()
+            .is_none_or(|handle| handle.is_finished());
+        if active.hotkey == hotkey && !active.cancel.load(Ordering::Acquire) && !finished {
+            return Ok(());
+        }
+    }
+    let previous = guard.take();
+    stop_active(previous);
+
+    let generation = PORTAL_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    LATEST_PORTAL_GENERATION.store(generation, Ordering::Release);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let registered = Arc::new(AtomicBool::new(false));
+    let cb_cancel = Arc::clone(&cancel);
+    let cb_registered = Arc::clone(&registered);
+    let on_event = move |event: PortalEvent| {
+        if cb_cancel.load(Ordering::Acquire)
+            && !matches!(event, PortalEvent::Released { .. })
+        {
+            return;
+        }
+        match event {
+            PortalEvent::Registered {
+                hotkey,
+                trigger,
+                shortcut_id,
+                trigger_description,
+            } => {
+                cb_registered.store(true, Ordering::Release);
+                let portal_trigger = trigger_description
+                    .as_deref()
+                    .unwrap_or(trigger.as_str());
+                eprintln!(
+                    "[quake] GlobalShortcuts shortcut registered: id={shortcut_id} hotkey={hotkey} trigger={trigger} portal_trigger={portal_trigger} (Wayland activation hook only)"
+                );
+            }
+            PortalEvent::Failed { reason } => {
+                cb_registered.store(false, Ordering::Release);
+                eprintln!(
+                    "[quake] GlobalShortcuts registration failed: {reason}; Quake remains disabled"
+                );
+                let _ = slint::invoke_from_event_loop(move || {
+                    crate::on_quake_portal_failed(generation, reason);
+                });
+            }
+            PortalEvent::Activated {
+                shortcut_id,
+                timestamp,
+            } => {
+                if !cb_cancel.load(Ordering::Acquire) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        crate::on_quake_portal_activated(generation, shortcut_id, timestamp);
+                    });
+                }
+            }
+            PortalEvent::Deactivated { shortcut_id } => {
+                eprintln!("[quake] GlobalShortcuts deactivated: id={shortcut_id}");
+            }
+            PortalEvent::Released { hotkey, trigger } => {
+                if cb_registered.swap(false, Ordering::AcqRel) {
+                    eprintln!(
+                        "[quake] GlobalShortcuts portal shortcut released: hotkey={hotkey} trigger={trigger}"
+                    );
+                }
+            }
+        }
+    };
+    let handle = match portal_shortcuts::spawn_quake_portal_session(
+        generation,
+        hotkey.to_string(),
+        cancel.clone(),
+        on_event,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            LATEST_PORTAL_GENERATION.store(0, Ordering::Release);
+            return Err(error);
+        }
+    };
+    *guard = Some(ActiveHotkey::Portal(PortalActive {
+        hotkey: hotkey.to_string(),
+        cancel,
+        handle: Some(handle),
+    }));
+    Ok(())
+}
+
 /// 注册全局热键并启动后台监听。热键格式：`super+t` / `F12` / `Ctrl+Shift+F12`。
-fn start_listener(hotkey: &str) -> Result<ActiveHotkey, String> {
+fn start_listener(hotkey: &str) -> Result<X11Active, String> {
     let (mask, keysym) = parse_hotkey(hotkey)?;
     let (conn, screen_num) = xconn::connect()?;
     let root = conn.setup().roots[screen_num].root;
@@ -204,7 +379,7 @@ fn start_listener(hotkey: &str) -> Result<ActiveHotkey, String> {
             eprintln!("[quake] 全局热键 {hotkey_owned} 已释放");
         })
         .map_err(|e| format!("启动热键监听线程失败: {e}"))?;
-    Ok(ActiveHotkey {
+    Ok(X11Active {
         hotkey: hotkey.to_string(),
         stop,
         handle,

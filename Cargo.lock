@@ -8075,6 +8075,7 @@ dependencies = [
  "xtervo-maximize",
  "xtervo-render-wgpu",
  "xtervo-scene",
+ "zbus",
  "zip",
 ]
 

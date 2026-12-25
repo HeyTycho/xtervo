@@ -35,6 +35,7 @@ mod ssh_native;
 #[cfg(test)]
 mod image_layer_diff_tests;
 mod platform;
+mod portal_shortcuts;
 #[allow(dead_code)]
 mod plugin_v3;
 mod plugin_wasm;
@@ -4541,11 +4542,26 @@ fn apply_external_config_from(st: &mut AppState, old: Config, new_cfg: Config) {
                 };
                 set_status_toast(st, msg.into());
             }
+        } else if enabled && quake::wayland_portal_supported() {
+            if let Err(e) = quake::reconfigure(true, &hotkey) {
+                eprintln!("[quake] GlobalShortcuts registration failed: {e}; Quake remains disabled");
+                // 这里在 with_all_windows 回调内，不能递归 with_all_windows/重借
+                // 当前窗口；投递到事件循环下一轮再回滚。
+                let reason = e.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    revert_quake_enabled_after_portal_failure(&reason);
+                });
+            }
         } else if enabled {
+            // 明确禁用 portal：关闭可能仍在运行的旧 session，避免配置热更新
+            // 关闭 Quake 后快捷键仍被占用。
+            let _ = quake::reconfigure(false, &hotkey);
             eprintln!(
                 "[quake] 原生 Wayland 不支持全局热键 {hotkey}；Quake 仅能从命令面板/菜单触发\
                  （合成器未提供 GlobalShortcuts portal）"
             );
+        } else {
+            let _ = quake::reconfigure(false, &hotkey);
         }
         if !enabled {
             leave_quake_mode(st);
@@ -6588,6 +6604,64 @@ fn toggle_quake() {
     with_app(toggle_quake_inner);
 }
 
+/// 把 Wayland portal 激活钩子请求窗口注意（winit 在 Wayland 用 xdg_activation；
+/// 不伪造绝对定位/下拉显隐/取消最小化）。
+fn wayland_portal_activation_hook(st: &mut AppState, why: &str) {
+    eprintln!("[quake] {why} (Wayland 激活钩子：请求窗口注意/前置；无绝对定位/下拉显隐)");
+    let _ = st.ui.window().with_winit_window(|window| {
+        window.request_user_attention(Some(winit::window::UserAttentionType::Critical));
+    });
+}
+
+/// Wayland portal 注册失败时把共享配置与所有窗口开关回滚到 disabled 并提示原因。
+fn revert_quake_enabled_after_portal_failure(reason: &str) {
+    let was_enabled = with_app(|st| st.cfg.borrow().quake_enabled).unwrap_or(false);
+    if !was_enabled {
+        return;
+    }
+    runtime::with_all_windows(|_, st| {
+        st.cfg.borrow_mut().quake_enabled = false;
+        st.ui.set_cfg_quake(false);
+        leave_quake_mode(st);
+    });
+    let _ = with_app(|st| {
+        let _ = save_config_or_status(st);
+        let msg = if app_lang(st) == "zh" {
+            format!("Quake 模式启用失败：{reason}")
+        } else {
+            format!("Failed to enable Quake mode: {reason}")
+        };
+        set_status_toast(st, msg.into());
+    });
+}
+
+/// portal worker -> UI 线程：注册失败（generation 已过期则忽略旧会话）。
+fn on_quake_portal_failed(generation: u64, reason: String) {
+    if !quake::is_current_portal_generation(generation) {
+        return;
+    }
+    revert_quake_enabled_after_portal_failure(&reason);
+}
+
+/// portal worker -> UI 线程：GlobalShortcuts.Activated。Wayland 上只执行安全
+/// 的窗口注意/前置钩子，不打印 `[quake] show` 假成功。
+fn on_quake_portal_activated(generation: u64, shortcut_id: String, timestamp: u64) {
+    if !quake::is_current_portal_generation(generation) {
+        return;
+    }
+    with_app(|st| {
+        if !st.cfg.borrow().quake_enabled {
+            return;
+        }
+        if !platform::caps().global_hotkey {
+            wayland_portal_activation_hook(
+                st,
+                &format!("GlobalShortcuts activated id={shortcut_id} ts={timestamp}"),
+            );
+        }
+    });
+}
+
 /// 退出 Quake 模式：恢复进入前的普通窗口几何（即使当前处于最小化隐藏态），
 /// 取消最小化并清掉 Quake 的 ABOVE/STICKY 状态，避免普通窗口永久置顶/粘滞。
 fn leave_quake_mode(st: &mut AppState) {
@@ -6611,9 +6685,14 @@ fn toggle_quake_inner(st: &mut AppState) {
         eprintln!("[quake] 未启用（设置 → Window → Quake mode）");
         return;
     }
-    // 原生 Wayland：没有全局热键；winit 的 set_minimized/set_visible/focus 都是
-    // 空实现，无法做到“再按一次收起、再按一次拉下”。明确不支持，不假装成功。
+    // 原生 Wayland：没有 X11 全局 grab，winit 的 set_visible/focus/窗口定位
+    // 都是空实现，也无法可靠 unminimize。GNOME 46 无 GlobalShortcuts portal
+    // 时明确不支持；portal 可用时也只执行全局快捷键激活钩子，不假装完整 Quake。
     if !platform::caps().global_hotkey {
+        if quake::wayland_portal_supported() {
+            wayland_portal_activation_hook(st, "view.toggle-quake");
+            return;
+        }
         eprintln!("[quake] 原生 Wayland 不支持 Quake（无全局热键，窗口隐藏/定位不可用）");
         set_status_toast(st, "原生 Wayland 不支持 Quake 模式（无全局热键）".into());
         return;
@@ -23278,10 +23357,13 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_toggle_quake(move || {
         runtime::with_window(window_id, |st| {
-            // Wayland 下开启 Quake 只会得到“已启用但热键无反应”的假象；明确拒绝
-            // 启用（已启用时仍允许关闭，避免用户被困在旧配置里）。
+            // Wayland 下开启 Quake：只有探测到 GlobalShortcuts portal 才尝试注册；
+            // GNOME 46 没有该接口，明确拒绝并在已启用旧配置下允许关闭，避免用户被
+            // 困在旧配置里（保持原日志/ toast 契约）。
             let quake_enabled = st.cfg.borrow().quake_enabled;
-            if !platform::caps().global_hotkey && !quake_enabled {
+            let portal_available =
+                !platform::caps().global_hotkey && quake::wayland_portal_supported();
+            if !platform::caps().global_hotkey && !portal_available && !quake_enabled {
                 eprintln!("[ui] 原生 Wayland 不支持 Quake；忽略启用");
                 st.ui.set_cfg_quake(false);
                 set_status_toast(st, "原生 Wayland 不支持 Quake 模式（无全局热键）".into());
@@ -23302,6 +23384,22 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
                     set_status_toast(st, msg.into());
                     return;
                 }
+            } else if portal_available {
+                if let Err(e) = quake::reconfigure(next, &hotkey) {
+                    eprintln!("[ui] GlobalShortcuts portal 更新失败: {e}");
+                    st.ui.set_cfg_quake(quake_enabled);
+                    let msg = if app_lang(st) == "zh" {
+                        format!("Quake 模式启用失败：{e}")
+                    } else {
+                        format!("Failed to enable Quake mode: {e}")
+                    };
+                    set_status_toast(st, msg.into());
+                    return;
+                }
+            } else {
+                // 旧配置在无 portal 的 Wayland 上已启用：允许关闭；同时兜底释放
+                // 任何可能残留的 portal session。
+                let _ = quake::reconfigure(false, &hotkey);
             }
             st.cfg.borrow_mut().quake_enabled = next;
             st.ui.set_cfg_quake(next);
@@ -24334,15 +24432,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         platform::backend().label()
     );
     // Quake 全局热键是进程级 service：只注册一次，不随窗口数量增长。
-    // Wayland 没有全局键盘 grab：XWayland 的 passive grab 在原生 Wayland 窗口
-    // 聚焦时收不到键，注册成功是假阳性，必须明确不注册并说明降级路径。
+    // X11 走 passive grab；Wayland 先探测 GlobalShortcuts portal（每进程一次）。
+    // 没有 portal（GNOME 46）时必须明确 disabled，绝不用 XWayland grab 假注册；
     // 禁用时也不要 grab：否则其它程序拿不到这个组合键，属于占用用户快捷键。
     if !platform::caps().global_hotkey {
-        eprintln!(
-            "[quake] 原生 Wayland 不支持全局热键 {}；Quake 仅能从命令面板/菜单触发\
-             （合成器未提供 GlobalShortcuts portal）",
-            cfg.quake_hotkey
-        );
+        let probe = quake::probe_wayland_portal();
+        if probe.available() {
+            if cfg.quake_enabled {
+                if let Err(e) = quake::reconfigure(true, &cfg.quake_hotkey) {
+                    eprintln!(
+                        "[quake] GlobalShortcuts registration failed: {e}; Quake remains disabled"
+                    );
+                    revert_quake_enabled_after_portal_failure(&e);
+                }
+            } else {
+                eprintln!("[quake] disabled; global hotkey not registered");
+            }
+        } else {
+            eprintln!(
+                "[quake] 原生 Wayland 不支持全局热键 {}；Quake 仅能从命令面板/菜单触发\
+                 （合成器未提供 GlobalShortcuts portal）",
+                cfg.quake_hotkey
+            );
+        }
     } else if cfg.quake_enabled {
         if let Err(e) = quake::reconfigure(true, &cfg.quake_hotkey) {
             eprintln!("[quake] {e}");
@@ -24862,6 +24974,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // 真实退出：gsettings 子进程、portal 与主题目录轮询一起停。
     stop_all_theme_watchers();
+    // 退出时释放 Quake 全局热键：X11 ungrab；Wayland portal 显式 Close session。
+    quake::shutdown();
     // 显式停止并 join 轮询线程，避免退出阶段还有回调投递。
     shared.stop_config_watcher();
     run_result?;
