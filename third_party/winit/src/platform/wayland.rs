@@ -133,9 +133,18 @@ impl MonitorHandleExtWayland for MonitorHandle {
 /// Minimal Wayland drag-and-drop source/destination API.
 pub mod dnd {
     use std::fmt;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use super::Window;
+
+    /// Maximum accepted `text/uri-list` payload in bytes (same bound as the
+    /// bounded DnD pipe read).
+    pub const MAX_URI_LIST_BYTES: usize = 64 * 1024;
+    /// Maximum number of file paths accepted in one URI list.
+    pub const MAX_URI_LIST_PATHS: usize = 256;
+    /// Maximum decoded length of a single local path.
+    pub const MAX_URI_LIST_PATH_BYTES: usize = 4096;
 
     /// Drag-and-drop event delivered to the window's registered handler.
     ///
@@ -181,12 +190,180 @@ pub mod dnd {
 
     impl std::error::Error for StartDragError {}
 
+    /// External file drag-and-drop event delivered to the per-window handler.
+    ///
+    /// Coordinates are window-local logical surface coordinates, so callers do
+    /// not need an X11 pointer query (which is unavailable/meaningless on
+    /// native Wayland). Only `text/uri-list` offers are ever accepted, and only
+    /// when file drop is enabled for the window.
+    #[derive(Debug, Clone)]
+    pub enum FileDropEvent {
+        Hover { x: f64, y: f64 },
+        Motion { x: f64, y: f64 },
+        Leave,
+        Drop { x: f64, y: f64, paths: Vec<PathBuf> },
+        Failed,
+    }
+
+    /// Callback registered per window for external file drops.
+    pub type FileDropHandler = Arc<dyn Fn(FileDropEvent) + Send + Sync>;
+
+    /// Error parsing an external `text/uri-list` payload.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum UriListError {
+        TooLarge,
+        TooManyPaths,
+        PathTooLong,
+        InvalidUtf8,
+        Nul,
+        UnsupportedScheme,
+        RemoteHost,
+        InvalidUri,
+        Empty,
+    }
+
+    impl fmt::Display for UriListError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::TooLarge => write!(f, "URI list exceeds byte limit"),
+                Self::TooManyPaths => write!(f, "URI list exceeds path count limit"),
+                Self::PathTooLong => write!(f, "URI path exceeds length limit"),
+                Self::InvalidUtf8 => write!(f, "URI list is not valid UTF-8"),
+                Self::Nul => write!(f, "URI list contains NUL"),
+                Self::UnsupportedScheme => write!(f, "URI scheme is not file://"),
+                Self::RemoteHost => write!(f, "file:// URI has a remote host"),
+                Self::InvalidUri => write!(f, "malformed file:// URI"),
+                Self::Empty => write!(f, "URI list contains no local files"),
+            }
+        }
+    }
+
+    impl std::error::Error for UriListError {}
+
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    fn percent_decode_path(input: &[u8]) -> Result<Vec<u8>, UriListError> {
+        let mut out = Vec::with_capacity(input.len());
+        let mut i = 0;
+        while i < input.len() {
+            match input[i] {
+                b'%' => {
+                    let Some(&hi) = input.get(i + 1) else {
+                        return Err(UriListError::InvalidUri);
+                    };
+                    let Some(&lo) = input.get(i + 2) else {
+                        return Err(UriListError::InvalidUri);
+                    };
+                    let hi = hex_value(hi).ok_or(UriListError::InvalidUri)?;
+                    let lo = hex_value(lo).ok_or(UriListError::InvalidUri)?;
+                    let decoded = (hi << 4) | lo;
+                    if decoded == 0 {
+                        return Err(UriListError::Nul);
+                    }
+                    out.push(decoded);
+                    i += 3;
+                }
+                b => {
+                    if b == 0 {
+                        return Err(UriListError::Nul);
+                    }
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn parse_file_uri(uri: &str) -> Result<PathBuf, UriListError> {
+        let bytes = uri.as_bytes();
+        if bytes.len() < 7 || !bytes[..7].eq_ignore_ascii_case(b"file://") {
+            // Distinguish an explicit non-file scheme from malformed local
+            // syntax only for clearer errors; both fail closed.
+            let scheme_part = uri.split('/').next().unwrap_or("");
+            if scheme_part.contains(':') && !scheme_part.eq_ignore_ascii_case("file:") {
+                return Err(UriListError::UnsupportedScheme);
+            }
+            return Err(UriListError::InvalidUri);
+        }
+        let rest = &uri[7..];
+        let authority_end = rest
+            .find(|c| matches!(c, '/' | '?' | '#'))
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
+            return Err(UriListError::RemoteHost);
+        }
+        let path_and_more = &rest[authority_end..];
+        if !path_and_more.starts_with('/')
+            || path_and_more.contains('?')
+            || path_and_more.contains('#')
+        {
+            return Err(UriListError::InvalidUri);
+        }
+        let decoded = percent_decode_path(path_and_more.as_bytes())?;
+        let path = String::from_utf8(decoded).map_err(|_| UriListError::InvalidUtf8)?;
+        if path.as_bytes().contains(&0) {
+            return Err(UriListError::Nul);
+        }
+        if !path.starts_with('/') {
+            return Err(UriListError::InvalidUri);
+        }
+        if path.len() > MAX_URI_LIST_PATH_BYTES {
+            return Err(UriListError::PathTooLong);
+        }
+        Ok(PathBuf::from(path))
+    }
+
+    /// Parse a bounded RFC 2483 `text/uri-list` into local file paths.
+    ///
+    /// Fail-closed rules: only `file://` URIs with empty or `localhost`
+    /// authority and an absolute path are accepted; comments/empty lines are
+    /// skipped; any NUL, invalid UTF-8/percent encoding, remote host, HTTP or
+    /// other scheme, query/fragment, or malformed line rejects the whole list.
+    pub fn parse_text_uri_list(data: &[u8]) -> Result<Vec<PathBuf>, UriListError> {
+        if data.len() > MAX_URI_LIST_BYTES {
+            return Err(UriListError::TooLarge);
+        }
+        if data.contains(&0) {
+            return Err(UriListError::Nul);
+        }
+        let text = std::str::from_utf8(data).map_err(|_| UriListError::InvalidUtf8)?;
+        let mut paths = Vec::new();
+        for raw_line in text.split('\n') {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let path = parse_file_uri(line)?;
+            if paths.len() >= MAX_URI_LIST_PATHS {
+                return Err(UriListError::TooManyPaths);
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return Err(UriListError::Empty);
+        }
+        Ok(paths)
+    }
+
     /// Additional Wayland DnD methods on [`Window`].
     pub trait WindowExtWaylandDragAndDrop {
         /// Register or clear the destination handler and the accepted MIME prefix.
         fn set_dnd_handler(&self, mime_prefix: &str, handler: Option<DndHandler>);
         /// Enable/disable receiving drag offers on this window.
         fn set_dnd_enabled(&self, enabled: bool);
+        /// Register or clear the external `text/uri-list` file-drop handler.
+        fn set_file_drop_handler(&self, handler: Option<FileDropHandler>);
+        /// Enable/disable accepting external `text/uri-list` offers.
+        fn set_file_drop_enabled(&self, enabled: bool);
         /// Start a native Wayland drag from this window using its latest left-button
         /// serial; returns the unique drag id carried by source events.
         fn start_tab_drag(
@@ -210,6 +387,24 @@ pub mod dnd {
             #[cfg(wayland_platform)]
             if let crate::platform_impl::Window::Wayland(window) = &self.window {
                 window.set_dnd_enabled(enabled);
+                return;
+            }
+            let _ = enabled;
+        }
+
+        fn set_file_drop_handler(&self, handler: Option<FileDropHandler>) {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                window.set_file_drop_handler(handler);
+                return;
+            }
+            let _ = handler;
+        }
+
+        fn set_file_drop_enabled(&self, enabled: bool) {
+            #[cfg(wayland_platform)]
+            if let crate::platform_impl::Window::Wayland(window) = &self.window {
+                window.set_file_drop_enabled(enabled);
                 return;
             }
             let _ = enabled;
@@ -359,6 +554,84 @@ pub mod clipboard {
             let _ = kind;
             Err(ClipboardError::Unsupported)
         }
+    }
+}
+
+#[cfg(test)]
+mod uri_list_tests {
+    use super::dnd::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn decodes_local_file_uris_and_comments() {
+        let raw = b"# comment\r\nfile:///tmp/a%20b\r\n\r\nfile://localhost/tmp/c%2Bd\n";
+        assert_eq!(
+            parse_text_uri_list(raw).unwrap(),
+            vec![PathBuf::from("/tmp/a b"), PathBuf::from("/tmp/c+d")]
+        );
+        assert_eq!(
+            parse_text_uri_list(b"FILE:///tmp/upper").unwrap(),
+            vec![PathBuf::from("/tmp/upper")]
+        );
+        // Raw UTF-8 path bytes are accepted and remain valid.
+        assert_eq!(
+            parse_text_uri_list("file:///tmp/目录".as_bytes()).unwrap(),
+            vec![PathBuf::from("/tmp/目录")]
+        );
+    }
+
+    #[test]
+    fn rejects_remote_http_nul_and_malformed_uris() {
+        let bad: &[&[u8]] = &[
+            b"http://example.com/a",
+            b"https://example.com/a",
+            b"file://remotehost/tmp/a",
+            b"file://127.0.0.1/tmp/a",
+            b"file:///tmp/%00x",
+            b"file:///tmp/a\0b",
+            b"file:///tmp/%FF",
+            b"file:///tmp/%ZZ",
+            b"file:///tmp/%2",
+            b"file:///tmp/%",
+            b"file:/tmp/a",
+            b"file://",
+            b"relative/path",
+            b"file:///tmp/a?query",
+            b"file:///tmp/a#frag",
+            b"file:///tmp/a\nhttps://evil/x",
+            b"file:///tmp/a\n/malformed",
+            b"# only comments\n\n",
+            b"\xff\xfe",
+        ];
+        for raw in bad {
+            assert!(
+                parse_text_uri_list(raw).is_err(),
+                "must reject {:?}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_byte_count_and_path_limits() {
+        let over_bytes = vec![b'#'; MAX_URI_LIST_BYTES + 1];
+        assert_eq!(
+            parse_text_uri_list(&over_bytes),
+            Err(UriListError::TooLarge)
+        );
+        let mut many = String::new();
+        for i in 0..=MAX_URI_LIST_PATHS {
+            many.push_str(&format!("file:///tmp/f{i}\n"));
+        }
+        assert_eq!(
+            parse_text_uri_list(many.as_bytes()),
+            Err(UriListError::TooManyPaths)
+        );
+        let long = format!("file:///tmp/{}", "a".repeat(MAX_URI_LIST_PATH_BYTES));
+        assert_eq!(
+            parse_text_uri_list(long.as_bytes()),
+            Err(UriListError::PathTooLong)
+        );
     }
 }
 

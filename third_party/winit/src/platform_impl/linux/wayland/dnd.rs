@@ -42,12 +42,15 @@ use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{event_created_child, Dispatch, Proxy, QueueHandle};
 
-use crate::platform::wayland::dnd::{DndEvent, DndHandler, StartDragError};
+use crate::platform::wayland::dnd::{
+    parse_text_uri_list, DndEvent, DndHandler, FileDropEvent, FileDropHandler, StartDragError,
+};
 use crate::platform_impl::wayland::state::WinitState;
 use crate::platform_impl::wayland::{make_wid, WindowId};
 
 const MAX_DND_PAYLOAD: usize = 64 * 1024;
 const PIPE_TIMEOUT: Duration = Duration::from_millis(1500);
+const FILE_DROP_MIME: &str = "text/uri-list";
 
 struct PointerPress {
     serial: u32,
@@ -73,10 +76,18 @@ struct DragState {
 }
 
 #[derive(Clone)]
+enum TargetKind {
+    /// Local xtervo tab-drag transaction; carries the matched source drag id.
+    TabDrag { source_drag_id: u64 },
+    /// External file-manager drag offering `text/uri-list`.
+    FileDrop,
+}
+
+#[derive(Clone)]
 struct TargetState {
     window_id: WindowId,
     mime: String,
-    source_drag_id: u64,
+    kind: TargetKind,
 }
 
 struct DeviceRuntime {
@@ -103,13 +114,22 @@ pub(crate) enum DndCompletion {
     },
 }
 
+enum PendingDropKind {
+    TabDrag {
+        source_drag_id: u64,
+        target_handler: Option<DndHandler>,
+    },
+    FileDrop {
+        handler: Option<FileDropHandler>,
+    },
+}
+
 struct PendingDrop {
     offer: WlDataOffer,
-    target_handler: Option<DndHandler>,
     target_window_id: WindowId,
     x: f64,
     y: f64,
-    source_drag_id: u64,
+    kind: PendingDropKind,
 }
 
 pub(crate) struct WinitDndShared {
@@ -405,10 +425,37 @@ pub(crate) fn window_enabled(state: &WinitState, window_id: WindowId) -> bool {
         .is_some_and(|requests| requests.dnd_enabled())
 }
 
+pub(crate) fn window_file_drop_handler(
+    state: &WinitState,
+    window_id: WindowId,
+) -> Option<FileDropHandler> {
+    let requests = state.window_requests.borrow();
+    requests
+        .get(&window_id)
+        .and_then(|requests| requests.file_drop_handler())
+}
+
+pub(crate) fn window_file_drop_enabled(state: &WinitState, window_id: WindowId) -> bool {
+    let requests = state.window_requests.borrow();
+    requests.get(&window_id).is_some_and(|requests| {
+        requests.file_drop_enabled() && requests.file_drop_handler().is_some()
+    })
+}
+
 fn emit_to(handler: Option<DndHandler>, event: DndEvent) {
     if let Some(handler) = handler {
         handler(event);
     }
+}
+
+fn emit_file_drop_to(handler: Option<FileDropHandler>, event: FileDropEvent) {
+    if let Some(handler) = handler {
+        handler(event);
+    }
+}
+
+fn emit_file_drop(state: &WinitState, window_id: WindowId, event: FileDropEvent) {
+    emit_file_drop_to(window_file_drop_handler(state, window_id), event);
 }
 
 fn emit_dnd(state: &WinitState, window_id: WindowId, event: DndEvent) {
@@ -626,10 +673,12 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                 } else {
                     None
                 };
-                // Accept only an offer whose per-drag MIME matches a currently
-                // active local source drag. Capturing its drag_id here binds the
-                // eventual Drop to this exact local drag context.
-                let accepted: Option<(String, u64)> = id.as_ref().and_then(|offer| {
+                let file_drop_enabled = window_file_drop_enabled(state, window_id);
+                // Accept either a matching local tab-drag offer (per-drag MIME
+                // bound to an active local source) or an external file offer
+                // that advertises exactly `text/uri-list`. Never accept
+                // arbitrary MIME types.
+                let accepted: Option<(String, TargetKind)> = id.as_ref().and_then(|offer| {
                     let mimes = state
                         .dnd
                         .offers
@@ -637,18 +686,25 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                         .unwrap()
                         .get(&offer.id())
                         .map(|meta| meta.mimes.clone())?;
-                    let prefix = prefix.as_ref()?;
-                    let sources = state.dnd.sources.lock().unwrap();
-                    for mime in mimes {
-                        if !mime.starts_with(prefix) {
-                            continue;
+                    if let Some(prefix) = prefix.as_ref() {
+                        let sources = state.dnd.sources.lock().unwrap();
+                        for mime in &mimes {
+                            if !mime.starts_with(prefix) {
+                                continue;
+                            }
+                            if let Some(drag) = sources
+                                .values()
+                                .find(|drag| drag.mime == *mime && drag.device_id == device_id)
+                            {
+                                return Some((
+                                    mime.clone(),
+                                    TargetKind::TabDrag { source_drag_id: drag.drag_id },
+                                ));
+                            }
                         }
-                        if let Some(drag) = sources
-                            .values()
-                            .find(|drag| drag.mime == mime && drag.device_id == device_id)
-                        {
-                            return Some((mime, drag.drag_id));
-                        }
+                    }
+                    if file_drop_enabled && mimes.iter().any(|mime| mime == FILE_DROP_MIME) {
+                        return Some((FILE_DROP_MIME.to_string(), TargetKind::FileDrop));
                     }
                     None
                 });
@@ -667,10 +723,17 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                             dev.pending_offer = None;
                         }
                         dev.drag_offer = Some(offer.clone());
-                        if let Some((mime, source_drag_id)) = accepted {
+                        if let Some((mime, kind)) = accepted {
                             offer.accept(serial, Some(mime.clone()));
-                            offer.set_actions(DndAction::Move, DndAction::Move);
-                            dev.target = Some(TargetState { window_id, mime, source_drag_id });
+                            match &kind {
+                                TargetKind::TabDrag { .. } => {
+                                    offer.set_actions(DndAction::Move, DndAction::Move);
+                                }
+                                TargetKind::FileDrop => {
+                                    offer.set_actions(DndAction::Copy, DndAction::Copy);
+                                }
+                            }
+                            dev.target = Some(TargetState { window_id, mime, kind });
                         }
                     }
                     old.filter(|old| id_for_old.as_ref() != Some(old))
@@ -684,10 +747,17 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     .lock()
                     .unwrap()
                     .get(&device_id)
-                    .and_then(|dev| dev.target.as_ref())
-                    .is_some_and(|target| target.window_id == window_id);
-                if accepted_here {
-                    emit_dnd(state, window_id, DndEvent::Enter { x, y });
+                    .and_then(|dev| dev.target.clone())
+                    .filter(|target| target.window_id == window_id);
+                if let Some(target) = accepted_here {
+                    match target.kind {
+                        TargetKind::TabDrag { .. } => {
+                            emit_dnd(state, window_id, DndEvent::Enter { x, y });
+                        }
+                        TargetKind::FileDrop => {
+                            emit_file_drop(state, window_id, FileDropEvent::Hover { x, y });
+                        }
+                    }
                 }
             }
             wl_data_device::Event::Leave => {
@@ -701,7 +771,14 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     destroy_offer(&offer, &state.dnd);
                 }
                 if let Some(target) = target {
-                    emit_dnd(state, target.window_id, DndEvent::Leave);
+                    match target.kind {
+                        TargetKind::TabDrag { .. } => {
+                            emit_dnd(state, target.window_id, DndEvent::Leave);
+                        }
+                        TargetKind::FileDrop => {
+                            emit_file_drop(state, target.window_id, FileDropEvent::Leave);
+                        }
+                    }
                 }
             }
             wl_data_device::Event::Motion { time: _, x, y } => {
@@ -714,7 +791,18 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     })
                 };
                 if let Some(target) = target {
-                    emit_dnd(state, target.window_id, DndEvent::Motion { x, y });
+                    match target.kind {
+                        TargetKind::TabDrag { .. } => {
+                            emit_dnd(state, target.window_id, DndEvent::Motion { x, y });
+                        }
+                        TargetKind::FileDrop => {
+                            emit_file_drop(
+                                state,
+                                target.window_id,
+                                FileDropEvent::Motion { x, y },
+                            );
+                        }
+                    }
                 }
             }
             wl_data_device::Event::Drop => {
@@ -732,63 +820,128 @@ impl Dispatch<WlDataDevice, (), WinitState> for WinitState {
                     return;
                 };
                 let Some(offer) = offer else {
-                    emit_to(window_handler(state, target.window_id), DndEvent::Failed { drag_id: None });
-                    return;
-                };
-                let Some(handler) = window_handler(state, target.window_id) else {
-                    destroy_offer(&offer, &state.dnd);
-                    let _ = conn.flush();
-                    let failed_handler = fail_source_drag(&state.dnd, target.source_drag_id);
-                    emit_to(
-                        failed_handler,
-                        DndEvent::Failed { drag_id: Some(target.source_drag_id) },
-                    );
-                    return;
-                };
-                let (read_fd, write_fd) = match pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) {
-                    Ok(pipe) => pipe,
-                    Err(_) => {
-                        destroy_offer(&offer, &state.dnd);
-                        let failed_handler = fail_source_drag(&state.dnd, target.source_drag_id);
-                        emit_to(
-                            failed_handler.or(Some(handler)),
-                            DndEvent::Failed { drag_id: Some(target.source_drag_id) },
-                        );
-                        return;
+                    match target.kind {
+                        TargetKind::TabDrag { .. } => {
+                            emit_to(
+                                window_handler(state, target.window_id),
+                                DndEvent::Failed { drag_id: None },
+                            );
+                        }
+                        TargetKind::FileDrop => {
+                            emit_file_drop(state, target.window_id, FileDropEvent::Failed);
+                        }
                     }
+                    return;
                 };
-                offer.receive(target.mime.clone(), write_fd.as_fd());
-                drop(write_fd);
-                let source_drag_id = target.source_drag_id;
-                let drop_id = state.dnd.next_drop_id.fetch_add(1, Ordering::Relaxed);
-                let target_handler_outer = handler.clone();
-                state.dnd.pending_drops.lock().unwrap().insert(
-                    drop_id,
-                    PendingDrop {
-                        offer: offer.clone(),
-                        target_handler: Some(handler),
-                        target_window_id: target.window_id,
-                        x,
-                        y,
-                        source_drag_id,
-                    },
-                );
-                let tx = state.dnd.completion_tx.clone();
-                let spawn = thread::Builder::new()
-                    .name("winit-wayland-dnd-read".into())
-                    .spawn(move || {
-                        let result = read_pipe_bounded(&read_fd);
-                        let _ = tx.send(DndCompletion::ReadDone { drop_id, result });
-                    });
-                if spawn.is_err() {
-                    state.dnd.pending_drops.lock().unwrap().remove(&drop_id);
-                    destroy_offer(&offer, &state.dnd);
-                    let _ = conn.flush();
-                    let failed_handler = fail_source_drag(&state.dnd, source_drag_id);
-                    emit_to(
-                        failed_handler.or(Some(target_handler_outer)),
-                        DndEvent::Failed { drag_id: Some(source_drag_id) },
-                    );
+                match target.kind {
+                    TargetKind::TabDrag { source_drag_id } => {
+                        let Some(handler) = window_handler(state, target.window_id) else {
+                            destroy_offer(&offer, &state.dnd);
+                            let _ = conn.flush();
+                            let failed_handler = fail_source_drag(&state.dnd, source_drag_id);
+                            emit_to(
+                                failed_handler,
+                                DndEvent::Failed { drag_id: Some(source_drag_id) },
+                            );
+                            return;
+                        };
+                        let (read_fd, write_fd) =
+                            match pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) {
+                                Ok(pipe) => pipe,
+                                Err(_) => {
+                                    destroy_offer(&offer, &state.dnd);
+                                    let failed_handler =
+                                        fail_source_drag(&state.dnd, source_drag_id);
+                                    emit_to(
+                                        failed_handler.or(Some(handler)),
+                                        DndEvent::Failed { drag_id: Some(source_drag_id) },
+                                    );
+                                    return;
+                                }
+                            };
+                        offer.receive(target.mime.clone(), write_fd.as_fd());
+                        drop(write_fd);
+                        let drop_id = state.dnd.next_drop_id.fetch_add(1, Ordering::Relaxed);
+                        let target_handler_outer = handler.clone();
+                        state.dnd.pending_drops.lock().unwrap().insert(
+                            drop_id,
+                            PendingDrop {
+                                offer: offer.clone(),
+                                target_window_id: target.window_id,
+                                x,
+                                y,
+                                kind: PendingDropKind::TabDrag {
+                                    source_drag_id,
+                                    target_handler: Some(handler),
+                                },
+                            },
+                        );
+                        let tx = state.dnd.completion_tx.clone();
+                        let spawn = thread::Builder::new()
+                            .name("winit-wayland-dnd-read".into())
+                            .spawn(move || {
+                                let result = read_pipe_bounded(&read_fd);
+                                let _ = tx.send(DndCompletion::ReadDone { drop_id, result });
+                            });
+                        if spawn.is_err() {
+                            state.dnd.pending_drops.lock().unwrap().remove(&drop_id);
+                            destroy_offer(&offer, &state.dnd);
+                            let _ = conn.flush();
+                            let failed_handler = fail_source_drag(&state.dnd, source_drag_id);
+                            emit_to(
+                                failed_handler.or(Some(target_handler_outer)),
+                                DndEvent::Failed { drag_id: Some(source_drag_id) },
+                            );
+                        }
+                    }
+                    TargetKind::FileDrop => {
+                        let Some(handler) = window_file_drop_handler(state, target.window_id)
+                        else {
+                            destroy_offer(&offer, &state.dnd);
+                            let _ = conn.flush();
+                            return;
+                        };
+                        let (read_fd, write_fd) =
+                            match pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK) {
+                                Ok(pipe) => pipe,
+                                Err(_) => {
+                                    destroy_offer(&offer, &state.dnd);
+                                    let _ = conn.flush();
+                                    emit_file_drop_to(
+                                        Some(handler),
+                                        FileDropEvent::Failed,
+                                    );
+                                    return;
+                                }
+                            };
+                        offer.receive(FILE_DROP_MIME.to_string(), write_fd.as_fd());
+                        drop(write_fd);
+                        let drop_id = state.dnd.next_drop_id.fetch_add(1, Ordering::Relaxed);
+                        let handler_outer = handler.clone();
+                        state.dnd.pending_drops.lock().unwrap().insert(
+                            drop_id,
+                            PendingDrop {
+                                offer: offer.clone(),
+                                target_window_id: target.window_id,
+                                x,
+                                y,
+                                kind: PendingDropKind::FileDrop { handler: Some(handler) },
+                            },
+                        );
+                        let tx = state.dnd.completion_tx.clone();
+                        let spawn = thread::Builder::new()
+                            .name("winit-wayland-filedrop-read".into())
+                            .spawn(move || {
+                                let result = read_pipe_bounded(&read_fd);
+                                let _ = tx.send(DndCompletion::ReadDone { drop_id, result });
+                            });
+                        if spawn.is_err() {
+                            state.dnd.pending_drops.lock().unwrap().remove(&drop_id);
+                            destroy_offer(&offer, &state.dnd);
+                            let _ = conn.flush();
+                            emit_file_drop_to(Some(handler_outer), FileDropEvent::Failed);
+                        }
+                    }
                 }
             }
             wl_data_device::Event::Selection { id } => {
@@ -937,7 +1090,13 @@ impl WinitState {
             let mut drops = self.dnd.pending_drops.lock().unwrap();
             let keys: Vec<u64> = drops
                 .iter()
-                .filter(|(_, p)| p.source_drag_id == drag_id)
+                .filter(|(_, p)| {
+                    matches!(
+                        &p.kind,
+                        PendingDropKind::TabDrag { source_drag_id, .. }
+                            if *source_drag_id == drag_id
+                    )
+                })
                 .map(|(k, _)| *k)
                 .collect();
             keys.into_iter().filter_map(|key| drops.remove(&key)).collect()
@@ -961,56 +1120,104 @@ impl WinitState {
                 };
                 let offer = pending.offer;
                 let connection = self.connection.clone();
-                let target_alive = window_handler(self, pending.target_window_id).is_some();
-                let expected = self
-                    .dnd
-                    .sources
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find(|drag| drag.drag_id == pending.source_drag_id)
-                    .map(|drag| drag.payload.clone());
-                let success = match (&result, &expected) {
-                    (Ok(data), Some(payload)) => target_alive && data == payload,
-                    _ => false,
-                };
-                if success {
-                    let Ok(data) = result else { return };
-                    let target_handler = window_handler(self, pending.target_window_id)
-                        .or(pending.target_handler);
-                    self.dnd.offers.lock().unwrap().remove(&offer.id());
-                    offer.finish();
-                    offer.destroy();
-                    if let Some(connection) = connection.as_ref() {
-                        let _ = connection.flush();
-                    }
-                    emit_to(
+                match pending.kind {
+                    PendingDropKind::TabDrag {
+                        source_drag_id,
                         target_handler,
-                        DndEvent::Drop {
-                            x: pending.x,
-                            y: pending.y,
-                            data,
-                            source_drag_id: pending.source_drag_id,
-                        },
-                    );
-                } else {
-                    let source_handler = fail_source_drag(&self.dnd, pending.source_drag_id);
-                    self.dnd.offers.lock().unwrap().remove(&offer.id());
-                    // No finish on failure: destroying the offer cancels the
-                    // source protocol-side so Move data is not acknowledged.
-                    offer.destroy();
-                    if let Some(connection) = connection.as_ref() {
-                        let _ = connection.flush();
+                    } => {
+                        let target_alive =
+                            window_handler(self, pending.target_window_id).is_some();
+                        let expected = self
+                            .dnd
+                            .sources
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .find(|drag| drag.drag_id == source_drag_id)
+                            .map(|drag| drag.payload.clone());
+                        let success = match (&result, &expected) {
+                            (Ok(data), Some(payload)) => target_alive && data == payload,
+                            _ => false,
+                        };
+                        if success {
+                            let Ok(data) = result else { return };
+                            let target_handler =
+                                window_handler(self, pending.target_window_id)
+                                    .or(target_handler);
+                            self.dnd.offers.lock().unwrap().remove(&offer.id());
+                            offer.finish();
+                            offer.destroy();
+                            if let Some(connection) = connection.as_ref() {
+                                let _ = connection.flush();
+                            }
+                            emit_to(
+                                target_handler,
+                                DndEvent::Drop {
+                                    x: pending.x,
+                                    y: pending.y,
+                                    data,
+                                    source_drag_id,
+                                },
+                            );
+                        } else {
+                            let source_handler = fail_source_drag(&self.dnd, source_drag_id);
+                            self.dnd.offers.lock().unwrap().remove(&offer.id());
+                            // No finish on failure: destroying the offer cancels
+                            // the source protocol-side so Move data is not acknowledged.
+                            offer.destroy();
+                            if let Some(connection) = connection.as_ref() {
+                                let _ = connection.flush();
+                            }
+                            if let Some(source_handler) = source_handler {
+                                source_handler(DndEvent::Failed {
+                                    drag_id: Some(source_drag_id),
+                                });
+                            } else {
+                                emit_to(
+                                    target_handler,
+                                    DndEvent::Failed { drag_id: None },
+                                );
+                            }
+                        }
                     }
-                    if let Some(source_handler) = source_handler {
-                        source_handler(DndEvent::Failed {
-                            drag_id: Some(pending.source_drag_id),
-                        });
-                    } else {
-                        emit_to(
-                            pending.target_handler,
-                            DndEvent::Failed { drag_id: None },
-                        );
+                    PendingDropKind::FileDrop { handler } => {
+                        let target_alive =
+                            window_file_drop_handler(self, pending.target_window_id).is_some();
+                        let parsed = match (&result, target_alive) {
+                            (Ok(data), true) => parse_text_uri_list(data).ok(),
+                            _ => None,
+                        };
+                        if let Some(paths) = parsed {
+                            let target_handler =
+                                window_file_drop_handler(self, pending.target_window_id)
+                                    .or(handler);
+                            self.dnd.offers.lock().unwrap().remove(&offer.id());
+                            offer.finish();
+                            offer.destroy();
+                            if let Some(connection) = connection.as_ref() {
+                                let _ = connection.flush();
+                            }
+                            emit_file_drop_to(
+                                target_handler,
+                                FileDropEvent::Drop {
+                                    x: pending.x,
+                                    y: pending.y,
+                                    paths,
+                                },
+                            );
+                        } else {
+                            self.dnd.offers.lock().unwrap().remove(&offer.id());
+                            // Fail closed: malformed/oversized/non-file URI lists
+                            // are not acknowledged and never reach the drop path.
+                            offer.destroy();
+                            if let Some(connection) = connection.as_ref() {
+                                let _ = connection.flush();
+                            }
+                            let target_handler =
+                                window_file_drop_handler(self, pending.target_window_id)
+                                    .or(handler);
+                            emit_file_drop_to(target_handler, FileDropEvent::Failed);
+                        }
                     }
                 }
             }

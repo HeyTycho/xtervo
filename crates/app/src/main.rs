@@ -16433,7 +16433,17 @@ fn drop_paths_text(paths: &[PathBuf]) -> String {
     out
 }
 
-/// 把拖入的文件/目录插入目标 pane：尊重 bracketed paste 模式，末尾带空格。
+/// 文件拖放落到 pane 的纯逻辑：read-only 丢弃；否则按 bracketed 模式编码。
+/// Wayland 外部文件拖放与 X11/UI drop 共用同一条输出路径。
+fn drop_files_payload(read_only: bool, bracketed: bool, paths: &[PathBuf]) -> Option<Vec<u8>> {
+    if read_only || paths.is_empty() {
+        return None;
+    }
+    let text = drop_paths_text(paths);
+    Some(paste_payload(&text, bracketed))
+}
+
+/// 把拖入的文件/目录插入目标 pane：尊重只读与 bracketed paste 模式，末尾带空格。
 fn drop_files_into_pane(id: PaneId, paths: &[PathBuf]) {
     // PaneId 全进程唯一：拖放结果必须落到该 pane 所属窗口，不能落到 primary。
     let Some(window_id) = runtime::window_for_pane(id) else {
@@ -16441,21 +16451,29 @@ fn drop_files_into_pane(id: PaneId, paths: &[PathBuf]) {
         return;
     };
     runtime::with_window(window_id, |st| {
-        let Some(rt) = st.panes.get(&id) else { return };
-        if rt.handle.read_only() {
+        let Some((read_only, bracketed)) = st
+            .panes
+            .get(&id)
+            .map(|rt| (rt.handle.read_only(), rt.frame.mode & BRACKETED_PASTE != 0))
+        else {
+            return;
+        };
+        if read_only {
             eprintln!("[readonly] pane={id} 丢弃拖放文件 {}", paths.len());
             set_status_toast(st, "Read Only: drop ignored".to_string());
             return;
         }
-        let bracketed = rt.frame.mode & BRACKETED_PASTE != 0;
-        let text = drop_paths_text(paths);
-        let payload = paste_payload(&text, bracketed);
+        let Some(payload) = drop_files_payload(read_only, bracketed, paths) else {
+            return;
+        };
         eprintln!(
             "[ui] drop pane={id} files={} bracketed={bracketed} bytes={}",
             paths.len(),
             payload.len()
         );
-        rt.handle.input(&payload);
+        if let Some(rt) = st.panes.get(&id) {
+            rt.handle.input(&payload);
+        }
     });
 }
 
@@ -27604,6 +27622,21 @@ mod tests {
 
         // 未启用时退化为纯文本（由 shell 自己处理行编辑）。
         assert_eq!(paste_payload(&text, false), text.as_bytes());
+    }
+
+    #[test]
+    fn drop_payload_respects_readonly_and_bracketed_paste() {
+        let paths = [PathBuf::from("/tmp/a b")];
+        assert_eq!(drop_files_payload(true, false, &paths), None);
+        assert_eq!(drop_files_payload(false, false, &[]), None);
+        assert_eq!(
+            drop_files_payload(false, false, &paths).as_deref(),
+            Some(&b"'/tmp/a b' "[..])
+        );
+        let bracketed = drop_files_payload(false, true, &paths).expect("bracketed payload");
+        assert!(bracketed.starts_with(b"\x1b[200~"));
+        assert!(bracketed.ends_with(b"\x1b[201~"));
+        assert!(bracketed.windows("'/tmp/a b' ".len()).any(|w| w == b"'/tmp/a b' "));
     }
 
     #[test]

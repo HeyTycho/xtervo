@@ -21,7 +21,7 @@ use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
 use crate::event::{Ime, WindowEvent};
 use crate::event_loop::AsyncRequestSerial;
 use crate::platform::wayland::clipboard::ClipboardKind;
-use crate::platform::wayland::dnd::{DndHandler, StartDragError};
+use crate::platform::wayland::dnd::{DndHandler, FileDropHandler, StartDragError};
 use crate::platform_impl::{
     Fullscreen, MonitorHandle as PlatformMonitorHandle, OsError, PlatformIcon,
 };
@@ -209,6 +209,8 @@ impl Window {
             dnd_mime: Mutex::new(None),
             dnd_handler: Mutex::new(None),
             dnd_enabled: AtomicBool::new(false),
+            file_drop_handler: Mutex::new(None),
+            file_drop_enabled: AtomicBool::new(false),
         };
         let window_requests = Arc::new(window_requests);
         state.window_requests.get_mut().insert(window_id, window_requests.clone());
@@ -260,6 +262,14 @@ impl Window {
 
     pub(crate) fn set_dnd_enabled(&self, enabled: bool) {
         self.window_requests.set_dnd_enabled(enabled);
+    }
+
+    pub(crate) fn set_file_drop_handler(&self, handler: Option<FileDropHandler>) {
+        self.window_requests.set_file_drop_handler(handler);
+    }
+
+    pub(crate) fn set_file_drop_enabled(&self, enabled: bool) {
+        self.window_requests.set_file_drop_enabled(enabled);
     }
 
     pub(crate) fn start_tab_drag(
@@ -811,6 +821,12 @@ pub struct WindowRequests {
 
     /// Whether receiving Wayland DnD offers is enabled for this window.
     dnd_enabled: AtomicBool,
+
+    /// External file-drop handler (`text/uri-list` only).
+    file_drop_handler: Mutex<Option<FileDropHandler>>,
+
+    /// Whether external file-drop offers are enabled for this window.
+    file_drop_enabled: AtomicBool,
 }
 
 impl std::fmt::Debug for WindowRequests {
@@ -854,6 +870,25 @@ impl WindowRequests {
 
     pub(crate) fn dnd_enabled(&self) -> bool {
         self.dnd_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_file_drop_handler(&self, handler: Option<FileDropHandler>) {
+        *self.file_drop_handler.lock().unwrap() = handler;
+    }
+
+    pub(crate) fn file_drop_handler(&self) -> Option<FileDropHandler> {
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.file_drop_handler.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_file_drop_enabled(&self, enabled: bool) {
+        self.file_drop_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn file_drop_enabled(&self) -> bool {
+        self.file_drop_enabled.load(Ordering::Relaxed)
     }
 }
 
