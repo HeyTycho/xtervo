@@ -274,7 +274,7 @@ MCP 控制见 [`docs/MCP.md`](docs/MCP.md)。
 - 使用指南：[插件安装](docs/PLUGIN_INSTALL.md) · [插件 API v3](docs/PLUGIN_V3.md) · [SSH/SFTP](docs/SSH_SFTP.md) · [Vault](docs/VAULT.md) · [MCP](docs/MCP.md) · [诊断](docs/DIAGNOSTICS.md) · [soak](docs/SOAK.md)
 - 设计与内部：[传输插件](docs/PLUGIN_TRANSPORT.md) · [工作区壳](docs/WORKSPACE_SHELL.md) · [图片合成](docs/IMAGE_COMPOSITING.md) · [多窗口](docs/MULTI_WINDOW_ARCHITECTURE.md)
 - 权利与证据：[作品保护与免费取证](docs/PROTECTING_WORKS.md)
-- 状态与报告：[功能矩阵](docs/FEATURE_MATRIX.md) · [闭环报告](docs/CLOSURE.md) · [范围审视](docs/SCOPE_REVIEW.md) · [性能](docs/PERFORMANCE.md) · [主线状态](docs/MAINLINE_STATUS.md)
+- 状态与报告：[功能矩阵](docs/FEATURE_MATRIX.md) · [闭环报告](docs/CLOSURE.md) · [范围审视](docs/SCOPE_REVIEW.md) · [性能](docs/PERFORMANCE.md) · [主线状态](docs/MAINLINE_STATUS.md) · [已知限制](docs/KNOWN_LIMITATIONS.md) · [剩余任务计划](docs/REMAINING_LIMITS_PLAN.md)
 - 归档：[docs/archive/](docs/archive/)（历史报告与一次性分析）
 
 ## 开发
@@ -296,45 +296,6 @@ python3 scripts/check_doc_links.py       # 文档相对链接检查
 - 应用内：标签栏左侧品牌图标、设置面板标题图标（`assets/icon-small.png`）。
 - 窗口/任务栏图标：`_NET_WM_ICON` 由 Rust 侧直接写入（`assets/icon-64.rgba`），
   因为 Slint 内置 `Window.icon` 在本环境下会写成空属性。
-
-## 已知限制
-
-这里只列当前仍存在的限制与平台边界；详细实现边界、验证矩阵和历史进展见
-[`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md)、
-[`docs/FEATURE_MATRIX.md`](docs/FEATURE_MATRIX.md) 和
-[`docs/REMAINING_LIMITS_PLAN.md`](docs/REMAINING_LIMITS_PLAN.md)。
-
-- **渲染 / GPU**：字形光栅仍在 CPU 侧按 atlas miss 按需生成（当前评估未发现每帧
-  CPU 字形瓶颈，见 `docs/GPU_GLYPH_RASTER_EVALUATION.md`）；无 `/dev/dri`、GPU
-  初始化失败或 1s 内无法确认 WGPU 时回退 CPU/Skia/`winit-software`；真机
-  NVIDIA/多 GPU 帧率与延迟数据仍待补充。
-- **字体 / emoji / SVG / COLR**：连字 shaping 默认关闭；COLR v1 非默认可变轴实例、
-  GPU 非 PNG sbix、SVG 外链/`textPath`/任意 SVG 文本特性仍按边界回落或拒绝；详见
-  [`docs/FONT_FALLBACK.md`](docs/FONT_FALLBACK.md)。
-- **Wayland / 窗口**：原生 Wayland 不允许客户端设置全局位置/置顶/下拉，因此
-  Quake 依赖 `org.freedesktop.portal.GlobalShortcuts`（GNOME/Mutter 46 无该
-  portal 时明确不可用，不伪造热键）；剪贴板/PRIMARY/外部文件拖放依赖合成器
-  协议与最近输入 serial，纯 Wayland 无 `DISPLAY` 时图片剪贴板不可用；Tab 跨窗口
-  拖拽仅同进程且在 Wayland 下未接 `xdg_toplevel_drag_v1`/layer-shell；详见
-  [`docs/WAYLAND_ADAPTATION.md`](docs/WAYLAND_ADAPTATION.md) 与
-  [`docs/WAYLAND_DND_DECISION.md`](docs/WAYLAND_DND_DECISION.md)。
-- **IME**：X11 XIM 与 Wayland text-input-v3 已覆盖 pinyin/RIME/ibus 的部分
-  矩阵；真实物理键盘、部分合成器、候选窗可见性与焦点边界仍未全覆盖，详见
-  [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md)。
-- **会话恢复**：正在运行的进程不恢复；滚动历史/屏幕恢复、周期 scrollback
-  autosave 与远端 Profile 重连均为显式 opt-in；恢复 SSH 仅 fail-closed 非交互
-  重连，失败回退普通 shell；session.json 与 `.bak` 明文落盘（加密目前只有方案
-  文档 [`docs/SESSION_ENCRYPTION_PROPOSAL.md`](docs/SESSION_ENCRYPTION_PROPOSAL.md)）。
-- **交互语义**：Tab pin 表示固定到左侧 pinned 区（非总在最前）；Profile 的外观
-  覆盖为 pane 级 pin，清除后新 Tab 才继承全局设置；只读路径/socket 行在设置搜索
-  中只高亮滚动、不抢焦点。
-- **发布分发**：Flatpak 本地 Docker 构建/宿主 shell/GUI smoke 与 `.flatpak`
-  bundle 已验证，但**未提交 Flathub**、无 release CI/自托管仓库；AppImage 尚未
-  上传 release；AUR/Homebrew/Snap/APT 仓库未上架；发布 GPG 签名默认未启用；
-  自动更新只有显式 CLI（无后台静默更新/更新 UI）；崩溃报告仅本地脱敏保存、不上传。
-  详见 [`packaging/README.md`](packaging/README.md)、
-  [`packaging/flatpak/README.md`](packaging/flatpak/README.md) 与
-  [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md)。
 
 ## 反馈与许愿
 

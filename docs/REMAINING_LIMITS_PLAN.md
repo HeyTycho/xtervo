@@ -203,3 +203,45 @@ X11 透明度矩阵与 render-wgpu/app/core 测试已记录（app 仅 1 个既�
   Wayland 协议边界（定位/layer-shell/xdg_toplevel_drag_v1/窗口图标）、纯 Wayland 图片剪贴板。
 - GPU 字形光栅化评估：见 `docs/GPU_GLYPH_RASTER_EVALUATION.md`，当前无每帧光栅瓶颈，
   本批不做重写。
+
+---
+
+## 9. 剩余限制任务计划与必要性评估（2026-12-25）
+
+> 范围：当前仍未完成、仅部分完成或属于平台协议边界的条目；已完成项见 §8 与
+> [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md)。必要性分级：
+> **P0** 公开发布/安全前置；**P1** 高用户价值或关键验证缺口；
+> **P2** 可选渠道/体验增强；**P3** 平台边界/设计取舍，仅记录、不默认排期。
+
+### 9.1 任务清单
+
+| # | 任务 | 当前状态 / 缺口 | 必要性 | 评估与验收建议 | 依赖 / 阻塞 |
+|---|---|---|---|---|---|
+| 1 | Flathub 提交与上架 | manifest、`cargo-sources.json`、`flathub.json`、本地 Docker 构建、宿主 shell、`FLATPAK_ID` app_id 与 `.flatpak` bundle 已验证；未提 PR、未审核 | **P0** | 公开发布价值最高；完成 PR/review 与 Flathub 真实安装验收 | 维护者 GitHub 账号、人工 review、Flathub AI 政策 |
+| 2 | 真实 release 发布与签名 | tar/deb/AppImage 本地可复现，GPG 签名逻辑已实现但默认未启用；真实 GitHub Release 在线上传/下载/验签未做 | **P0** | 生成并托管真实签名 key，上传 release 资产并在线验证升级/回滚/验签拒绝 | 维护者账号、密钥、CI |
+| 3 | AppImage 纳入 release | 构建脚本与本地容器验证完成，未上传 release / `SHA256SUMS` / 签名顺序 | **P1** | 发布前纳入 release 资产、校验和与可选分离签名 | 依赖 #2 |
+| 4 | 会话加密 | 只有 [`SESSION_ENCRYPTION_PROPOSAL.md`](SESSION_ENCRYPTION_PROPOSAL.md) 方案；`session.json`/`.bak` 明文 | **P1** | 安全/隐私风险明确；实现 opt-in 加密、兼容迁移与损坏/权限失败测试，不阻塞启动 | 加密方案评审、密钥管理（Vault/OS keyring） |
+| 5 | 真机 IME 矩阵补全 | GNOME 46 + fcitx5 pinyin 已复测；RIME/ibus 因宿主缺包 SKIP，物理键盘、其他合成器、候选窗与焦点边界未覆盖 | **P1** | CJK 是核心卖点；按 [`IME_MATRIX.md`](IME_MATRIX.md) 补真实会话证据，不以 Xvfb/XIM 代替 | 真实桌面、输入法数据包、物理输入设备 |
+| 6 | 真实 Flatpak 桌面验收 | 容器 Xvfb 软件渲染 + 本地 bundle 通过；真实 Wayland/GPU/IME/SSH/Vault/Serial 未验 | **P1** | 发布前验证宿主 shell、剪贴板、字体、GPU、SSH，并记录限制 | Flatpak 运行环境；依赖 #1/#2 |
+| 7 | 真机 NVIDIA / 多 GPU 性能数据 | 有修复与回退测试；真机帧率/延迟数据不足 | **P1** | 验证渲染声明与混合 GPU 回退，补数据后更新性能文档 | 真机 NVIDIA/多 GPU |
+| 8 | 纯 Wayland 图片剪贴板 / 无焦点粘贴 | 文本/PRIMARY 原生；图片仍需 arboard/XWayland，纯 Wayland 无 `DISPLAY` 时不可用 | **P2** | 有明确用户需求再实现图片 MIME/受限场景；否则保持 fallback 与文档 | 合成器协议与图片剪贴板支持 |
+| 9 | Flatpak 架构 / 设备支持 | 仅 `x86_64`（Skia archive 限制）；Serial 设备在沙箱受限 | **P2** | 补 aarch64 Skia 来源/构建；Serial 按 Flathub 设备权限政策评估 | 上游 Skia 构建、Flathub 权限政策 |
+| 10 | Snap 实际上架 | manifest、构建脚本、静态校验已实现；未 `snapcraft pack`/未上架 | **P2** | 渠道价值低于 Flathub；有发布需求再做 | Snap Store 账号、Snapcraft 环境 |
+| 11 | APT 仓库托管 | 生成脚本与离线签名/验签测试通过；未托管/上传 | **P2** | 面向 Debian/Ubuntu 仓库分发；有域名/服务器再做 | GPG key、静态仓库托管 |
+| 12 | AUR / Homebrew 发布 | 打包文件存在；均未发布 | **P2**（AUR）/ **P3**（Homebrew） | AUR 维护成本低可做；Homebrew 为 Linux-only formula，价值低 | AUR 账号、tap 账号 |
+| 13 | 真实 GlobalShortcuts 合成器 e2e | portal 探测与注册生命周期、mock 测试完成；GNOME 46 无 portal；缺真实支持合成器 e2e | **P2** | 有 KDE/支持 portal 环境时验证；GNOME 明确不可用属平台边界 | 支持 portal 的合成器 |
+| 14 | Wayland 协议边界：绝对定位 / layer-shell / `xdg_toplevel_drag_v1` / 运行图标 | Quake 仅能依赖 portal 激活；协议/合成器限制已记录文档 | **P3** | 不在普通 `xdg_toplevel` 能力内，移植性差；协议普及后再评估 | Wayland / compositor |
+| 15 | GPU 字形光栅重写 | 评估显示当前无每帧 CPU 字形瓶颈；仍 CPU 侧按 atlas miss 光栅 | **P3** | 暂无收益证据；出现真实瓶颈或数据后再开分支，需 15m soak | 性能数据 |
+| 16 | SVG / COLR 剩余边缘 | 外部资源、`textPath`/`tref`、任意非默认可变轴、非 PNG sbix 仍回落/拒绝；连字默认关 | **P3** | 长尾兼容，按真实用户样例优先级再做 | 无（按反馈） |
+| 17 | 设置动态列表行焦点 / 只读行体验 | 动态行仍需 Tab 进入；只读行只高亮滚动 | **P3** | 小体验优化，非阻塞 | 无 |
+| 18 | 后台静默自动更新 / 更新 UI、崩溃上传 | 仅显式 CLI 更新；崩溃报告仅本地脱敏保存、不上传 | **P3**（设计选择，不计划） | 安全/隐私取舍明确；保持显式更新与本地报告，除非策略改变 | 策略决定 |
+| 19 | Tabby 插件兼容 / 像素级替代 | 非项目定位 | **P3**（不做） | 独立终端定位，避免兼容层维护负担 | 无 |
+| 20 | Tab pin / Profile 外观覆盖语义 | 设计语义：pin 固定左侧；Profile 外观 pane 级 pin | **P3**（文档语义，不计划改） | 保持当前行为，必要时只改文档/设置说明 | 无 |
+| 21 | 完整 VT220 / xterm 全量套件认证 | 有自研兼容套件与 XFAIL；无全量认证 | **P3** | 按 bug 补契约测试比追求全量认证性价比高 | 无 |
+
+### 9.2 排序建议
+
+1. **P0**：先完成 #1 Flathub 提交与 #2 真实 release/签名，让发布链路闭环；
+2. **P1**：#3 AppImage release、#4 会话加密、#5 IME 真机矩阵、#6 Flatpak 真机验收、#7 GPU 真机数据；
+3. **P2**：按用户需求/渠道推进（纯 Wayland 图片剪贴板、Flatpak aarch64/Serial、Snap、APT、AUR、真实 portal e2e）；
+4. **P3**：不主动排期，仅记录平台边界/设计取舍；用户报具体问题再处理。

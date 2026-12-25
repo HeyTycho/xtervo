@@ -285,7 +285,7 @@ written in Chinese — English translations are welcome.
 - Guides: [plugin installation](docs/PLUGIN_INSTALL.md) · [plugin API v3](docs/PLUGIN_V3.md) · [SSH/SFTP](docs/SSH_SFTP.md) · [Vault](docs/VAULT.md) · [MCP](docs/MCP.md) · [diagnostics](docs/DIAGNOSTICS.md) · [soak](docs/SOAK.md)
 - Design & internals: [transport plugins](docs/PLUGIN_TRANSPORT.md) · [workspace shell](docs/WORKSPACE_SHELL.md) · [image compositing](docs/IMAGE_COMPOSITING.md) · [multi-window](docs/MULTI_WINDOW_ARCHITECTURE.md)
 - Rights & evidence: [protecting works and free evidence bundle](docs/PROTECTING_WORKS.md) (Chinese)
-- Status & reports: [feature matrix](docs/FEATURE_MATRIX.md) · [closure report](docs/CLOSURE.md) · [scope review](docs/SCOPE_REVIEW.md) · [performance](docs/PERFORMANCE.md) · [mainline status](docs/MAINLINE_STATUS.md)
+- Status & reports: [feature matrix](docs/FEATURE_MATRIX.md) · [closure report](docs/CLOSURE.md) · [scope review](docs/SCOPE_REVIEW.md) · [performance](docs/PERFORMANCE.md) · [mainline status](docs/MAINLINE_STATUS.md) · [known limitations](docs/en/known-limitations.md) · [remaining task plan (Chinese)](docs/REMAINING_LIMITS_PLAN.md)
 - Archive: [docs/archive/](docs/archive/) (historical reports and one-off analyses)
 
 ## Development
@@ -310,56 +310,6 @@ the changelog is [`CHANGELOG.md`](CHANGELOG.md).
 - Window/taskbar icon: `_NET_WM_ICON` is written directly by the Rust side
   (`assets/icon-64.rgba`), because Slint's built-in `Window.icon` ends up as an empty
   property in this environment.
-
-## Known limitations
-
-This section lists current limitations and platform boundaries only; detailed
-validation matrices and implementation boundaries are in
-[`docs/en/known-limitations.md`](docs/en/known-limitations.md) and
-[`docs/FEATURE_MATRIX.md`](docs/FEATURE_MATRIX.md), with historical progress in
-[`docs/REMAINING_LIMITS_PLAN.md`](docs/REMAINING_LIMITS_PLAN.md).
-
-- **Rendering / GPU**: glyph rasterization remains CPU-side on atlas misses (the
-  current evaluation found no per-frame CPU glyph bottleneck; see
-  `docs/GPU_GLYPH_RASTER_EVALUATION.md`); without `/dev/dri`, on GPU init failure, or
-  when no WGPU API is confirmed within 1s, xtervo falls back to CPU/Skia or
-  `winit-software`. Real NVIDIA/multi-GPU frame-rate and latency data still need
-  user testing.
-- **Fonts / emoji / SVG / COLR**: ligature shaping is opt-in (off by default);
-  non-default COLR v1 variable-axis instances, GPU non-PNG sbix, external SVG
-  resources, `textPath` and arbitrary SVG text features remain bounded/rejected; see
-  [`docs/FONT_FALLBACK.md`](docs/FONT_FALLBACK.md).
-- **Wayland / windowing**: native Wayland does not let clients set global window
-  position/topmost/dropdown geometry, so Quake relies on
-  `org.freedesktop.portal.GlobalShortcuts` (GNOME/Mutter 46 lacks it and xtervo
-  reports Quake unavailable without a fake grab); clipboard/PRIMARY/external file
-  drops depend on compositor protocols and a recent input serial, and image
-  clipboard is unavailable on pure Wayland without `DISPLAY`; cross-window tab drag
-  is same-process only and `xdg_toplevel_drag_v1`/layer-shell are not wired; see
-  [`docs/WAYLAND_ADAPTATION.md`](docs/WAYLAND_ADAPTATION.md) and
-  [`docs/WAYLAND_DND_DECISION.md`](docs/WAYLAND_DND_DECISION.md).
-- **IME**: X11 XIM and Wayland text-input-v3 cover part of the pinyin/RIME/ibus
-  matrix; physical evdev keyboards, some compositors, candidate-window visibility
-  and focus boundaries remain unverified; see [`docs/IME_MATRIX.md`](docs/IME_MATRIX.md).
-- **Session restore**: running processes are not restored; scrollback/screen
-  restore, periodic scrollback autosave and remote-profile reconnect are explicit
-  opt-ins; SSH reconnect is fail-closed and non-interactive only, falling back to a
-  plain shell on failure; `session.json` and `.bak` are stored unencrypted on disk
-  (encryption currently has only a design proposal in
-  [`docs/SESSION_ENCRYPTION_PROPOSAL.md`](docs/SESSION_ENCRYPTION_PROPOSAL.md)).
-- **Interaction semantics**: Tab pin means pinned to the left pinned area (not
-  always-on-top); profile appearance overrides are per-pane pins, and clearing a
-  field only lets new tabs inherit global settings; read-only path/socket rows in
-  settings search scroll/highlight without stealing keyboard focus.
-- **Packaging / distribution**: the Flatpak manifest, local Docker build, host
-  shell, default-font GUI smoke and `.flatpak` bundle are verified, but the app is
-  **not submitted to Flathub** and has no release CI or self-hosted repo; the
-  AppImage is not uploaded to a release; AUR/Homebrew/Snap/APT repositories are not
-  published; release GPG signing is off by default; auto-update is an explicit CLI
-  only (no background/silent updater or update UI); crash reports are local and
-  redacted, never uploaded. See [`packaging/README.md`](packaging/README.md),
-  [`packaging/flatpak/README.md`](packaging/flatpak/README.md) and
-  [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md).
 
 ## Feedback and feature requests
 
