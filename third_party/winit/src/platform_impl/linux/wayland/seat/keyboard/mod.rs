@@ -30,6 +30,16 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
         _: &Connection,
         _: &QueueHandle<WinitState>,
     ) {
+        // Record the latest input serial per seat before borrowing the seat
+        // state; clipboard set_selection/clear require a recent valid serial.
+        match &event {
+            WlKeyboardEvent::Enter { serial, .. }
+            | WlKeyboardEvent::Key { serial, .. }
+            | WlKeyboardEvent::Modifiers { serial, .. } => {
+                state.clipboard.note_keyboard_serial(&data.seat, *serial);
+            }
+            _ => {}
+        }
         let seat_state = match state.seats.get_mut(&data.seat.id()) {
             Some(seat_state) => seat_state,
             None => {

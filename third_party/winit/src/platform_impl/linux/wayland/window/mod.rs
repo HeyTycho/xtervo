@@ -20,7 +20,8 @@ use crate::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
 use crate::event::{Ime, WindowEvent};
 use crate::event_loop::AsyncRequestSerial;
-use crate::platform::wayland::dnd::{DndHandler, StartDragError};
+use crate::platform::wayland::clipboard::ClipboardKind;
+use crate::platform::wayland::dnd::{DndHandler, FileDropHandler, StartDragError};
 use crate::platform_impl::{
     Fullscreen, MonitorHandle as PlatformMonitorHandle, OsError, PlatformIcon,
 };
@@ -29,6 +30,7 @@ use crate::window::{
     WindowAttributes, WindowButtons, WindowLevel,
 };
 
+use super::clipboard::WinitClipboardShared;
 use super::dnd::WinitDndShared;
 use super::event_loop::sink::EventSink;
 use super::output::MonitorHandle;
@@ -84,6 +86,9 @@ pub struct Window {
 
     /// Shared Wayland DnD bridge state.
     dnd: Arc<WinitDndShared>,
+
+    /// Shared native Wayland clipboard / primary selection bridge state.
+    clipboard: Arc<WinitClipboardShared>,
 }
 
 impl Window {
@@ -97,6 +102,7 @@ impl Window {
         let monitors = state.monitors.clone();
         let connection = event_loop_window_target.connection.clone();
         let dnd = state.dnd.clone();
+        let clipboard = state.clipboard.clone();
 
         let surface = state.compositor_state.create_surface(&queue_handle);
         let compositor = state.compositor_state.clone();
@@ -203,6 +209,8 @@ impl Window {
             dnd_mime: Mutex::new(None),
             dnd_handler: Mutex::new(None),
             dnd_enabled: AtomicBool::new(false),
+            file_drop_handler: Mutex::new(None),
+            file_drop_enabled: AtomicBool::new(false),
         };
         let window_requests = Arc::new(window_requests);
         state.window_requests.get_mut().insert(window_id, window_requests.clone());
@@ -244,6 +252,7 @@ impl Window {
             window_events_sink,
             connection,
             dnd,
+            clipboard,
         })
     }
 
@@ -253,6 +262,14 @@ impl Window {
 
     pub(crate) fn set_dnd_enabled(&self, enabled: bool) {
         self.window_requests.set_dnd_enabled(enabled);
+    }
+
+    pub(crate) fn set_file_drop_handler(&self, handler: Option<FileDropHandler>) {
+        self.window_requests.set_file_drop_handler(handler);
+    }
+
+    pub(crate) fn set_file_drop_enabled(&self, enabled: bool) {
+        self.window_requests.set_file_drop_enabled(enabled);
     }
 
     pub(crate) fn start_tab_drag(
@@ -271,6 +288,30 @@ impl Window {
         self.connection.flush().map_err(|_| StartDragError::Wayland)?;
         self.event_loop_awakener.ping();
         Ok(drag_id)
+    }
+
+    pub(crate) fn set_clipboard_text(
+        &self,
+        kind: ClipboardKind,
+        text: &str,
+    ) -> Result<(), crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard
+            .set_text(kind, &self.queue_handle, text, &self.connection)
+    }
+
+    pub(crate) fn get_clipboard_text(
+        &self,
+        kind: ClipboardKind,
+    ) -> Result<Option<String>, crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard
+            .get_text(kind, &self.dnd, &self.connection)
+    }
+
+    pub(crate) fn clear_clipboard(
+        &self,
+        kind: ClipboardKind,
+    ) -> Result<(), crate::platform::wayland::clipboard::ClipboardError> {
+        self.clipboard.clear(kind, &self.dnd, &self.connection)
     }
 
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
@@ -780,6 +821,12 @@ pub struct WindowRequests {
 
     /// Whether receiving Wayland DnD offers is enabled for this window.
     dnd_enabled: AtomicBool,
+
+    /// External file-drop handler (`text/uri-list` only).
+    file_drop_handler: Mutex<Option<FileDropHandler>>,
+
+    /// Whether external file-drop offers are enabled for this window.
+    file_drop_enabled: AtomicBool,
 }
 
 impl std::fmt::Debug for WindowRequests {
@@ -823,6 +870,25 @@ impl WindowRequests {
 
     pub(crate) fn dnd_enabled(&self) -> bool {
         self.dnd_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_file_drop_handler(&self, handler: Option<FileDropHandler>) {
+        *self.file_drop_handler.lock().unwrap() = handler;
+    }
+
+    pub(crate) fn file_drop_handler(&self) -> Option<FileDropHandler> {
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.file_drop_handler.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_file_drop_enabled(&self, enabled: bool) {
+        self.file_drop_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn file_drop_enabled(&self) -> bool {
+        self.file_drop_enabled.load(Ordering::Relaxed)
     }
 }
 

@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use slint::winit_030::winit::platform::wayland::dnd::{
-    DndEvent, DndHandler, WindowExtWaylandDragAndDrop,
+    DndEvent, DndHandler, FileDropEvent, FileDropHandler, WindowExtWaylandDragAndDrop,
 };
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
 
 use crate::platform::{self, UiBackend};
 use crate::runtime::{self, WindowId};
+use crate::workspace::{PaneId, Rect};
 use crate::AppState;
 
 /// 同进程 xterxo 窗口间的私有 MIME 前缀；实际 MIME 追加每进程随机 nonce。
@@ -154,15 +155,23 @@ pub fn register_window_handler(ui: &crate::MainWindow, window_id: WindowId) {
             handle_event(window_id, event);
         });
     });
+    let file_handler: FileDropHandler = Arc::new(move |event| {
+        let _ = slint::invoke_from_event_loop(move || {
+            handle_file_drop_event(window_id, event);
+        });
+    });
     let mime_prefix = tab_drag_mime_prefix();
     let installed = ui
         .window()
         .with_winit_window(|window| {
             window.set_dnd_handler(&mime_prefix, Some(handler));
             window.set_dnd_enabled(enabled);
+            window.set_file_drop_handler(Some(file_handler));
+            window.set_file_drop_enabled(true);
         })
         .is_some();
     eprintln!("[dnd] handler window={window_id} installed={installed} enabled={enabled}");
+    eprintln!("[file-drop] handler window={window_id} installed={installed} enabled=true");
 }
 
 /// Slint UI 在拖拽指针离开源窗口时调用；返回 true 表示原生 DnD 已接管。
@@ -281,6 +290,89 @@ fn handle_event(window_id: WindowId, event: DndEvent) {
                     cleanup_transaction(&token, drag_id);
                 }
             }
+        }
+    }
+}
+
+fn file_drop_pane_at(rects: &[(PaneId, Rect)], x: f64, y: f64) -> Option<PaneId> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    crate::nearest_pane(rects, x as f32, y as f32)
+}
+
+/// Window-local Wayland surface coordinates -> pane under the drag pointer.
+/// Wayland X/Y are logical surface-local coordinates (same space as Slint
+/// pane rects); unlike X11 no root-pointer lookup is involved.
+fn file_drop_target_in_window(st: &AppState, x: f64, y: f64) -> Option<PaneId> {
+    let tab = st.ws.active_tab()?;
+    let rects: Vec<(PaneId, Rect)> = tab
+        .panes()
+        .into_iter()
+        .filter_map(|id| st.panes.get(&id).map(|rt| (id, rt.rect)))
+        .collect();
+    file_drop_pane_at(&rects, x, y)
+}
+
+fn set_drop_hover(window_id: WindowId, target: Option<PaneId>) {
+    let _ = runtime::with_window(window_id, |st| {
+        st.ui
+            .set_drop_hover_pane(target.map(|id| id as i32).unwrap_or(-1));
+    });
+}
+
+fn handle_file_drop_event(window_id: WindowId, event: FileDropEvent) {
+    match event {
+        FileDropEvent::Hover { x, y } => {
+            let target = runtime::with_window(window_id, |st| {
+                let target = file_drop_target_in_window(st, x, y);
+                st.ui
+                    .set_drop_hover_pane(target.map(|id| id as i32).unwrap_or(-1));
+                target
+            })
+            .flatten();
+            eprintln!(
+                "[file-drop] target={window_id} hover pane={target:?} x={x:.1} y={y:.1}"
+            );
+        }
+        FileDropEvent::Motion { x, y } => {
+            let _ = runtime::with_window(window_id, |st| {
+                let target = file_drop_target_in_window(st, x, y);
+                st.ui
+                    .set_drop_hover_pane(target.map(|id| id as i32).unwrap_or(-1));
+            });
+        }
+        FileDropEvent::Leave => {
+            set_drop_hover(window_id, None);
+            eprintln!("[file-drop] target={window_id} leave");
+        }
+        FileDropEvent::Drop { x, y, paths } => {
+            let target = runtime::with_window(window_id, |st| {
+                st.ui.set_drop_hover_pane(-1);
+                file_drop_target_in_window(st, x, y)
+            })
+            .flatten();
+            let Some(pane) = target else {
+                eprintln!(
+                    "[file-drop] target={window_id} drop no-pane files={} x={x:.1} y={y:.1}",
+                    paths.len()
+                );
+                return;
+            };
+            let first = paths
+                .first()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            eprintln!(
+                "[file-drop] target={window_id} drop pane={pane} files={} x={x:.1} y={y:.1} first={first}",
+                paths.len()
+            );
+            crate::drop_files_into_pane(pane, &paths);
+            runtime::with_window(window_id, |st| crate::focus_pane_inner(st, pane));
+        }
+        FileDropEvent::Failed => {
+            set_drop_hover(window_id, None);
+            eprintln!("[file-drop] target={window_id} failed");
         }
     }
 }
@@ -436,6 +528,41 @@ mod tests {
         assert_eq!(mime, format!("{prefix}{token}"));
         assert!(!mime.contains("text/"));
         assert_eq!(prefix, tab_drag_mime_prefix());
+    }
+
+    #[test]
+    fn file_drop_uses_window_local_coordinates() {
+        let rects = vec![
+            (1u64, Rect::new(0.0, 32.0, 400.0, 300.0)),
+            (2u64, Rect::new(404.0, 32.0, 400.0, 300.0)),
+        ];
+        assert_eq!(file_drop_pane_at(&rects, 50.0, 100.0), Some(1));
+        assert_eq!(file_drop_pane_at(&rects, 500.0, 100.0), Some(2));
+        // Gaps / outside edges route to the nearest pane, matching nearest_pane.
+        assert_eq!(file_drop_pane_at(&rects, 402.0, 100.0), Some(1));
+        assert_eq!(file_drop_pane_at(&rects, 403.0, 100.0), Some(2));
+        assert_eq!(file_drop_pane_at(&rects, -10.0, -10.0), Some(1));
+        assert_eq!(file_drop_pane_at(&rects, f64::NAN, 100.0), None);
+        assert_eq!(file_drop_pane_at(&rects, 0.0, f64::INFINITY), None);
+        assert_eq!(file_drop_pane_at(&[], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn winit_public_uri_list_parser_is_fail_closed() {
+        use slint::winit_030::winit::platform::wayland::dnd::parse_text_uri_list;
+        assert_eq!(
+            parse_text_uri_list(b"file:///tmp/a%20b\r\n# note\n").unwrap(),
+            vec![std::path::PathBuf::from("/tmp/a b")]
+        );
+        for bad in [
+            &b"https://example.com/x"[..],
+            &b"file://remote/tmp/x"[..],
+            &b"file:///tmp/%00"[..],
+            &b"file:///tmp/%ZZ"[..],
+            &b"file:///tmp/x\0"[..],
+        ] {
+            assert!(parse_text_uri_list(bad).is_err(), "bad={bad:?}");
+        }
     }
 
     #[test]
