@@ -141,6 +141,11 @@ impl OscScanner {
                         self.finish_osc(out);
                         State::Ground
                     }
+                    // CAN / SUB 与 xterm.js 一致：立即丢弃当前 OSC，不产生半截事件。
+                    0x18 | 0x1a => {
+                        self.abort_osc();
+                        State::Ground
+                    }
                     _ => {
                         self.push(b);
                         State::Osc
@@ -184,6 +189,11 @@ impl OscScanner {
     }
 
     fn begin_osc(&mut self) {
+        self.buf.clear();
+        self.overflow = false;
+    }
+
+    fn abort_osc(&mut self) {
         self.buf.clear();
         self.overflow = false;
     }
@@ -1161,6 +1171,45 @@ mod tests {
             })],
             "ESC ESC 不应污染正文"
         );
+    }
+
+    #[test]
+    fn osc_aborted_by_can_or_sub_never_reports_partial_body() {
+        // CAN(0x18) / SUB(0x1a) 像 xterm.js 一样中止当前 OSC，不能上报半截通知；
+        // 中止后紧跟的 BEL 是普通铃声，后续 OSC 也必须正常恢复。
+        for abort in [0x18u8, 0x1a] {
+            let mut seq = b"\x1b]9;partial".to_vec();
+            seq.push(abort);
+            seq.push(0x07);
+            assert_eq!(scan(&seq), vec![CoreEvent::Bell], "abort=0x{abort:02x}");
+
+            let mut data = b"\x1b]9;partial".to_vec();
+            data.push(abort);
+            data.extend_from_slice(b"\x1b]9;after\x07");
+            assert_eq!(
+                scan(&data),
+                vec![CoreEvent::Notification(Notification {
+                    title: String::new(),
+                    body: "after".to_string(),
+                })],
+                "abort=0x{abort:02x} 后下一条 OSC 必须正常"
+            );
+
+            // 任意字节分包中止也必须一致。
+            let mut scanner = OscScanner::new();
+            let mut out = Vec::new();
+            for b in &data {
+                scanner.feed(std::slice::from_ref(b), &mut out);
+            }
+            assert_eq!(
+                out,
+                vec![CoreEvent::Notification(Notification {
+                    title: String::new(),
+                    body: "after".to_string(),
+                })],
+                "abort=0x{abort:02x} 分包中止"
+            );
+        }
     }
 
     #[test]
