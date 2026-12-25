@@ -643,6 +643,21 @@ impl SnapshotV2 {
         self.windows.sort_by_key(|window| window.id);
     }
 
+    /// 去掉所有 leaf 滚动历史的布局投影。
+    ///
+    /// `last_snapshot` 去重与后台 scrollback 快照/布局 autosave 的先后判断都
+    /// 只比较布局；这样后台保存含 scrollback 的 v3 快照后，下一拍 2s 布局
+    /// autosave 不会因为“含/不含 scrollback”不同而误判并覆盖掉历史。
+    pub fn layout_only(&self) -> Self {
+        let mut layout = self.clone();
+        for window in &mut layout.windows {
+            for tab in &mut window.tabs {
+                tab.tree.clear_scrollbacks();
+            }
+        }
+        layout
+    }
+
     /// 兼容旧单窗口调用方：仅当恰好一个窗口时转换为 v1 DTO。
     ///
     /// 多窗口返回 `None`，避免旧启动路径只恢复第一个窗口后调用 [`clear`]，
@@ -865,6 +880,17 @@ impl Tree {
             Tree::Split { a, b, .. } => {
                 a.collect_profiles(out);
                 b.collect_profiles(out);
+            }
+        }
+    }
+
+    /// 清空所有叶子的滚动历史（只保留布局/cwd/profile）。
+    pub fn clear_scrollbacks(&mut self) {
+        match self {
+            Tree::Leaf { scrollback, .. } => *scrollback = None,
+            Tree::Split { a, b, .. } => {
+                a.clear_scrollbacks();
+                b.clear_scrollbacks();
             }
         }
     }
@@ -1196,9 +1222,27 @@ pub fn save_to(path: &Path, snap: &Snapshot) -> io::Result<()> {
     save_v2_to(path, &snap.to_v2())
 }
 
+/// 给底层 I/O 错误补充路径上下文，同时保留原始 `ErrorKind`（测试/调用方按
+/// PermissionDenied / NoSpaceLeft 等分类处理）。
+fn with_path_context(error: io::Error, context: impl AsRef<str>) -> io::Error {
+    let kind = error.kind();
+    io::Error::new(kind, format!("{}: {error}", context.as_ref()))
+}
+
 /// 原子写当前版本(v3)：临时文件 + fsync，rename 前把当前文件复制为上一代 `.bak`，
 /// 最后 fsync 父目录。保存前校验版本与窗口 id 唯一性，拒绝写坏快照。
+///
+/// 进程内串行化同路径写盘（固定 `.tmp` 名不能并发写）；写临时文件中途失败会
+/// 删除半截文件，已有主快照与 `.bak` 保持原样。失败只返回带路径上下文的
+/// `io::Error`，不 panic。
 pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
+    // 覆盖所有 app 写盘路径（布局 autosave、后台 scrollback、退出/重启、测试）；
+    // poison 只说明之前某次写盘线程 panic，仍继续用锁内数据避免二次崩溃。
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _save_guard = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if snap.version != VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1215,7 +1259,11 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
         ));
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|error| {
+                with_path_context(error, format!("创建 session 目录 {} 失败", dir.display()))
+            })?;
+        }
     }
     // 窗口顺序稳定 sorted by WindowId，不受 HashMap 遍历顺序影响。
     let mut ordered = snap.clone();
@@ -1233,10 +1281,21 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
     }
 
     let tmp = tmp_path(path);
-    {
-        let mut file = create_private_file(&tmp)?;
-        file.write_all(&json)?;
-        file.sync_all()?;
+    let write_tmp = (|| -> io::Result<()> {
+        let mut file = create_private_file(&tmp).map_err(|error| {
+            with_path_context(error, format!("创建临时快照 {} 失败", tmp.display()))
+        })?;
+        file.write_all(&json).map_err(|error| {
+            with_path_context(error, format!("写入临时快照 {} 失败", tmp.display()))
+        })?;
+        file.sync_all().map_err(|error| {
+            with_path_context(error, format!("同步临时快照 {} 失败", tmp.display()))
+        })?;
+        Ok(())
+    })();
+    if let Err(error) = write_tmp {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
     // 保留上一代。先把主文件复制到唯一的同目录临时文件，再对**复制出来的字节**
     // 做解析校验；只有解析和 fsync 都成功才原子替换 .bak。这样既避免检查/复制
@@ -1269,7 +1328,10 @@ pub fn save_v2_to(path: &Path, snap: &SnapshotV2) -> io::Result<()> {
     }
     if let Err(error) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+        return Err(with_path_context(
+            error,
+            format!("替换 session 快照 {} 失败", path.display()),
+        ));
     }
     sync_parent(path);
     Ok(())
@@ -2485,6 +2547,63 @@ mod tests {
         std::fs::remove_file(running_path(&path)).unwrap();
         assert!(!was_unclean_at(&path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unclean_marker_restores_latest_scrollback_autosave_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        // 模拟运行中的 primary：进程启动时写 running marker。
+        mark_running_at(&path).unwrap();
+        assert!(was_unclean_at(&path));
+
+        let mut encode_budget = ScrollbackEncodeBudget::new();
+        let raw = codec_snapshot(16, 2, 5);
+        let blob = ScrollbackBlob::encode(&raw, &mut encode_budget).unwrap();
+        let mut tree = leaf(Some("/work"), Some(3));
+        assert!(tree.attach_scrollbacks(&[Some(blob)]));
+        let saved = v2(vec![window(
+            1,
+            geometry(0, 0, 800, 600),
+            false,
+            0,
+            vec![tab("crash", 0, false, tree)],
+        )]);
+        // 周期 scrollback autosave 成功写盘后进程被硬杀：没有 mark_clean/退出保存。
+        // 写两次让上一代 .bak 也是含 scrollback 的完整 v3 快照。
+        save_v2_to(&path, &saved).unwrap();
+        save_v2_to(&path, &saved).unwrap();
+        assert!(was_unclean_at(&path), "硬崩溃后 running marker 必须保留");
+
+        // 下次启动：检测到 unclean，读取最近安全快照并恢复 scrollback。
+        let recovered = load_v2_from(&path).expect("recover latest autosave after crash");
+        assert_eq!(recovered, saved);
+        let restored_blob = recovered.windows[0].tabs[0].tree.leaf_scrollbacks()[0]
+            .clone()
+            .expect("scrollback survives crash");
+        let decoded = restored_blob
+            .decode(&mut ScrollbackDecodeBudget::new())
+            .unwrap();
+        assert_eq!(decoded.history.len(), 5);
+        assert_eq!(decoded.visible.len(), 2);
+        assert_eq!(decoded.cols, 16);
+        // layout_only 投影不包含 scrollback（2s 布局 autosave 去重用）。
+        assert_eq!(
+            recovered.layout_only().windows[0].tabs[0]
+                .tree
+                .leaf_scrollbacks(),
+            vec![None]
+        );
+
+        // 主快照损坏时仍回退 .bak（上一代也完整可读且保留 scrollback）。
+        std::fs::write(&path, b"{torn").unwrap();
+        let fallback = load_v2_from(&path).expect("fallback to .bak after torn primary");
+        assert_eq!(fallback, saved);
+        assert!(fallback.windows[0].tabs[0].tree.leaf_scrollbacks()[0].is_some());
+
+        // 正常退出清除 marker，下次启动不再误判为 crash。
+        let _ = std::fs::remove_file(running_path(&path));
+        assert!(!was_unclean_at(&path));
     }
 
     #[test]

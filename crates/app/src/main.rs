@@ -50,6 +50,7 @@ mod runtime;
 mod scrollback_capture;
 mod secondary;
 mod session;
+mod session_autosave;
 mod sftp;
 mod ssh_plugin;
 mod tabby_import;
@@ -2167,6 +2168,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-connect-profiles", en: "Reconnect remote profiles on restore", zh: "恢复会话时重连远程 Profile", keywords: "restore reconnect connect remote profiles ssh serial telnet known_hosts vault fallback shell startup 会话 恢复 重连 连接 远程 配置 主机密钥 回退 shell 启动" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback", en: "Restore scrollback and screen", zh: "恢复滚动历史与屏幕内容", keywords: "restore scrollback screen history session privacy plaintext text 恢复 滚动 历史 屏幕 隐私 明文" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.autosave-scrollback", en: "Autosave scrollback", zh: "自动保存滚动历史", keywords: "autosave scrollback periodic crash recovery session save 自动保存 定时 滚动 历史 崩溃 恢复 会话" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback-lines", en: "Restored history lines", zh: "恢复的历史行数", keywords: "restore scrollback history lines limit 500 2000 恢复 历史 行数 上限" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-paste", en: "Confirm multi-line paste", zh: "多行粘贴前确认", keywords: "paste multiline confirm 粘贴 确认 多行" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.right-click", en: "Right click", zh: "右键", keywords: "right click menu paste clipboard 右键" },
@@ -4331,6 +4333,12 @@ fn reconfig_summary(old: &Config, new: &Config) -> ReconfigSummary {
         old.restore_scrollback_lines != new.restore_scrollback_lines,
         "restore_scrollback_lines",
     );
+    // 周期 scrollback autosave 每个 2s tick 都重新读配置；热更即可，对在途
+    // 旧快照的作废由 watcher 侧在关闭开关时 bump generation 处理。
+    hot(
+        old.autosave_scrollback != new.autosave_scrollback,
+        "autosave_scrollback",
+    );
     if old.scrollback != new.scrollback || old.scrollback_unlimited != new.scrollback_unlimited {
         s.new_pane.push("scrollback");
     }
@@ -4624,6 +4632,8 @@ fn sync_reload_ui(st: &mut AppState) {
         .set_cfg_restore_connect_profiles(st.cfg.borrow().restore_connect_profiles);
     st.ui
         .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
+    st.ui
+        .set_cfg_autosave_scrollback(st.cfg.borrow().autosave_scrollback);
     st.ui
         .set_restore_scrollback_lines(st.cfg.borrow().effective_restore_scrollback_lines() as i32);
     st.ui
@@ -11655,8 +11665,9 @@ fn reopen_closed_tab(st: &mut AppState) {
 
 /// 只收集布局 tabs（autosave/关窗/恢复后写盘用；窗口几何由 WindowRuntime 补）。
 ///
-/// 不导出 scrollback：autosave 每 2s 一次，不能为历史去等 actor。滚动历史只在
-/// 退出/手动 Restart Session 时由后台捕获路径导出/编码。
+/// 不导出 scrollback：2s 布局 autosave 不能为历史去等 actor。滚动历史只在退出/
+/// 手动 Restart Session 的同步捕获路径或开启 `autosave_scrollback` 后的后台
+/// 周期 worker 中导出/编码。
 fn capture_tabs_snapshot(st: &AppState) -> Vec<session::TabSnapshot> {
     capture_tabs_snapshot_layout(st)
 }
@@ -11783,9 +11794,10 @@ fn reset_restarting_after_failure() {
     let _ = slint::invoke_from_event_loop(|| {
         if let Some(registry) = runtime::registry() {
             let shared = registry.borrow().shared();
-            shared
-                .session
-                .with_mut(|session| session.restarting = false);
+            shared.session.with_mut(|session| {
+                session.restarting = false;
+                session.scrollback_autosave_last = None;
+            });
         }
     });
 }
@@ -11835,10 +11847,16 @@ fn restart_session(st: &mut AppState) {
         args: st.opts.args.clone(),
     };
     // 先置位：后台导出/保存期间抑制 2s autosave 覆盖即将写出的快照；
-    // 失败时由 UI 回调复位，成功则保持到退出（与旧同步路径一致）。
+    // 失败时由 UI 回调复位，成功则保持到退出（与旧同步路径一致）。同时推进
+    // generation 作废在途的周期 scrollback 后台快照，并让重启保存走同一写锁。
+    let coordinator = st
+        .shared
+        .session
+        .with(|session| Arc::clone(&session.write_coordinator));
     st.shared
         .session
         .with_mut(|session| session.restarting = true);
+    coordinator.bump_generation();
     let runtime::RestartCapturePlan {
         mut snapshot,
         export_handles,
@@ -11856,7 +11874,11 @@ fn restart_session(st: &mut AppState) {
                 summary.exported, summary.dropped, summary.timed_out
             );
         }
-        match session::save_v2(&snapshot) {
+        match session_autosave::commit_snapshot_forced(
+            &coordinator,
+            &snapshot,
+            &session::snapshot_path(),
+        ) {
             Ok(path) => {
                 let tabs: usize = snapshot.windows.iter().map(|w| w.tabs.len()).sum();
                 let panes: usize = snapshot
@@ -11874,7 +11896,7 @@ fn restart_session(st: &mut AppState) {
                 );
             }
             Err(e) => {
-                eprintln!("[session] 保存失败，取消重启: {e}");
+                eprintln!("[session] 保存失败，取消重启（旧快照与 .bak 保留）: {e}");
                 reset_restarting_after_failure();
                 return;
             }
@@ -11892,9 +11914,10 @@ fn restart_session(st: &mut AppState) {
     });
     if let Err(error) = spawned {
         eprintln!("[session] 重启后台任务启动失败: {error}");
-        st.shared
-            .session
-            .with_mut(|session| session.restarting = false);
+        st.shared.session.with_mut(|session| {
+            session.restarting = false;
+            session.scrollback_autosave_last = None;
+        });
     }
 }
 
@@ -19768,6 +19791,8 @@ fn init_window_ui(st: &mut AppState) {
     st.ui
         .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
     st.ui
+        .set_cfg_autosave_scrollback(st.cfg.borrow().autosave_scrollback);
+    st.ui
         .set_restore_scrollback_lines(st.cfg.borrow().effective_restore_scrollback_lines() as i32);
     st.ui
         .set_cfg_confirm_paste(st.cfg.borrow().confirm_multiline_paste);
@@ -22303,9 +22328,12 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_toggle_restore_session(move || {
         runtime::with_window(window_id, |st| {
-            toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_session_on_startup);
-            st.ui
-                .set_cfg_restore_session(st.cfg.borrow().restore_session_on_startup);
+            let enabled = toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_session_on_startup);
+            st.ui.set_cfg_restore_session(enabled);
+            if !enabled {
+                runtime::invalidate_scrollback_autosave(&st.shared);
+            }
+            runtime::reset_scrollback_autosave_schedule(&st.shared);
             save_config_or_status(st);
             eprintln!(
                 "[ui] restore_session_on_startup={}（下次启动生效；正常退出时写快照）",
@@ -22329,15 +22357,40 @@ fn register_window_callbacks(ui: &MainWindow, state: Rc<RefCell<AppState>>, wind
 
     ui.on_toggle_restore_scrollback(move || {
         runtime::with_window(window_id, |st| {
-            toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_scrollback);
-            st.ui
-                .set_cfg_restore_scrollback(st.cfg.borrow().restore_scrollback);
+            let enabled = toggle_config_bool(&st.cfg, |cfg| &mut cfg.restore_scrollback);
+            st.ui.set_cfg_restore_scrollback(enabled);
+            let autosave_effective = st.cfg.borrow().effective_autosave_scrollback();
+            if !autosave_effective {
+                runtime::invalidate_scrollback_autosave(&st.shared);
+            }
+            runtime::reset_scrollback_autosave_schedule(&st.shared);
             save_config_or_status(st);
             let cfg = st.cfg.borrow();
             eprintln!(
                 "[ui] restore_scrollback={} lines={}（opt-in：退出/手动保存时写 session v3；明文，注意隐私）",
                 cfg.restore_scrollback,
                 cfg.effective_restore_scrollback_lines()
+            );
+        });
+    });
+
+    ui.on_toggle_autosave_scrollback(move || {
+        runtime::with_window(window_id, |st| {
+            let enabled = toggle_config_bool(&st.cfg, |cfg| &mut cfg.autosave_scrollback);
+            st.ui.set_cfg_autosave_scrollback(enabled);
+            let autosave_effective = st.cfg.borrow().effective_autosave_scrollback();
+            if !autosave_effective {
+                runtime::invalidate_scrollback_autosave(&st.shared);
+            }
+            runtime::reset_scrollback_autosave_schedule(&st.shared);
+            save_config_or_status(st);
+            let cfg = st.cfg.borrow();
+            eprintln!(
+                "[ui] autosave_scrollback={} restore_scrollback={} restore_session_on_startup={}（仅在恢复滚动历史+启动恢复开启时每 {}s 后台写 session v3；默认关闭，明文）",
+                cfg.autosave_scrollback,
+                cfg.restore_scrollback,
+                cfg.restore_session_on_startup,
+                session_autosave::SCROLLBACK_AUTOSAVE_INTERVAL.as_secs()
             );
         });
     });
@@ -24470,7 +24523,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if old == cfg {
                 return;
             }
+            let old_autosave_allowed = old.effective_autosave_scrollback();
+            let new_autosave_allowed = cfg.effective_autosave_scrollback();
+            let schedule_changed = old.autosave_scrollback != cfg.autosave_scrollback
+                || old.restore_scrollback != cfg.restore_scrollback
+                || old.restore_session_on_startup != cfg.restore_session_on_startup;
             shared.cfg.replace(cfg.clone());
+            if old_autosave_allowed && !new_autosave_allowed {
+                // 关闭开关后作废在途旧快照，避免继续写出用户刚关闭的明文历史。
+                runtime::invalidate_scrollback_autosave(&shared);
+            }
+            if schedule_changed {
+                runtime::reset_scrollback_autosave_schedule(&shared);
+            }
             runtime::with_all_windows(|_id, st| {
                 apply_external_config_from(st, old.clone(), cfg.clone());
             });
@@ -24855,6 +24920,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 正常退出（最后一个窗口关闭/最后一个 Tab 关闭）：写一次当前多窗口布局。
     // primary 提前关闭时 autosave 已由 SharedServices 继续运行，这里只做最终落盘。
     shared.stop_session_autosave();
+    // 先作废在途周期 scrollback 快照，再做最终退出保存（阻塞写锁保证最终
+    // 快照最后落盘；后台捕获线程有界且进程即将退出）。
+    runtime::invalidate_scrollback_autosave(&shared);
     runtime::save_session_on_exit();
     let restarting = shared.session.with(|session| session.restarting);
     if !opts.window && !restarting {
@@ -25538,6 +25606,41 @@ mod tests {
         );
         assert!(summary.hot.is_empty(), "{summary:?}");
         assert!(summary.new_pane.is_empty(), "{summary:?}");
+    }
+
+    #[test]
+    fn autosave_scrollback_setting_is_bilingual_hot_reloadable_and_indexed() {
+        let entry = SETTINGS_CATALOG
+            .iter()
+            .find(|e| e.token == "terminal.behavior.autosave-scrollback")
+            .expect("设置目录缺少 autosave_scrollback");
+        assert_eq!(entry.cat, 1);
+        assert_eq!(entry.section, "behavior");
+        assert!(!entry.en.is_empty() && !entry.zh.is_empty());
+        assert!(
+            settings_search_hits("autosave", "en")
+                .iter()
+                .any(|hit| hit.token == entry.token),
+            "英文搜索应命中 autosave_scrollback"
+        );
+        assert!(
+            settings_search_hits("自动保存", "zh")
+                .iter()
+                .any(|hit| hit.token == entry.token),
+            "中文搜索应命中 autosave_scrollback"
+        );
+
+        // 每个 2s tick 都重新读取生效开关：热更新即可，不需要重启或新 pane。
+        let old = Config::default();
+        let mut next = old.clone();
+        next.autosave_scrollback = true;
+        let summary = reconfig_summary(&old, &next);
+        assert!(
+            summary.hot.contains(&"autosave_scrollback"),
+            "autosave_scrollback 应热更新: {summary:?}"
+        );
+        assert!(summary.new_pane.is_empty(), "{summary:?}");
+        assert!(summary.restart.is_empty(), "{summary:?}");
     }
 
     #[test]
