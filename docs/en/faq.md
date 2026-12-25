@@ -26,10 +26,16 @@ reproducibility.
 
 ## Is there automatic updating?
 
-No. Auto-update, crash reporting/upload, published AppImage/Flatpak/Snap packages,
-an APT repository, and default-on release signing are not implemented. Release
-artifacts can optionally be signed with GPG (`SHA256SUMS.asc`), and
-`scripts/install-release.sh` can verify a pinned public key and fingerprint; see
+There is an explicit CLI check/update, but no silent or background updater and no
+update UI. `xtervo --check-update` only queries the latest release; `xtervo --update`
+(or `--check-update --install`) downloads the release tarball, verifies SHA-256, requires
+`gpgv` verification when a pinned public key/fingerprint is configured, and runs the
+verified package's `install.sh --prefix` while preserving rollback. Crash upload,
+published AppImage/Flatpak/Snap packages, an APT repository, and default-on release
+signing are not implemented. Panics write a bounded, redacted local crash report that
+is never uploaded (`--diagnose` / `xtervo diag crash`). Release artifacts can optionally
+be signed with GPG (`SHA256SUMS.asc`), and `scripts/install-release.sh` can verify a
+pinned public key and fingerprint; see
 [`packaging/README.md`](https://github.com/HeyTycho/xtervo/blob/main/packaging/README.md).
 Check
 [Releases](https://github.com/HeyTycho/xtervo/releases) or

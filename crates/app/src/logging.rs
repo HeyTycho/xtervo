@@ -44,9 +44,20 @@ pub fn path() -> Option<PathBuf> {
 
 pub fn init() {
     INIT.call_once(|| {
-        // panic 始终打印（哪怕 XTERVO_LOG=0），便于终端里直接看到。
+        // panic 始终打印（哪怕 XTERVO_LOG=0），便于终端里直接看到；
+        // 同时尽力写一份本地脱敏崩溃报告（写失败不影响 panic 输出）。
         std::panic::set_hook(Box::new(|info| {
             let bt = std::backtrace::Backtrace::force_capture();
+            let info_text = info.to_string();
+            let bt_text = bt.to_string();
+            let crash_path = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::crash::write_panic_report(&info_text, &bt_text)
+            }))
+            .ok()
+            .flatten();
+            if let Some(path) = crash_path {
+                eprintln!("[crash] 已写入本地崩溃报告: {}", path.display());
+            }
             eprintln!("\n[panic] {info}\nbacktrace:\n{bt}");
         }));
 
@@ -68,7 +79,10 @@ pub fn init() {
                     env!("CARGO_PKG_VERSION"),
                     now_secs()
                 );
-                let _ = writeln!(f, "pid={} args={:?}", std::process::id(), std::env::args());
+                let args: Vec<String> = std::env::args().collect();
+                let mut secrets = Vec::new();
+                let safe_args = crate::crash::sanitize_cli_args(&args, &mut secrets);
+                let _ = writeln!(f, "pid={} args={:?}", std::process::id(), safe_args);
                 for key in [
                     "DISPLAY",
                     "WAYLAND_DISPLAY",
@@ -108,6 +122,16 @@ pub fn restore_stderr() {
             // 其他线程刚复用的 fd。dup2 只增加一个引用，进程 exec 后自然清理。
             libc::dup2(saved, 2);
         }
+    }
+}
+
+/// 追加一行到当前日志文件（panic hook / 启动通知等需要同步落盘的场景）。
+pub fn append_line(line: &str) {
+    let Some(path) = path() else {
+        return;
+    };
+    if let Ok(mut file) = OpenOptions::new().append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
     }
 }
 

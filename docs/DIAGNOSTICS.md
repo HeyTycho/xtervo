@@ -13,6 +13,7 @@ xtervo diag trace-layer --input trace-raw.bin --options frame-snapshot.json --js
 xtervo diag metrics
 xtervo diag observability
 xtervo diag scene-diff --left before.json --right after.json --json
+xtervo diag crash [--json]   # 本地脱敏 panic 报告（只读，不上传）
 xtervo diag serve            # MCP stdio server
 ```
 
@@ -40,11 +41,26 @@ xtervo diag --json
   "dri": true,
   "config": "/home/me/.config/xtervo/config.toml",
   "profiles": "/home/me/.config/xtervo/profiles.toml",
-  "log": "..."
+  "log": "...",
+  "crash_dir": "/home/me/.local/state/xtervo/crash",
+  "crash_report": null,
+  "crash_reports": 0,
+  "crash_unread": 0
 }
 ```
 
 不输出环境变量值、Vault 内容或 API key。
+
+### crash
+
+```bash
+xtervo diag crash --json
+```
+
+只读列出状态目录下的本地脱敏 panic 报告（`crash-*.txt`：版本/commit/时间/OS/
+backtrace/最近日志；目录 0700、文件 0600、单份 ≤128 KiB、保留 5 份），并输出最新
+报告内容（上限 256 KiB）；不修改未读状态、不联网、不上传。完整脱敏/轮转规则见
+[LOGGING.md](LOGGING.md)。
 
 ### snapshot
 
