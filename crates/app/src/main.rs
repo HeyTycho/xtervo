@@ -12,6 +12,7 @@ mod feedback;
 mod glyph;
 mod gpu_native;
 mod gpu_present;
+mod gpu_select;
 mod history;
 // 单实例 primary/secondary IPC + open_window 转发（产品启动路径）。
 mod connection;
@@ -14028,26 +14029,52 @@ fn image_from_source(width: u32, height: u32, rgba: &[u8]) -> slint::Image {
     slint::Image::from_rgba8(buffer)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HidpiMetrics {
+    /// Physical cell size; fractional at fractional HiDPI scales (9 * 1.5 = 13.5).
+    cell_w: f32,
+    cell_h: f32,
+    baseline: i32,
+    font_size: f32,
+    /// Physical target dimensions matching the logical grid * scale:
+    /// 60 cols * 9 * 1.5 = 810 (never round the cell to 14 -> 840).
+    target_width: u32,
+    target_height: u32,
+}
+
 /// GPU-native 离屏纹理按**物理像素**渲染：逻辑 cell（9x19）在 150% 缩放下
 /// 若仍按 9x19 出图，Slint/compositor 会把整张纹理放大 1.5 倍，文字必然发糊。
-/// 这里只放大 GPU 纹理的字号/cell/基线，`cols/rows` 与鼠标命中的逻辑网格不变；
-/// 纹理仍按逻辑尺寸显示，最终正好是 1 物理像素对 1 纹理像素。
+/// 但 cell 本身必须先乘 scale 再按逻辑网格整体取整：9*1.5=13.5 不能先取整成
+/// 14（60*14=840），否则纹理比逻辑宽度 810 多 30px，Slint 再缩回 810 会重采样。
+/// 这里保留分数物理 cell（文字渲染器按累计网格边界像素对齐，无接缝），target
+/// 尺寸由 cols*logical_cell*scale 取整得到；`cols/rows` 与鼠标逻辑网格不变。
 fn hidpi_metrics(
+    cols: usize,
+    rows: usize,
     cell_w: usize,
     cell_h: usize,
     baseline: i32,
     font_size: f32,
     scale: f32,
-) -> (usize, usize, i32, f32) {
+) -> HidpiMetrics {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    let cw = ((cell_w as f32) * scale).round().max(1.0) as usize;
-    let ch = ((cell_h as f32) * scale).round().max(1.0) as usize;
-    let bl = ((baseline as f32) * scale).round() as i32;
-    (cw, ch, bl, font_size * scale)
+    let scale64 = f64::from(scale);
+    let phys_w = ((cell_w as f64) * scale64).max(1.0) as f32;
+    let phys_h = ((cell_h as f64) * scale64).max(1.0) as f32;
+    let target_width = (cols as f64 * f64::from(phys_w)).round() as u32;
+    let target_height = (rows as f64 * f64::from(phys_h)).round() as u32;
+    HidpiMetrics {
+        cell_w: phys_w,
+        cell_h: phys_h,
+        baseline: ((baseline as f64) * scale64).round() as i32,
+        font_size: font_size * scale,
+        target_width,
+        target_height,
+    }
 }
 
 fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
@@ -14091,22 +14118,28 @@ fn redraw_pane_inner(st: &mut AppState, id: PaneId) {
     // 成功时**不**碰 CPU framebuffer，也不走 stage 0 纹理上传。失败返回 None
     // 才回 CPU，并强制下一帧整屏重绘。
     let native_image = if gpu_native::ready() {
-        let (cell_w, cell_h, baseline, font_size) = hidpi_metrics(
+        let display_scale = st.ui.window().scale_factor() as f32;
+        let metrics = hidpi_metrics(
+            rt.renderer.cols,
+            rt.renderer.rows,
             rt.renderer.cell_w,
             rt.renderer.cell_h,
             rt.renderer.baseline(),
             rt.renderer.font_size(),
-            st.ui.window().scale_factor() as f32,
+            display_scale,
         );
         gpu_native::pane_image(&gpu_native::PaneFrame {
             pane: id,
             frame: &frame,
             cols: rt.renderer.cols,
             rows: rt.renderer.rows,
-            cell_w,
-            cell_h,
-            baseline,
-            font_size,
+            cell_w: metrics.cell_w,
+            cell_h: metrics.cell_h,
+            target_width: metrics.target_width,
+            target_height: metrics.target_height,
+            baseline: metrics.baseline,
+            font_size: metrics.font_size,
+            display_scale,
             font_paths: rt.renderer.font_paths(),
             theme_bg: rt.renderer.theme_bg_rgb(),
             background_alpha: rt.renderer.default_bg_alpha(),
@@ -19437,7 +19470,9 @@ fn exec_cpu_fallback(requested: &str, reason: &str) -> ! {
     use std::os::unix::process::CommandExt;
     eprintln!(
         "[gpu] requested_backend={requested} 的 WGPU 显示链路初始化失败：{reason}；\
-         exec 重启并 XTERVO_GPU=0 XTERVO_GPU_NATIVE=0 自动回退 CPU/Skia（默认路径）"
+         exec 重启并 XTERVO_GPU=0 XTERVO_GPU_NATIVE=0 自动回退 CPU/Skia（默认路径；\
+         同时清除 WGPU_ADAPTER_NAME/WGPU_POWER_PREF/VK_ICD_FILENAMES/VK_DRIVER_FILES，\
+         避免回退进程再次选中非显示 GPU）"
     );
     logging::restore_stderr();
     std::thread::sleep(Duration::from_millis(50));
@@ -19448,6 +19483,10 @@ fn exec_cpu_fallback(requested: &str, reason: &str) -> ! {
         .env("XTERVO_GPU", "0")
         .env("XTERVO_GPU_NATIVE", "0")
         .env("XTERVO_GPU_FALLBACK", "1")
+        .env_remove("WGPU_ADAPTER_NAME")
+        .env_remove("WGPU_POWER_PREF")
+        .env_remove("VK_ICD_FILENAMES")
+        .env_remove("VK_DRIVER_FILES")
         .exec();
     eprintln!("[gpu] exec CPU 回退失败: {err}");
     std::process::exit(3);
@@ -24116,6 +24155,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // require_wgpu_30 请求 WGPU30 API；adapter/device 不可用时 select() 返回错误，
     // 这里 exec 回退 CPU/Skia（默认路径），不会黑屏硬撑。
     if xtervo_gpu_any && !backend_from_env && !force_init_fail {
+        // Preflight wgpu adapter selection before Slint creates its WGPU
+        // surface: wgpu 30 panics on an unmatched WGPU_ADAPTER_NAME, and a
+        // Wayland surface owned by a non-display GPU fails/panics in
+        // Cogl/dmabuf + Surface::configure. Fall back CPU/Skia explicitly.
+        if let gpu_select::PreflightOutcome::FallbackCpu(reason) = gpu_select::preflight() {
+            exec_cpu_fallback(&requested_backend, &reason);
+        }
         match slint::BackendSelector::new()
             .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::default())
             .select()
@@ -24851,7 +24897,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 主流程不再持有 AppState/Timer 的所有权；它们归 WindowRegistry。
     drop(state);
-    let run_result = slint::run_event_loop();
+    // Slint/wgpu 的 adapter/surface 初始化发生在事件循环里创建原生窗口时。
+    // 上面的 preflight 已覆盖已知的无效 adapter 名和非显示 GPU；这里再兜底
+    // 捕获其它 WGPU/驱动 panic（例如 surface 配置失败），exec 回退 CPU/Skia，
+    // 不让进程以 101 崩溃退出。
+    let run_result =
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(slint::run_event_loop)) {
+            Ok(result) => result,
+            Err(payload) => {
+                let message = gpu_select::panic_message(payload.as_ref());
+                if xtervo_gpu_any
+                    && !backend_from_env
+                    && std::env::var_os("XTERVO_GPU_FALLBACK").is_none()
+                {
+                    exec_cpu_fallback(
+                        &requested_backend,
+                        &format!("运行期 WGPU/事件循环 panic: {message}"),
+                    );
+                }
+                std::panic::resume_unwind(payload);
+            }
+        };
     // 正常退出（最后一个窗口关闭/最后一个 Tab 关闭）：写一次当前多窗口布局。
     // primary 提前关闭时 autosave 已由 SharedServices 继续运行，这里只做最终落盘。
     shared.stop_session_autosave();
@@ -25716,12 +25782,44 @@ mod tests {
 
     #[test]
     fn hidpi_metrics_scale_gpu_target_to_physical_pixels() {
-        // 150%：逻辑 9x19 的字形/纹理要按 14x29 物理像素渲染，显示回逻辑尺寸。
-        assert_eq!(hidpi_metrics(9, 19, 15, 15.0, 1.5), (14, 29, 23, 22.5));
-        // 100% 不变。
-        assert_eq!(hidpi_metrics(9, 19, 15, 15.0, 1.0), (9, 19, 15, 15.0));
-        // 非法/0 缩放回退 1.0，不能产生 0 宽高。
-        assert_eq!(hidpi_metrics(9, 19, 15, 15.0, 0.0), (9, 19, 15, 15.0));
+        // 60 cols x 16 rows, logical cell 9x19:
+        // 150% -> 13.5x28.5 physical cells and an exact 810x456 target. Per-cell
+        // 9*1.5 must NOT be rounded to 14 (60*14=840) or Slint downscales it.
+        let full = hidpi_metrics(60, 16, 9, 19, 15, 15.0, 1.5);
+        assert_eq!(
+            (full.cell_w, full.cell_h, full.baseline, full.font_size),
+            (13.5, 28.5, 23, 22.5)
+        );
+        assert_eq!(
+            (full.target_width, full.target_height),
+            (810, 456),
+            "150% GPU target must match the logical grid's physical size exactly"
+        );
+        // 100% unchanged: 540x304.
+        let normal = hidpi_metrics(60, 16, 9, 19, 15, 15.0, 1.0);
+        assert_eq!(
+            (
+                normal.cell_w,
+                normal.cell_h,
+                normal.baseline,
+                normal.font_size
+            ),
+            (9.0, 19.0, 15, 15.0)
+        );
+        assert_eq!((normal.target_width, normal.target_height), (540, 304));
+        // Illegal/0 scale falls back to 1.0 and cannot produce zero dimensions.
+        let invalid = hidpi_metrics(60, 16, 9, 19, 15, 15.0, 0.0);
+        assert_eq!(
+            (invalid.cell_w, invalid.cell_h),
+            (normal.cell_w, normal.cell_h)
+        );
+        assert_eq!((invalid.target_width, invalid.target_height), (540, 304));
+        // 125% also stays exact: 9*1.25=11.25, 60*11.25=675; 16*19*1.25=380.
+        let fractional = hidpi_metrics(60, 16, 9, 19, 15, 15.0, 1.25);
+        assert_eq!(
+            (fractional.target_width, fractional.target_height),
+            (675, 380)
+        );
     }
 
     #[test]

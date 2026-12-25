@@ -18,8 +18,8 @@ use xtervo_render_wgpu::{
     TextTarget,
 };
 use xtervo_scene::{
-    BackgroundInstance, CursorState, DrawItem, PhysicalSize, Scene, SceneLayer, TextAttributes,
-    TextBatch, TextCell, Viewport, BACKGROUND_LAYER_Z, TEXT_LAYER_Z,
+    BackgroundInstance, CursorState, DamageRect, DamageRegion, DrawItem, PhysicalSize, Scene,
+    SceneLayer, TextAttributes, TextBatch, TextCell, Viewport, BACKGROUND_LAYER_Z, TEXT_LAYER_Z,
 };
 
 const CLEAR: [u8; 4] = [16, 18, 24, 255];
@@ -1085,6 +1085,162 @@ fn render_scene_uses_background_layer_and_reports_skipped_overlays() {
     // A far corner keeps the caller's Scene background clear color.
     let offset = (79 * 200 + 199) * 4;
     assert_eq!(&pixels[offset..offset + 3], &[0x11, 0x22, 0x33]);
+}
+
+/// Fractional HiDPI layout (150%: 9x19 logical -> 13.5x28.5 physical).
+/// Cell backgrounds must tile the 54x57 target with no uncovered seam pixels,
+/// and a partial damage repaint must equal a fresh full repaint byte-for-byte.
+#[test]
+fn fractional_hidpi_cell_grid_has_no_seams_and_partial_matches_full() {
+    let mut fixture = fixture(54, 57);
+    let mut images = GpuImageRenderer::new(fixture.gpu.device.clone(), fixture.gpu.queue.clone());
+    let layout = TextLayout {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        cell_width: 13.5,
+        cell_height: 28.5,
+        font_size_px: 23,
+        baseline: 23.0,
+        default_background: None,
+    };
+    let viewport = Viewport {
+        cell_w: 13.5,
+        cell_h: 28.5,
+        cols: 4,
+        rows: 2,
+    };
+    const RED: u32 = 0x00e0_2020;
+    const BLUE: u32 = 0x0020_20e0;
+    const GREEN: u32 = 0x0020_e020;
+    let make_batch = |changed: Option<(u16, u16, u32)>| {
+        let mut batch = TextBatch::new(1);
+        for row in 0..2u16 {
+            for col in 0..4u16 {
+                let mut background = if (row + col) % 2 == 0 { RED } else { BLUE };
+                if let Some((changed_row, changed_col, color)) = changed {
+                    if (changed_row, changed_col) == (row, col) {
+                        background = color;
+                    }
+                }
+                batch.push(cell(
+                    row,
+                    col,
+                    " ",
+                    0x00ff_ffff,
+                    background,
+                    TextAttributes::default(),
+                ));
+            }
+        }
+        batch
+    };
+    let scene_for = |batch: &TextBatch, damage: DamageRegion| Scene {
+        viewport,
+        revision: 1,
+        damage,
+        selection: None,
+        search: None,
+        cursor: None,
+        layers: vec![SceneLayer {
+            z_index: TEXT_LAYER_Z,
+            items: vec![DrawItem::Text(batch.clone())],
+        }],
+    };
+
+    let first = make_batch(None);
+    let first_scene = scene_for(&first, DamageRegion::empty());
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&first, layout)],
+            &first_scene,
+        )
+        .expect("full fractional render");
+    let rgba_at = |rgba: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let offset = ((y * 54 + x) * 4) as usize;
+        [
+            rgba[offset],
+            rgba[offset + 1],
+            rgba[offset + 2],
+            rgba[offset + 3],
+        ]
+    };
+    let old_pixels = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read old fractional target");
+    let rgb = |color: u32| {
+        [
+            ((color >> 16) & 0xff) as u8,
+            ((color >> 8) & 0xff) as u8,
+            (color & 0xff) as u8,
+            255,
+        ]
+    };
+    let (red, blue) = (rgb(RED), rgb(BLUE));
+    for y in 0..57 {
+        for x in 0..54 {
+            let pixel = rgba_at(&old_pixels, x, y);
+            assert!(
+                pixel == red || pixel == blue,
+                "fractional cell grid has a seam/uncovered pixel at ({x},{y}): {pixel:?}"
+            );
+        }
+    }
+
+    // Change one cell and partially repaint only its snapped pixel rectangle:
+    // col 1 = [14,27), row 1 = [29,57).
+    let second = make_batch(Some((1, 1, GREEN)));
+    let damage = DamageRegion {
+        rects: vec![DamageRect::new(14, 29, 13, 28)],
+        full: false,
+    };
+    let second_scene = scene_for(&second, damage);
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fixture.target,
+            CLEAR,
+            &[TextSection::new(&second, layout)],
+            &second_scene,
+        )
+        .expect("partial fractional render");
+    let partial = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fixture.target)
+        .expect("read partial fractional target");
+    assert_eq!(
+        rgba_at(&partial, 20, 40),
+        rgb(GREEN),
+        "damaged cell must be repainted"
+    );
+    assert_eq!(
+        rgba_at(&partial, 13, 28),
+        rgba_at(&old_pixels, 13, 28),
+        "undamaged neighbor pixels must stay intact"
+    );
+
+    // Fresh full render of the same second frame must match the partial one
+    // byte-for-byte (no stale glyph/background seams from fractional edges).
+    let fresh_target = TextTarget::new(
+        &fixture.gpu.device,
+        PhysicalSize {
+            width: 54,
+            height: 57,
+        },
+    )
+    .expect("fresh target");
+    let full_scene = scene_for(&second, DamageRegion::full());
+    images
+        .render_scene(
+            &mut fixture.renderer,
+            &fresh_target,
+            CLEAR,
+            &[TextSection::new(&second, layout)],
+            &full_scene,
+        )
+        .expect("fresh full fractional render");
+    let fresh = read_target_rgba8(&fixture.gpu.device, &fixture.gpu.queue, &fresh_target)
+        .expect("read fresh target");
+    assert_eq!(partial, fresh, "partial damage must equal a full repaint");
 }
 
 #[test]
