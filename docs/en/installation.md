@@ -174,7 +174,7 @@ cargo build --release -p xtervo-app
 ./target/release/xtervo --cols 120 --rows 32
 ```
 
-Runtime: Linux (X11; Wayland through XWayland), Rust 1.92+, Slint 1.18.
+Runtime: Linux (X11 or native Wayland; XWayland fallback supported), Rust 1.92+, Slint 1.18.
 
 By default Cargo uses `~/.cargo`. If that directory is read-only (sandbox/CI), point it
 inside the repository instead:

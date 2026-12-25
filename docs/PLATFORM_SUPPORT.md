@@ -44,8 +44,11 @@
 - Fedora / Arch 用户请用 tar.gz；用 `dpkg` 强行安装 Debian 包不在支持范围内。
 - 中文字体不随包分发，需要系统安装 `fonts-noto-cjk` / `google-noto-sans-cjk-fonts` /
   `noto-fonts-cjk` 之一。
-- 原生 Wayland 的输入法、候选窗位置、Caps/Num Lock、Quake 热键仍未完成实机验收；
-  日常请优先 X11 或 XWayland（与 README “运行环境”一致）。
+- 原生 Wayland 已支持终端、IME text-input-v3、文本剪贴板/PRIMARY、外部
+  `text/uri-list` 文件拖放与同进程跨窗口 Tab DnD（2026-12-25 headless e2e 证据）；
+  候选窗位置/物理键盘矩阵、完整 Quake 定位（GNOME 46 无 GlobalShortcuts portal/
+  layer-shell）、`xdg_toplevel_drag_v1`、运行时窗口图标与图片剪贴板仍是边界；
+  X11/XWayland 仍是完整可用的回退路径。
 
 ## 新 CI 矩阵证明了什么
 

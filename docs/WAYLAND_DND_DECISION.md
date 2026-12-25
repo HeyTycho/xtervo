@@ -204,10 +204,15 @@ RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
    （21 PASS，私有 `org_kde_kwin_fake_input` v6 注入）。物理输入设备/物理
    桌面与 GNOME 48+ 的 `xdg_toplevel_drag_v1` 跟手仍未测。KDE/KWin 的 IME 行
    仍为 SKIP（与 DnD 无关）。
-5. **不实现文件 DnD / 跨应用传输**：MIME 只服务 xterxo tab（每进程 nonce +
+5. **文件 DnD 与 Tab DnD 隔离**：Tab 拖拽 MIME 只服务 xterxo tab（每进程 nonce +
    每拖拽一次性 token，destination 只接受匹配活动本地 source 完整 MIME 的
-   offer，Drop 绑定本地 source_drag_id 与一次性事务）；外部应用不会收到
-   text/plain 或 uri-list，也不能仅凭伪造 MIME/payload 或重放移动 Tab。
+   offer，Drop 绑定本地 source_drag_id 与一次性事务）；外部应用不会收到 Tab
+   MIME。2026-12-25 新增外部文件拖放接收：仅当 MIME 恰为 `text/uri-list` 时
+   按 64 KiB/256 项/4096 字节路径上限 fail-closed 解析本地 `file://` URI（拒绝
+   HTTP/远程/畸形/NUL/query/fragment），通过独立 handler 路由到
+   `drop_files_into_pane`；非目标 MIME/非法列表销毁 offer 且不触发 drop。证据：
+   `scripts/e2e_wayland_native_file_drop.sh`（10 PASS/0 FAIL）与纯 Wayland
+   headless Mutter。
 6. **维护成本**：`third_party/winit` 是 vendored 补丁（Apache-2.0），升级 winit
    或 Slint 时需重新应用/迁移；补丁范围仅 Wayland 后端新增文件/接线，X11 路径
    不变。
