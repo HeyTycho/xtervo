@@ -291,7 +291,7 @@ CARGO_TARGET_DIR=$PWD/target ./scripts/soak_multi_window_inproc.sh
 120s：rss +3520KiB，threads 21 -> 21，fds 28 -> 28，2 窗口存活
 ```
 
-未跑 15m/30m；按 AGENTS.md 触及渲染/循环应在合并前升级。
+未跑 15m/30m；触及渲染/循环应在合并前升级到 15m。
 
 ### 5.5 多窗口 session v2 e2e
 
@@ -688,7 +688,7 @@ CARGO_TARGET_DIR=$PWD/../../target ./scripts/e2e_single_instance_multi_window.sh
 
 ```text
 - 15m/30m soak 未跑：本分支改了回调注册与 timer 路由，未改渲染热路径；
-  合并 main 前按 AGENTS.md 升级 15m。
+  合并 main 前升级到 15m。
 - 另一个窗口已打开的设置页不会实时重绘 mirror：配置数据是共享一份
   （窗口 A toggle 后 cfg 对所有窗口生效），但 B 的 Slint 属性/checkbox
   仍显示旧值，重新进入设置页/刷新时一致。主题/背景图/语言这类已写入共享

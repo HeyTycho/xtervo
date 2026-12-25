@@ -300,10 +300,10 @@ python3 scripts/check_docs_counts.py     # documentation count reconciliation (b
 python3 scripts/check_doc_links.py       # relative-link check for docs
 ```
 
-Development rules are in [`AGENTS.md`](AGENTS.md) (large tasks after 18:00; every change
-needs a failing test or evidence; long gates at 2m/15m/30m). Contribution process:
-[CONTRIBUTING.md](CONTRIBUTING.md) (English: [CONTRIBUTING.en.md](CONTRIBUTING.en.md)).
-Changelog: [`CHANGELOG.md`](CHANGELOG.md).
+Contribution workflow and coding conventions are in
+[CONTRIBUTING.md](CONTRIBUTING.md) (English: [CONTRIBUTING.en.md](CONTRIBUTING.en.md));
+the full verification checklist is in [`docs/VERIFICATION.md`](docs/VERIFICATION.md), and
+the changelog is [`CHANGELOG.md`](CHANGELOG.md).
 
 - In-app: brand icon on the left of the tab bar, settings title icon
   (`assets/icon-small.png`).

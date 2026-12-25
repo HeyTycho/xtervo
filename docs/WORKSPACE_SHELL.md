@@ -50,7 +50,7 @@ struct ShellModel {
 ```
 
 - `toolbar_items` 与 `status_items` 都由**命令 ID**驱动（`commands.rs`），点击走既有
-  分发；未实现的功能必须 `enabled=false` + `disabled_reason`（AGENTS.md 禁止假按钮）。
+  分发；未实现的功能必须 `enabled=false` + `disabled_reason`（禁止假按钮）。
 - 插件条目：v3 `ui.status` 已有最小状态行，这里扩成 `status_items` 的一个来源；
   插件声明的 panel 走 Sidebar 的 `Plugins` 分区（复用声明式渲染）。
 

@@ -289,10 +289,9 @@ python3 scripts/check_docs_counts.py     # 文档数字对账（发版前必跑�
 python3 scripts/check_doc_links.py       # 文档相对链接检查
 ```
 
-开发规则见 [`AGENTS.md`](AGENTS.md)（大任务 18:00 后；改动必须有失败测试/证据；
-长门禁 2m/15m/30m）。贡献流程见
-[CONTRIBUTING.md](CONTRIBUTING.md)，
-变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+贡献流程与代码约定见 [CONTRIBUTING.md](CONTRIBUTING.md)，完整验证项见
+[`docs/VERIFICATION.md`](docs/VERIFICATION.md)，变更记录见
+[`CHANGELOG.md`](CHANGELOG.md)。
 
 - 应用内：标签栏左侧品牌图标、设置面板标题图标（`assets/icon-small.png`）。
 - 窗口/任务栏图标：`_NET_WM_ICON` 由 Rust 侧直接写入（`assets/icon-64.rgba`），

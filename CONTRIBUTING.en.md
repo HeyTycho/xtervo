@@ -9,7 +9,6 @@ preferred over large all-at-once features.
 ## Read these first
 
 - [README.en.md](README.en.md): install, build, shortcuts and known limitations
-- [AGENTS.md](AGENTS.md): development discipline (tests first, layered debugging, memory gates)
 - [docs/VERIFICATION.md](docs/VERIFICATION.md): full verification checklist and evidence requirements
 - [docs/RELEASING.md](docs/RELEASING.md): versions, tags and the release process
 - [docs/SOAK.md](docs/SOAK.md): 2m/15m/30m stability and memory gates
@@ -110,7 +109,6 @@ Conventions:
 - Do not edit third-party code under `vendor/` directly; if unavoidable, explain why,
   the diff against upstream, and the license impact.
 - Do not rewrite shared branch history; tag rules are in [docs/RELEASING.md](docs/RELEASING.md).
-- Automated agents must also follow the time windows and gates in [AGENTS.md](AGENTS.md).
 
 ## Testing
 
@@ -124,10 +122,10 @@ CI runs `cargo fmt`, the documentation link/count checks and the two test suites
 Ubuntu 22.04 / 24.04. **CI does not run e2e / soak**, so changes touching UI, input,
 rendering, connections or the plugin host must include their own evidence.
 
-### Every change needs a failing test first
+### Regression tests and verification
 
-- For a bug fix, first write a failing test that reproduces the issue, paste the failure
-  output before the fix, then make it pass.
+- Bug fixes should include a regression test and explain how to reproduce the issue
+  and the before/after results in the PR.
 - Terminal parsing and image/filter-layer changes also need byte-level or pixel-level
   differential tests.
 - Keyboard/IME changes must at least cover: stale preedit does not swallow keys,
@@ -149,8 +147,8 @@ fixes do not change the symptom, stop guessing and switch to instrumentation or 
 | Change scope | Minimum verification |
 |---|---|
 | Docs / CI / packaging | Docs checks + `cargo fmt`; run related tests when the tree builds |
-| Ordinary bug fix | Failing test + related unit tests |
-| UI / rendering / input | Failing test + related e2e + screenshot or diff evidence |
+| Ordinary bug fix | Regression test + related unit tests |
+| UI / rendering / input | Regression test + related e2e + screenshot or diff evidence |
 | Terminal core / render loop / plugin host / large feature | Unit tests + related e2e + **2m soak** |
 | Release candidate | Full tests + **30m soak** (at least 15m when touching core/rendering/loops) |
 

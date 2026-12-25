@@ -60,7 +60,7 @@ PASS 基线（参考）：RSS 355→392 MiB/2m（+45 MiB/min 预热段），thre
 
 发布候选/严格门禁可在命令前加 `SOAK_STRICT=1`：线程增长 >32 或 FD 增长
 >64 会进 `issues`（FAIL）。默认仍只记 `warnings`；这是为了不改既有
-2m/15m PASS 阈值（AGENTS.md 的“不得改 soak 阈值”）。
+2m/15m PASS 阈值（不得随意修改 soak 阈值）。
 
 ## 4. 三个“环境卡点”怎么验（P0 当前 98.0%）
 

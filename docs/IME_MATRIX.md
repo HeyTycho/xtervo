@@ -347,7 +347,7 @@ Map State: IsViewable
 这条行证明“在没有 DRM 的 headless X11 上，显式 `winit-software` 能创建窗口
 并走通 XIM 提交”，修复了之前“请求 WGPU 但没有 DRM，窗口建不出来”的复现
 问题。它**不是** text-input-v3 证据，不能用于 TERM-016 的 Wayland 判定
-（见 `AGENTS.md` 输入/IME 专项第 2 条）。
+（按项目 IME 验收规则）。
 
 一个测试工件：脚本先发一次 `F13` 吸收 XIM 首次按键激活，应用会把 F13 的
 UTF-8 `[239, 156, 144]` 写进 PTY（`app.log:36`）。这是 harness 注入产生的
