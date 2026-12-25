@@ -7,7 +7,10 @@
 >
 > 2026-12-25 更新：新增 Wayland `GlobalShortcuts` portal 探测与可用时 Quake
 > 注册/生命周期（§8），并复查 `xdg_toplevel_drag_v1` / layer-shell / 绝对定位 /
-> 窗口图标的协议边界；GNOME 46 行为与日志契约保持不变。
+> 窗口图标的协议边界；GNOME 46 行为与日志契约保持不变。同时新增原生 Wayland
+> `wl_data_device` 文本剪贴板/PRIMARY（`zwp_primary_selection_device_manager_v1`
+> 合成器提供时）与外部 `text/uri-list` 文件拖放接收（vendor winit bridge；纯
+> Wayland headless e2e：clipboard 12 PASS/0 FAIL、file drop 10 PASS/0 FAIL）。
 
 ---
 
@@ -16,12 +19,16 @@
 在 Ubuntu 24.04.5 + GNOME Shell 46.0 / Mutter 46.2 + 真实 Wayland 会话上：
 
 - **原生 Wayland 窗口可以正常启动、渲染、输入、全屏、resize、IME**；
-- **剪贴板/PRIMARY 在原生 Wayland 仍不可用**：Mutter 46 不提供
-  `ext_data_control_manager_v1`，也不提供 `zwlr_data_control_manager_v1`；
-  `arboard 3.7` 只能回退 XWayland（`DISPLAY` 存在时），本轮实测 CLIPBOARD/PRIMARY
-  写入 + 回读均成功；
-- **文件拖放、窗口定位、运行时窗口图标**仍不可用，已明确降级/拒绝，
-  不再打印假成功日志；
+- **原生 Wayland 文本剪贴板/PRIMARY 已可用**：通过 vendored winit
+  `wl_data_device` selection bridge（set/get/clear，1 MiB/500 ms 有界读、最近
+  keyboard/pointer serial；PRIMARY 走 `zwp_primary_selection_device_manager_v1`，
+  合成器提供时）；失败回退 arboard/XWayland 并打印一次可读原因。图片剪贴板仍
+  走 arboard/XWayland（纯 Wayland 无 `DISPLAY` 时不可用）；set/clear 需要最近
+  输入 serial，失焦纯 Wayland 可能暂无 selection offer；
+- **原生 Wayland 外部文件拖放已可用**：只接收 `text/uri-list` 并 fail-closed
+  解析本地 `file://` URI（64 KiB/256 项/单路径 4096 字节上限，拒绝 HTTP/远程
+  host/畸形/NUL/query/fragment），带窗口局部坐标 hover 到最近 pane；无窗口定位、
+  运行时窗口图标仍不可用，已明确降级/拒绝，不再打印假成功日志；
 - **全局热键 / Quake**：新增每进程一次、fail-closed 的
   `org.freedesktop.portal.GlobalShortcuts` 探测（进程内 zbus，不依赖 `gdbus`
   子进程）；GNOME 46（xdg-desktop-portal 1.18.4）未暴露该接口，
@@ -32,8 +39,10 @@
 - **X11 回归**：强制 X11 客户端路径的 Quake 注册、`_NET_WM_ICON`、剪贴板/
   PRIMARY、窗口/渲染均保持原行为。
 
-一句话：**“Wayland 窗口 + XWayland 剪贴板”是当前唯一完整可用的组合；
-纯 Wayland（无 XWayland）是可用终端，但剪贴板明确不可用。**
+一句话：**纯 Wayland（无 XWayland）现已覆盖终端、IME、文本剪贴板/PRIMARY、
+外部文件拖放与同进程跨窗口 Tab DnD；图片剪贴板、全局热键/Quake 完整定位、
+layer-shell/绝对定位/运行时窗口图标与 `xdg_toplevel_drag_v1` 跟手仍受协议/
+合成器边界限制。**
 
 ---
 
@@ -84,8 +93,8 @@ x11/xwayland own windows (仅 X11 客户端，不含本进程 Wayland 窗口):
 | Skia/EGL、全屏、`xdg_toplevel.resize` | ✅（llvmpipe 可验证协议；真实 GPU 需本机驱动） | ✅ | 不改渲染路径 |
 | 4K / 分数缩放 | GPU-native 按窗口 scale_factor 用物理像素渲染（字号/cell/基线一起缩放） | ✅（scale=1 不变） | CPU/Skia 兜底仍按逻辑分辨率，见下 |
 | IME（text-input-v3 + fcitx5） | ✅ 实测提交“你好”；组合期按键 sink、`Ime::Enabled` 后重发 area、Palette/获焦恢复焦点 | ✅ XIM 原路径 | 保留隐藏 TextInput；不在 enable 前清 dirty |
-| 剪贴板 / PRIMARY（应用内 OSC52/复制） | ⚠️ 仅 `DISPLAY` 存在时 arboard 回退 XWayland；纯 Wayland ❌ | ✅ | 失败时打印一次可读原因，短行日志保持 `[clipboard] 不可用` |
-| 文件拖放 | ❌ 未接入文件 DnD（`wl_data_device` 仅用于私有 Tab MIME） | ✅ XDND 原路径 | 不伪造 hover；启动只记录能力 |
+| 剪贴板 / PRIMARY（应用内 OSC52/复制） | ✅ 文本走 `wl_data_device`（1 MiB/500 ms 有界读、最近 serial）；PRIMARY 在合成器提供 `zwp_primary_selection_device_manager_v1` 时可用；失败回退 arboard/XWayland 并记录原因；图片仍仅 arboard/XWayland | ✅ X11/arboard + PRIMARY | 纯 Wayland headless e2e 12 PASS/0 FAIL（xtervo↔GTK Wayland、clear、PRIMARY）；set/clear 需要最近输入 serial |
+| 文件拖放 | ✅ 仅接收 `text/uri-list` 本地 `file://`（64 KiB/256 项/4096 字节路径上限，拒绝 HTTP/远程/畸形/NUL/query/fragment）；窗口局部坐标 hover/路由到 `drop_files_into_pane`，只读 pane 忽略 | ✅ XDND 原路径 | 纯 Wayland headless e2e 10 PASS/0 FAIL；非法/非目标 MIME 销毁 offer 不触发 drop |
 | Tab 跨窗口拖放 | ✅ 原生 `wl_data_device` source/destination（`third_party/winit` 最小补丁，未改 Slint；默认开）；`wayland_tab_drag_out` 控制拖出释放 tear-off | ✅ XDND 拖出 tear-off + 拖入已有窗口 | 证据/边界见 [`WAYLAND_DND_DECISION.md`](WAYLAND_DND_DECISION.md)；仅同进程，`xdg_toplevel_drag_v1` 跟手未接 |
 | 全局热键 / Quake | ⚠️ 用 zbus 探测 `org.freedesktop.portal.GlobalShortcuts`（进程缓存、fail-closed）。GNOME 46 无接口 → 明确 `[quake] ... portal missing`、Quake disabled、不注册；portal 可用时 `CreateSession`/`BindShortcuts`/监听 `Activated`，但只有激活钩子（请求注意/前置），无定位/下拉显隐 | ✅ 被动 grab 原路径 | Wayland 不再用 XWayland grab 假阳性；设置里无 portal 时拒绝启用并 toast；portal 注册失败回滚并 log 原因；详见 §8 |
 | 窗口图标 | ❌ 运行时 `_NET_WM_ICON` 无意义 | ✅ `_NET_WM_ICON` 64×64 | Wayland 跳过线程，改由 `.desktop` + app_id |
@@ -133,16 +142,11 @@ READY TIMING ... cell=9x19
   `.logs/wl/nested/shots/06-nested-ime.png`。
 - 合成器 tile（`Super+Left`）后窗口 640×800，内容重排，截图
   `.logs/wl/nested/shots/07-nested-tile.png`。
-- 纯 Wayland 剪贴板失败路径（无 `DISPLAY`）：
-
-```text
-[clipboard] 不可用：原生 Wayland 剪贴板需要合成器提供 ext-/wlr-data-control
-（当前 GNOME/Mutter 未提供），也没有 DISPLAY 可回退 XWayland
-[clipboard] 不可用
-[clipboard] 写入失败: clipboard unavailable
-```
-
-进程不崩溃，后续 query 仍返回 0 字节。
+- 纯 Wayland 剪贴板历史失败路径（无输入 serial/无 `DISPLAY` 时仍会回退并打印可读原因）；
+  2026-12-25 后纯 Wayland 文本设置/读取由原生 `wl_data_device` 处理，新增
+  `scripts/e2e_wayland_native_clipboard.sh`（12 PASS/0 FAIL）与
+  `scripts/e2e_wayland_native_file_drop.sh`（10 PASS/0 FAIL）验证；失败提示仍为
+  一次可读 `[clipboard] 不可用：...`，进程不崩溃。
 
 ### 4.2 Wayland 窗口 + 私有 XWayland 剪贴板
 
@@ -204,10 +208,9 @@ fds     27 恒定
 
 ## 5. 本轮明确不做
 
-- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 直接依赖（Wayland DnD 使用 vendored winit 的 raw wayland-client v3 bridge）；
-- 不实现原生 Wayland 剪贴板（`wl_data_device` 需要窗口/seat/serial 集成，
-  且 GNOME 不提供 data-control）；
-- 文件/跨应用 Wayland DnD 仍不做；Tab 跨窗口 DnD 通过 `third_party/winit` 补丁实现（见 `WAYLAND_DND_DECISION.md`）；
+- 不升级 winit/Slint，不新增 `wayland-client`/`smithay` 直接依赖（Wayland DnD/剪贴板使用 vendored winit 的 raw wayland-client v3 bridge）；
+- 原生 Wayland 剪贴板只支持文本；图片剪贴板仍走 arboard/XWayland；set/clear 需要最近输入 serial；PRIMARY 需要合成器提供 `zwp_primary_selection_device_manager_v1`；
+- 外部文件拖放只接受 `text/uri-list` 本地 `file://`，远程/HTTP/其它 MIME fail-closed；Tab 跨窗口 DnD 通过 `third_party/winit` 补丁实现（见 `WAYLAND_DND_DECISION.md`）；
 - 不实现完整 Wayland Quake 语义（顶部下拉定位、always-on-top、隐藏后
   unminimize/show）；`org.freedesktop.portal.GlobalShortcuts` 只做真实探测 +
   portal 可用时注册快捷键与激活钩子，GNOME 46 无该接口时明确 disabled；
@@ -219,9 +222,10 @@ fds     27 恒定
 
 ## 6. 后续（Phase 2/3）
 
-1. **原生剪贴板**：评估 `smithay-clipboard` / 自建 `wl_data_device`，需协调
-   winit 的 seat/serial；否则继续把“Wayland + XWayland”作为正式支持组合。
-2. **DnD**：等待 winit 上游实现，或单独接 `wl_data_device`；实现前 UI 不承诺。
+1. **原生剪贴板**：文本/PRIMARY 已实现（§3）；剩余为图片剪贴板原生 Wayland 路径
+   （当前仍走 arboard/XWayland，需要图像 MIME + 编解码预算）与失焦/慢源边界打磨。
+2. **DnD**：外部 `text/uri-list` 与同进程 Tab DnD 已实现；剩余为跨应用其它 MIME/
+   目录递归语义与 `xdg_toplevel_drag_v1`（合成器协议支持边界）。
 3. **Quake 全局热键**：GlobalShortcuts 探测/注册已实现（§8）；后续是在提供
    该 portal 的合成器（KDE Plasma 6 / 支持 portal 的 GNOME 版本）上做真实 e2e，
    并评估 portal v2 `activation_token` 与窗口显隐/定位的可行边界；GNOME 46

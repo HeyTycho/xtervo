@@ -124,8 +124,11 @@ those directories manually if you also want to delete user data.
 
 ## Why can't I drag tabs?
 
-Tab dragging is not implemented. Reorder tabs with `Ctrl+Shift+PageUp` /
-`Ctrl+Shift+PageDown`; dragging a tab out of the window or between windows is also not
-supported. Splits do support divider dragging and window-edge resizing. See
-[Keyboard shortcuts](shortcuts.md) and
+Tab dragging is implemented: tabs reorder with a drop indicator and pinned groups are
+respected; X11 supports tearing a tab out to a new window and dropping into another
+xtervo window, and native Wayland supports same-process cross-window tab DnD via the
+vendored winit `wl_data_device` bridge (`xdg_toplevel_drag_v1` follow-pointer is not
+wired and new-window placement is compositor-decided). `Ctrl+Shift+PageUp` /
+`Ctrl+Shift+PageDown` also move tabs; splits support divider dragging and window-edge
+resizing. See [Keyboard shortcuts](shortcuts.md) and
 [Known limitations](known-limitations.md#tabs-and-splits).
