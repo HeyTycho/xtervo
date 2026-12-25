@@ -43,6 +43,8 @@ arboard = "3"
 x11rb = { version = "0.14", features = ["xtest", "damage", "shape", "randr"] }
 # 仅用于给 gsettings monitor 子进程设 PDEATHSIG，避免父进程被 SIGTERM 后留孤儿
 libc = "0.2"
+# Wayland GlobalShortcuts portal 探测/会话（已在 Cargo.lock 中，经 Slint winit 后端传递引入）。
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 serde_yaml = "0.9"
 chacha20poly1305 = "0.10.1"
 argon2 = "0.5.3"

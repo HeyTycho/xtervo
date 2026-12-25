@@ -197,7 +197,7 @@ RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
    区分需要合成器扩展或输入事件旁路。
 3. **`xdg_toplevel_drag_v1` 未接入**：tear-off 新窗口位置由合成器决定，不跟手。
    协议在 KWin 6+/sway 1.11+/GNOME 48+ 可用，GNOME 42/46 不支持；后续可作为
-   可选增强（不阻塞 core DnD）。
+   可选增强（不阻塞 core DnD）。能力边界与跟进决定见 §7。
 4. **合成器矩阵**：已在四家 headless 合成器完成完整 e2e：host Mutter 42.9
    （22 PASS）、Ubuntu 24.04 GNOME Shell 46.0（22 PASS）、Debian 12 sway 1.7
    （21 PASS，wlr virtual-pointer 注入）、Fedora 42 KWin 6.6.4
@@ -214,3 +214,39 @@ RSS/PSS 增长标注 WARN 启发式）；合成器矩阵证据
 7. **协议版本**：需要 compositor 提供 `wl_data_device_manager` v3（Mutter 42+、
    KWin/ sway 现代版本均提供）；v1/v2 时 bridge 返回 Unsupported 并回退旧
    Slider 拖拽/近似路径，不会接管手势。
+
+
+## 7. `xdg_toplevel_drag_v1` 能力边界与跟进决定（2026-12-25 复查）
+
+1. **协议要求**：`xdg_toplevel_drag_v1` 是 wayland-protocols staging 协议
+   （当前依赖 `wayland-protocols 0.32.13` 已通过 `staging` feature 生成
+   `xdg::toplevel_drag::v1` 绑定）。客户端必须在
+   `wl_data_device.start_drag` **之前**用 `wl_data_source` 创建
+   `xdg_toplevel_drag_manager_v1.get_xdg_toplevel_drag`，并在新
+   `xdg_toplevel` map **之前**调用 `xdg_toplevel_drag_v1.attach`；拖拽期间
+   由合成器像 `xdg_toplevel.move` 一样移动窗口，`dnd_drop_performed` 后按
+   move 结束语义落定位置。否则 tear-off 新窗口位置只能由合成器决定。
+2. **winit 当前能力（0.30.13 + 现有最小补丁）**：`third_party/winit` 的
+   Wayland 补丁只为 `wl_data_device` source/destination 新增 `dnd.rs`，
+   绑定了 `wl_data_device_manager` v3；`winit/src` 中没有
+   `xdg_toplevel_drag_manager_v1` 的全局绑定，也没有暴露 attach-before-map
+   的窗口创建钩子、raw wayland 连接/queue/seat/serial 或可转移的
+   `wl_data_source`。协议 crate 里存在生成绑定并不代表 winit 绑定或使用了它。
+3. **应用侧为什么不做**：应用只能拿到 winit 窗口的 raw `wl_surface`；新开
+   wayland 连接无法复用 winit 的 seat/serial/surface，伪造 serial 会被合成器
+   拒绝；在 map 前 attach 也必须在 winit 创建 `xdg_toplevel` 的过程中完成。
+   在不改 `third_party/winit` 的约束下，应用侧无法安全实现跟手，也不做
+   LD_PRELOAD/符号劫持等脆弱方案。
+4. **合成器/协议探测边界**：GNOME 42/46（Mutter 46.2）不广播
+   `xdg_toplevel_drag_manager_v1`；KWin 6+/sway 1.11+/GNOME 48+ 支持该
+   staging 协议，但当前未对跟手做 e2e 验证。应用侧没有直接 wayland 连接，
+   无法在不改 winit 的前提下做真实协议探测；因此**不打印**任何 `xdg_toplevel_drag`
+   可用/已启用假日志，也不把 tear-off 描述为跟手。
+5. **决定与后续**：当前 tear-off 新窗口位置由合成器决定，不跟手；
+   `wayland_tab_drag_out` 行为/默认 off 与 Esc=cancelled 边界保持不变。
+   若未来要做，最小改动是在 `third_party/winit` 绑定
+   `xdg_toplevel_drag_manager_v1`：在 `start_tab_drag` 前创建 drag 对象，
+   tear-off 新窗口 map 前 attach，并在协议 global 缺失（GNOME 42/46）时无
+   副作用回退；需要 KWin 6+/sway 1.11+/GNOME 48+ 的真实 headless e2e 证据，
+   不阻塞现有核心 DnD。layer-shell、绝对窗口定位、运行时窗口图标的协议边界
+   见 `WAYLAND_ADAPTATION.md` §8.3。
