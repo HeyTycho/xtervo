@@ -2514,6 +2514,8 @@ export component MainWindow inherits Window {
     in-out property <bool> cfg-restore-connect-profiles: false;
     /// session v3：退出/手动保存时同时保存屏幕 + 有界滚动历史（默认关，隐私优先）。
     in-out property <bool> cfg-restore-scrollback: false;
+    /// 运行中周期性后台保存屏幕 + 有界滚动历史（默认关；需 restore_scrollback 与启动恢复）。
+    in-out property <bool> cfg-autosave-scrollback: false;
     /// 每个 pane 保存/恢复的历史行数（0–2000；0 = 只恢复可见屏）。
     in-out property <int> restore-scrollback-lines: 500;
     /// SESS-006：恢复边界文案（布局/cwd/本地 Profile 会恢复；进程/历史/远端连接不会）。
@@ -2584,6 +2586,7 @@ export component MainWindow inherits Window {
     callback toggle-restore-session();
     callback toggle-restore-connect-profiles();
     callback toggle-restore-scrollback();
+    callback toggle-autosave-scrollback();
     callback bump-restore-scrollback(int);
     callback toggle-confirm-paste();
     callback set-right-click(string);
@@ -6814,6 +6817,15 @@ export component MainWindow inherits Window {
                                     focus-token: "terminal.behavior.restore-scrollback";
                                     on: root.cfg-restore-scrollback;
                                     toggled => { root.toggle-restore-scrollback(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Autosave scrollback", "自动保存滚动历史");
+                                description: Lang.t("Save screen and scrollback (unencrypted text) to the session file every 15s so a crash can restore a recent snapshot. Off by default; requires Restore scrollback and Restore session on startup.", "运行中每 15 秒把屏幕与滚动历史（未加密文本）写入会话文件，崩溃后可恢复最近快照。默认关闭；需同时开启“恢复滚动历史与屏幕内容”和“启动时恢复会话”。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.autosave-scrollback";
+                                    on: root.cfg-autosave-scrollback;
+                                    toggled => { root.toggle-autosave-scrollback(); }
                                 }
                             }
                             SettingField {

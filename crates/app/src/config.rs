@@ -343,8 +343,18 @@ pub struct Config {
     ///
     /// 终端输出可能含 token/密码/私钥；开启后 session.json（含 `.bak`）会保存
     /// 明文文本。只在 `restore_session_on_startup` 或手动 Restart Session 的
-    /// 快照链路上生效；autosave 仍只写布局。
+    /// 快照链路上生效；默认 autosave 只写布局，只有同时开启
+    /// [`Self::autosave_scrollback`] 时才会周期性后台保存历史。
     pub restore_scrollback: bool,
+    /// 运行中周期性（约 15s）把屏幕 + 有界滚动历史写进 session v3（默认 false）。
+    ///
+    /// 需要 `restore_scrollback = true` 且 `restore_session_on_startup = true`
+    /// 才生效（见 [`Self::effective_autosave_scrollback`]）；否则保持旧的
+    /// 布局-only autosave。后台导出沿用 v3 的 cell/压缩/解压/时间/文件预算，
+    /// 同一时刻最多一轮捕获；崩溃后下次启动恢复最近一次安全快照。session 文件
+    /// 仍是明文（含 `.bak`），注意隐私。
+    #[serde(default)]
+    pub autosave_scrollback: bool,
     /// 每个 pane 保存/恢复的历史行数（0..=2000，默认 500）；0 = 只恢复可见屏。
     ///
     /// 可见屏始终保存；历史行按最旧优先丢弃。session 还有总单元格预算
@@ -561,6 +571,7 @@ impl Default for Config {
             confirm_close: true,
             restore_session_on_startup: false,
             restore_scrollback: false,
+            autosave_scrollback: false,
             restore_scrollback_lines: crate::session::DEFAULT_RESTORE_SCROLLBACK_LINES,
             restore_connect_profiles: false,
             reconnect_max_attempts: crate::connection::DEFAULT_MAX_ATTEMPTS,
@@ -833,6 +844,14 @@ impl Config {
     /// 实际保存/恢复的滚动历史行数（夹到 0..=2000；0 = 只恢复可见屏）。
     pub fn effective_restore_scrollback_lines(&self) -> usize {
         crate::session::clamp_restore_scrollback_lines(self.restore_scrollback_lines)
+    }
+
+    /// 周期 scrollback autosave 是否实际生效。
+    ///
+    /// `autosave_scrollback` 只是附加开关：必须同时开启 `restore_scrollback`
+    /// 与 `restore_session_on_startup`，否则保持旧的布局-only autosave/不写盘。
+    pub fn effective_autosave_scrollback(&self) -> bool {
+        self.autosave_scrollback && self.restore_scrollback && self.restore_session_on_startup
     }
 
     /// 解析后的滚动条策略；未知值按 `auto`。
@@ -1358,6 +1377,63 @@ mod tests {
         let back = Config::load_from(&path);
         assert!(back.restore_scrollback);
         assert_eq!(back.effective_restore_scrollback_lines(), 700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_scrollback_is_opt_in_old_config_safe_and_gated() {
+        let default = Config::default();
+        assert!(
+            !default.autosave_scrollback,
+            "周期 scrollback autosave 必须默认关闭（隐私优先）"
+        );
+        assert!(!default.effective_autosave_scrollback());
+
+        // 旧配置没有该字段：serde(default) 补 false，不能解析失败。
+        let old = Config::parse_text("version = 1\nrestore_scrollback = true\n").unwrap();
+        assert!(!old.autosave_scrollback);
+        assert!(!old.effective_autosave_scrollback());
+
+        // 只开总开关还不够：必须同时 restore_scrollback 与 restore_session_on_startup。
+        let alone = Config::parse_text("autosave_scrollback = true\n").unwrap();
+        assert!(
+            alone.autosave_scrollback,
+            "独立开关值应保留，方便之后开启恢复"
+        );
+        assert!(!alone.effective_autosave_scrollback());
+        let scrollback_only =
+            Config::parse_text("restore_scrollback = true\nautosave_scrollback = true\n").unwrap();
+        assert!(scrollback_only.autosave_scrollback);
+        assert!(
+            !scrollback_only.effective_autosave_scrollback(),
+            "未开启启动恢复时 autosave 不写盘"
+        );
+        let effective = Config::parse_text(
+            "restore_session_on_startup = true\nrestore_scrollback = true\nautosave_scrollback = true\n",
+        )
+        .unwrap();
+        assert!(effective.effective_autosave_scrollback());
+        let disabled_restore =
+            Config::parse_text("restore_session_on_startup = true\nautosave_scrollback = true\n")
+                .unwrap();
+        assert!(!disabled_restore.effective_autosave_scrollback());
+
+        let dir = tmpdir("autosave-scrollback");
+        let path = dir.join("config.toml");
+        let cfg = Config {
+            restore_session_on_startup: true,
+            restore_scrollback: true,
+            autosave_scrollback: true,
+            restore_scrollback_lines: 321,
+            ..Config::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("autosave_scrollback = true"), "{text}");
+        let back = Config::load_from(&path);
+        assert!(back.autosave_scrollback);
+        assert!(back.effective_autosave_scrollback());
+        assert_eq!(back.effective_restore_scrollback_lines(), 321);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::config::Config;
 use crate::config_watch::ConfigWatcher;
@@ -31,6 +32,7 @@ use crate::plugin_v3::PluginStore;
 use crate::profile::ProfileStore;
 use crate::session;
 use crate::session::{SnapshotV2, WindowGeometry, WindowSnapshot};
+use crate::session_autosave::{self, SessionWriteCoordinator};
 use crate::themes::ThemeRegistry;
 use crate::vault::Vault;
 use crate::workspaces::WorkspaceStore;
@@ -167,6 +169,10 @@ pub struct SessionService {
     pub restoring: bool,
     /// 整次会话恢复（所有窗口/标签/leaf）共享的 32 MiB 解压剩余额度。
     pub restore_decode_remaining: usize,
+    /// session 写盘顺序/后台 scrollback 捕获槽位协调器（可克隆 Arc 传入后台线程）。
+    pub write_coordinator: Arc<SessionWriteCoordinator>,
+    /// 上一轮后台 scrollback autosave 的启动时间（仅 UI 线程限频使用）。
+    pub scrollback_autosave_last: Option<Instant>,
 }
 
 impl Default for SessionService {
@@ -183,6 +189,8 @@ impl SessionService {
             writer,
             restoring: false,
             restore_decode_remaining: session::MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION,
+            write_coordinator: Arc::new(SessionWriteCoordinator::new()),
+            scrollback_autosave_last: None,
         }
     }
 }
@@ -847,8 +855,17 @@ pub fn save_session_snapshot(reason: &str, force: bool) -> bool {
 
 /// [`save_session_snapshot`] 的滚动历史版本。
 ///
-/// `scrollback_lines=Some(n)` 只由退出/手动保存传入；autosave 必须保持 None，
-/// 否则每 2s 会为所有 pane 同步等待 actor。
+/// `scrollback_lines=Some(n)` 只由退出/手动保存传入；autosave 保持 None（布局
+/// 每 2s 同步写盘，周期 scrollback 由独立后台 worker 在有界预算内完成）。
+///
+/// 所有写盘都经过 [`SessionWriteCoordinator`]：
+/// - 布局变化/最终保存会推进 generation，作废较慢的在途后台 scrollback 快照；
+/// - 非最终 2s 布局 autosave 用 try-lock，后台写盘占用时跳过并在下一拍重试，
+///   绝不阻塞 UI；
+/// - 最终保存（`force`/带 scrollback 的退出保存）阻塞取得写锁，保证最后落盘
+///   的是最新完整快照；
+/// - `last_snapshot` 只保存布局投影，后台 v3 快照落盘后不会被下一拍 2s
+///   autosave 误判为“布局变化”而用布局-only 覆盖。
 pub fn save_session_snapshot_with_scrollback(
     reason: &str,
     force: bool,
@@ -861,29 +878,60 @@ pub fn save_session_snapshot_with_scrollback(
     if !session_save_allowed(&shared) {
         return false;
     }
+    let coordinator = shared
+        .session
+        .with(|session| Arc::clone(&session.write_coordinator));
+    let final_save = force || scrollback_lines.is_some();
+    if final_save {
+        // 退出/带历史的最终保存先作废旧后台快照，保证最终写入不被迟到快照覆盖。
+        coordinator.bump_generation();
+    }
     let snapshot = capture_restorable_snapshot_v2_with_scrollback(scrollback_lines);
     if snapshot.windows.is_empty() {
         if reason == "exit" {
+            let _guard = coordinator.lock_writes();
+            coordinator.bump_generation();
             session::clear();
             eprintln!("[session] {reason}: 没有可保存的窗口，已清除旧快照");
         }
         return false;
     }
+    let layout_key = snapshot.layout_only();
     if !force {
         let unchanged = shared
             .session
-            .with(|session| session.last_snapshot.as_ref() == Some(&snapshot));
+            .with(|session| session.last_snapshot.as_ref() == Some(&layout_key));
         if unchanged {
             return true;
         }
+        // 布局有变化：立刻让旧代后台 scrollback 快照失效，即使本轮写盘因后台
+        // 占用被跳过，也不会让旧布局稍后盖回磁盘。
+        coordinator.bump_generation();
     }
+    let _write_guard = if final_save {
+        coordinator.lock_writes()
+    } else {
+        match coordinator.try_lock_writes() {
+            Some(guard) => guard,
+            None => {
+                eprintln!("[session] {reason}: 后台写盘进行中，跳过本轮布局保存（下一拍重试）");
+                return false;
+            }
+        }
+    };
     match session::save_v2(&snapshot) {
         Ok(path) => {
             let windows = snapshot.windows.len();
             let tabs: usize = snapshot.windows.iter().map(|w| w.tabs.len()).sum();
-            shared
-                .session
-                .with_mut(|session| session.last_snapshot = Some(snapshot));
+            let autosave_scrollback_due = scrollback_lines.is_none()
+                && shared.cfg.with(|cfg| cfg.effective_autosave_scrollback());
+            shared.session.with_mut(|session| {
+                session.last_snapshot = Some(layout_key);
+                if autosave_scrollback_due {
+                    // 布局变化后让下一拍尽快后台刷新 scrollback，缩短布局-only 窗口。
+                    session.scrollback_autosave_last = None;
+                }
+            });
             eprintln!(
                 "[session] {reason}: 已保存 {}（{} 个窗口 / {} 个标签）",
                 path.display(),
@@ -893,7 +941,7 @@ pub fn save_session_snapshot_with_scrollback(
             true
         }
         Err(error) => {
-            eprintln!("[session] {reason}: 保存失败: {error}");
+            eprintln!("[session] {reason}: 保存失败（保留旧快照与 .bak）: {error}");
             false
         }
     }
@@ -911,13 +959,23 @@ pub fn save_session_snapshot_after_restore(reason: &str) -> bool {
     if snapshot.windows.is_empty() {
         return false;
     }
-    match session::save_v2(&snapshot) {
+    let coordinator = shared
+        .session
+        .with(|session| Arc::clone(&session.write_coordinator));
+    coordinator.bump_generation();
+    let layout_key = snapshot.layout_only();
+    match session_autosave::commit_snapshot_forced(
+        &coordinator,
+        &snapshot,
+        &session::snapshot_path(),
+    ) {
         Ok(path) => {
             let windows = snapshot.windows.len();
             let tabs: usize = snapshot.windows.iter().map(|w| w.tabs.len()).sum();
-            shared
-                .session
-                .with_mut(|session| session.last_snapshot = Some(snapshot));
+            shared.session.with_mut(|session| {
+                session.last_snapshot = Some(layout_key);
+                session.scrollback_autosave_last = None;
+            });
             eprintln!(
                 "[session] {reason}: 已保存 {}（{} 个窗口 / {} 个标签）",
                 path.display(),
@@ -933,8 +991,103 @@ pub fn save_session_snapshot_after_restore(reason: &str) -> bool {
     }
 }
 
+/// 作废在途后台 scrollback autosave（配置关闭/开始重启/退出时调用）。
+pub fn invalidate_scrollback_autosave(shared: &SharedServices) {
+    shared
+        .session
+        .with(|session| session.write_coordinator.bump_generation());
+}
+
+/// 重置后台 scrollback autosave 的间隔计时（开关切换/恢复后调用，让新配置
+/// 尽快生效，而不必等满一个周期）。
+pub fn reset_scrollback_autosave_schedule(shared: &SharedServices) {
+    shared.session.with_mut(|session| {
+        session.scrollback_autosave_last = None;
+    });
+}
+
 fn autosave_session_tick() {
+    // 2s 布局 autosave 行为保持不变（关闭 autosave_scrollback 时与旧版完全一致）。
     let _ = save_session_snapshot("autosave", false);
+    maybe_schedule_scrollback_autosave();
+}
+
+/// 在有界间隔内启动一轮后台 scrollback autosave（只由 UI 线程的 2s timer 调用）。
+///
+/// - 需要 `restore_scrollback && autosave_scrollback` 且 session autosave 允许写盘；
+/// - 上一轮仍在捕获/写盘时通过 [`SessionWriteCoordinator`] 跳过，不堆积任务；
+/// - 只在 UI 线程收集布局 + 可跨线程导出句柄（不等待 actor），导出/编码/写盘
+///   全部在后台线程；
+/// - 捕获时记录 generation，写入前由 [`session_autosave::commit_scrollback_snapshot_to`]
+///   校验，期间布局若有更新则丢弃过期快照。
+fn maybe_schedule_scrollback_autosave() {
+    let Some(registry) = registry() else {
+        return;
+    };
+    let shared = registry.borrow().shared();
+    if !session_save_allowed(&shared) {
+        return;
+    }
+    let Some(history_lines) = shared.cfg.with(|cfg| {
+        cfg.effective_autosave_scrollback()
+            .then(|| cfg.effective_restore_scrollback_lines())
+    }) else {
+        return;
+    };
+    let now = Instant::now();
+    let due = shared.session.with(|session| {
+        session.scrollback_autosave_last.is_none_or(|last| {
+            now.saturating_duration_since(last) >= session_autosave::SCROLLBACK_AUTOSAVE_INTERVAL
+        })
+    });
+    if !due {
+        return;
+    }
+    let coordinator = shared
+        .session
+        .with(|session| Arc::clone(&session.write_coordinator));
+    let Some(permit) = coordinator.try_begin_scrollback_capture() else {
+        eprintln!(
+            "[session] {}: 上一轮捕获仍在运行，跳过本轮",
+            session_autosave::SCROLLBACK_AUTOSAVE_REASON
+        );
+        return;
+    };
+    // 只收集布局 + 可跨线程句柄；不调用任何 actor 同步导出。
+    let plan = capture_restart_plan_inner(None, None, true, true);
+    if plan.snapshot.windows.is_empty() {
+        return;
+    }
+    let generation = coordinator.generation();
+    let path = session::snapshot_path();
+    let window_count = plan.snapshot.windows.len();
+    let tab_count: usize = plan.snapshot.windows.iter().map(|w| w.tabs.len()).sum();
+    shared.session.with_mut(|session| {
+        session.scrollback_autosave_last = Some(now);
+    });
+    match session_autosave::spawn_scrollback_autosave(
+        permit,
+        coordinator,
+        generation,
+        plan.snapshot,
+        plan.export_handles,
+        history_lines,
+        path,
+    ) {
+        Ok(_join) => eprintln!(
+            "[session] {}: 已启动后台捕获（windows={} tabs={} lines={} generation={} interval={}s）",
+            session_autosave::SCROLLBACK_AUTOSAVE_REASON,
+            window_count,
+            tab_count,
+            history_lines,
+            generation,
+            session_autosave::SCROLLBACK_AUTOSAVE_INTERVAL.as_secs()
+        ),
+        Err(error) => eprintln!(
+            "[session] {}: 后台线程启动失败: {error}",
+            session_autosave::SCROLLBACK_AUTOSAVE_REASON
+        ),
+    }
 }
 
 /// 正常退出/最后一个窗口关闭时调用：强制写一次，没有窗口则清旧快照。
@@ -1028,5 +1181,7 @@ mod tests {
             session.restore_decode_remaining,
             session::MAX_SCROLLBACK_DECOMPRESSED_BYTES_PER_SESSION
         );
+        assert!(!session.write_coordinator.scrollback_capture_running());
+        assert!(session.scrollback_autosave_last.is_none());
     }
 }
