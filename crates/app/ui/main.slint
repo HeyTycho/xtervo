@@ -6619,6 +6619,67 @@ export component MainWindow inherits Window {
                         width: 100%;
                         spacing: 20px;
 
+                        startup-card := SettingsCard {
+                            title: Lang.t("Startup & restore", "启动与恢复");
+                            icon: SettingsIconKind.behavior;
+                            highlighted: root.settings-focus == "behavior";
+
+                            SettingRow {
+                                label: Lang.t("Restore session on startup", "启动时恢复会话");
+                                description: Lang.t("Reopen tabs, splits and cwd from the last clean exit (off by default).", "按上次正常退出重新打开标签、分屏与工作目录（默认关闭）。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-session";
+                                    on: root.cfg-restore-session;
+                                    toggled => { root.toggle-restore-session(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Reconnect remote profiles on restore", "恢复会话时重连远程 Profile");
+                                description: Lang.t("Startup/restart restore only. Reconnect SSH/Serial/Telnet tabs instead of falling back to a plain shell (off by default). SSH needs a known host key and non-interactive auth; otherwise it still falls back to a plain shell.", "仅启动/重启恢复时生效。恢复时重连 SSH/Serial/Telnet 标签，而不是回退普通 shell（默认关闭）。SSH 需要已知主机密钥与非交互认证，否则仍回退普通 shell。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-connect-profiles";
+                                    on: root.cfg-restore-connect-profiles;
+                                    toggled => { root.toggle-restore-connect-profiles(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Restore scrollback and screen", "恢复滚动历史与屏幕内容");
+                                description: Lang.t("Save terminal text (may contain passwords or tokens) into the unencrypted session file on clean exit. Off by default; only used together with session restore.", "正常退出时把终端文本（可能含密码/令牌）写入未加密的 session 文件。默认关闭；只在会话恢复开启时生效。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.restore-scrollback";
+                                    on: root.cfg-restore-scrollback;
+                                    toggled => { root.toggle-restore-scrollback(); }
+                                }
+                            }
+                            SettingRow {
+                                label: Lang.t("Autosave scrollback", "自动保存滚动历史");
+                                description: Lang.t("Save screen and scrollback (unencrypted text) to the session file every 15s so a crash can restore a recent snapshot. Off by default; requires Restore scrollback and Restore session on startup.", "运行中每 15 秒把屏幕与滚动历史（未加密文本）写入会话文件，崩溃后可恢复最近快照。默认关闭；需同时开启“恢复滚动历史与屏幕内容”和“启动时恢复会话”。");
+                                SettingsSwitch {
+                                    focus-token: "terminal.behavior.autosave-scrollback";
+                                    on: root.cfg-autosave-scrollback;
+                                    toggled => { root.toggle-autosave-scrollback(); }
+                                }
+                            }
+                            SettingField {
+                                label: Lang.t("Restored history lines", "恢复的历史行数");
+                                control-width: 200px;
+                                description: Lang.t("Per pane, 0–2000. 0 keeps only the visible screen; oldest lines are dropped first.", "每个窗格 0–2000 行；0 只保存可见屏，超出时先丢最旧历史。");
+                                Stepper {
+                                    focus-token: "terminal.behavior.restore-scrollback-lines";
+                                    text: Lang.t("\{root.restore-scrollback-lines} lines", "\{root.restore-scrollback-lines} 行");
+                                    minus => { root.bump-restore-scrollback(-100); }
+                                    plus => { root.bump-restore-scrollback(100); }
+                                }
+                            }
+                            Text {
+                                text: root.restore-note;
+                                color: Palette.colors.subtext;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                                visible: root.restore-note != "";
+                            }
+                        }
+
                         text-card := SettingsCard {
                             title: Lang.t("Text & history", "文本与历史");
                             icon: SettingsIconKind.text;
@@ -6791,60 +6852,6 @@ export component MainWindow inherits Window {
                                     value: root.cfg-close-action;
                                     picked(v) => { root.set-close-action(v); }
                                 }
-                            }
-                            SettingRow {
-                                label: Lang.t("Restore session on startup", "启动时恢复会话");
-                                description: Lang.t("Reopen tabs, splits and cwd from the last clean exit (off by default).", "按上次正常退出重新打开标签、分屏与工作目录（默认关闭）。");
-                                SettingsSwitch {
-                                    focus-token: "terminal.behavior.restore-session";
-                                    on: root.cfg-restore-session;
-                                    toggled => { root.toggle-restore-session(); }
-                                }
-                            }
-                            SettingRow {
-                                label: Lang.t("Reconnect remote profiles on restore", "恢复会话时重连远程 Profile");
-                                description: Lang.t("Startup/restart restore only. Reconnect SSH/Serial/Telnet tabs instead of falling back to a plain shell (off by default). SSH needs a known host key and non-interactive auth; otherwise it still falls back to a plain shell.", "仅启动/重启恢复时生效。恢复时重连 SSH/Serial/Telnet 标签，而不是回退普通 shell（默认关闭）。SSH 需要已知主机密钥与非交互认证，否则仍回退普通 shell。");
-                                SettingsSwitch {
-                                    focus-token: "terminal.behavior.restore-connect-profiles";
-                                    on: root.cfg-restore-connect-profiles;
-                                    toggled => { root.toggle-restore-connect-profiles(); }
-                                }
-                            }
-                            SettingRow {
-                                label: Lang.t("Restore scrollback and screen", "恢复滚动历史与屏幕内容");
-                                description: Lang.t("Save terminal text (may contain passwords or tokens) into the unencrypted session file on clean exit. Off by default; only used together with session restore.", "正常退出时把终端文本（可能含密码/令牌）写入未加密的 session 文件。默认关闭；只在会话恢复开启时生效。");
-                                SettingsSwitch {
-                                    focus-token: "terminal.behavior.restore-scrollback";
-                                    on: root.cfg-restore-scrollback;
-                                    toggled => { root.toggle-restore-scrollback(); }
-                                }
-                            }
-                            SettingRow {
-                                label: Lang.t("Autosave scrollback", "自动保存滚动历史");
-                                description: Lang.t("Save screen and scrollback (unencrypted text) to the session file every 15s so a crash can restore a recent snapshot. Off by default; requires Restore scrollback and Restore session on startup.", "运行中每 15 秒把屏幕与滚动历史（未加密文本）写入会话文件，崩溃后可恢复最近快照。默认关闭；需同时开启“恢复滚动历史与屏幕内容”和“启动时恢复会话”。");
-                                SettingsSwitch {
-                                    focus-token: "terminal.behavior.autosave-scrollback";
-                                    on: root.cfg-autosave-scrollback;
-                                    toggled => { root.toggle-autosave-scrollback(); }
-                                }
-                            }
-                            SettingField {
-                                label: Lang.t("Restored history lines", "恢复的历史行数");
-                                control-width: 200px;
-                                description: Lang.t("Per pane, 0–2000. 0 keeps only the visible screen; oldest lines are dropped first.", "每个窗格 0–2000 行；0 只保存可见屏，超出时先丢最旧历史。");
-                                Stepper {
-                                    focus-token: "terminal.behavior.restore-scrollback-lines";
-                                    text: Lang.t("\{root.restore-scrollback-lines} lines", "\{root.restore-scrollback-lines} 行");
-                                    minus => { root.bump-restore-scrollback(-100); }
-                                    plus => { root.bump-restore-scrollback(100); }
-                                }
-                            }
-                            Text {
-                                text: root.restore-note;
-                                color: Palette.colors.subtext;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                                visible: root.restore-note != "";
                             }
                             SettingRow {
                                 label: Lang.t("Sidebar", "侧栏");

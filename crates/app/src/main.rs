@@ -2171,7 +2171,7 @@ const SETTINGS_CATALOG: &[SettingsCatalogEntry] = &[
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.copy-on-select", en: "Copy on select", zh: "选中即复制", keywords: "copy select clipboard 复制 选区" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.confirm-close", en: "Confirm before closing", zh: "关闭前确认", keywords: "confirm close window exit 确认 关闭" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.close-action", en: "When closing a tab", zh: "关闭标签时会话", keywords: "close tab session end background detach keep 关闭 标签 会话 后台 保留" },
-    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动" },
+    SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-session", en: "Restore session on startup", zh: "启动时恢复会话", keywords: "restore session startup workspace tabs splits cwd 会话 恢复 启动 启动恢复 启动时恢复 启动恢复会话 restore-on-startup" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-connect-profiles", en: "Reconnect remote profiles on restore", zh: "恢复会话时重连远程 Profile", keywords: "restore reconnect connect remote profiles ssh serial telnet known_hosts vault fallback shell startup 会话 恢复 重连 连接 远程 配置 主机密钥 回退 shell 启动" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.restore-scrollback", en: "Restore scrollback and screen", zh: "恢复滚动历史与屏幕内容", keywords: "restore scrollback screen history session privacy plaintext text 恢复 滚动 历史 屏幕 隐私 明文" },
     SettingsCatalogEntry { cat: 1, section: "behavior", token: "terminal.behavior.autosave-scrollback", en: "Autosave scrollback", zh: "自动保存滚动历史", keywords: "autosave scrollback periodic crash recovery session save 自动保存 定时 滚动 历史 崩溃 恢复 会话" },
@@ -24644,6 +24644,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .set_status_items(ModelRc::from(Rc::new(VecModel::from(vec![
                     slint::SharedString::from(msg),
                 ]))));
+            // 异常退出提示只作为启动提示短暂停留，避免一直占着左下角状态栏。
+            let notice_ui = st.ui.clone_strong();
+            slint::Timer::single_shot(Duration::from_secs(8), move || {
+                notice_ui.set_status_items(ModelRc::from(Rc::new(VecModel::from(
+                    Vec::<slint::SharedString>::new(),
+                ))));
+            });
         }
         reg.set_active(window_id);
     }
@@ -26662,6 +26669,12 @@ mod tests {
             .iter()
             .any(|(cat, line)| *cat == 0 && line.contains("Cursor")));
         assert!(settings_search("bold").iter().any(|(cat, _)| *cat == 0));
+        assert!(
+            settings_search_hits("启动恢复", "zh")
+                .iter()
+                .any(|h| h.cat == 1 && h.token == "terminal.behavior.restore-session"),
+            "中文“启动恢复”应能搜到启动时恢复会话"
+        );
         assert!(settings_search("zzzz").is_empty());
         assert!(settings_search("").is_empty());
         // 结果按目录顺序返回
