@@ -176,6 +176,7 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/HeyTych
 |---|---|
 | `xtervo-<version>-linux-x86_64.tar.gz` | Extract and run `install.sh`; installs to `~/.local` by default, `--prefix` overrides |
 | `xtervo_<version>-1_amd64.deb` | Debian / Ubuntu package; `apt install ./...deb` resolves dependencies |
+| `xtervo-<version>-x86_64.AppImage` | Single-file AppImage (x86_64); `chmod +x` and run, or use `--appimage-extract-and-run` without FUSE |
 | `SHA256SUMS` | SHA-256 checksums for the downloaded artifacts |
 | `SHA256SUMS.asc` | Optional detached GPG signature for `SHA256SUMS` (only when the release is signed) |
 
@@ -200,6 +201,10 @@ tar xzf xtervo-<version>-linux-x86_64.tar.gz
 
 # option 2: .deb
 sudo apt install ./xtervo_<version>-1_amd64.deb
+
+# option 3: AppImage (x86_64; add --appimage-extract-and-run without FUSE)
+chmod +x xtervo-<version>-x86_64.AppImage
+./xtervo-<version>-x86_64.AppImage
 ```
 
 Artifacts are named after the build architecture: x86_64 maps to `amd64` in `.deb`,

@@ -124,11 +124,11 @@ git tag -s v0.6.0 -m "xtervo 0.6.0"
 ### 3.3 当前状态
 
 ```text
-当前版本：0.7.3 发布线
+当前版本：0.8.0 发布线
 预发布 tag：v0.6.0-dev.N（历史）
-正式 tag：v0.7.3（发布 commit 以 BUILD-INFO 为准；v0.7.2 为上一正式版；v0.7.1/v0.7.0 历史见 CHANGELOG）
+正式 tag：v0.8.0（发布 commit 以 BUILD-INFO 为准；v0.7.3 为上一正式版；v0.7.2/v0.7.1/v0.7.0 历史见 CHANGELOG）
 历史 tag：v0.7.2 / v0.7.1 / v0.7.0 / v0.5.0 / v0.3.1 / v0.1.0 / final-2026-11-09 / stable-*-2026-11-06（legacy，不再使用）
-下一个功能版本：0.8.0
+下一个功能版本：0.9.0（按需）
 ```
 
 ---
@@ -196,7 +196,7 @@ git describe --tags --exact-match   # 必须输出 v0.6.0
 ```bash
 git checkout v0.6.0
 git status --short                  # 必须为空
-./scripts/package.sh
+BUILD_APPIMAGE=1 ./scripts/package.sh   # 发布候选：同时构建 AppImage 并纳入 SHA256SUMS/签名
 ./dist/xtervo-stripped --version     # 版本/commit/built 必须匹配 tag
 sha256sum -c dist/SHA256SUMS
 ```
@@ -210,16 +210,19 @@ sha256sum -c dist/SHA256SUMS
 1. 先写 `docs/release-notes/<tag>.md`（例如 `docs/release-notes/v0.6.0.md`）：
    版本号、commit、主要变更 / Breaking、已知限制、反馈入口。推到 `main` 后再打 tag。
 2. 打 tag 并推送后，`.github/workflows/release.yml` 会自动构建 `dist/` 并把
-   tar.gz / .deb / `SHA256SUMS` 传到 GitHub Release，release body 取
+   tar.gz / .deb / AppImage / `SHA256SUMS` 传到 GitHub Release，release body 取
    `body_path: docs/release-notes/<tag>.md`。如果配置了发布签名 secret，还会
    额外生成并上传 `SHA256SUMS.asc`（见 §4.6）。
-3. 如果 Actions 不可用，手工上传 `dist/` 三个产物 + `SHA256SUMS`（如签名则再加
-   `SHA256SUMS.asc`），body 粘贴同一份 release notes。
+3. 如果 Actions 不可用，手工上传 `dist/` 全部产物（tar.gz/.deb/AppImage/
+   `xtervo-stripped` + `SHA256SUMS`，如签名则再加 `SHA256SUMS.asc`），body 粘贴
+   同一份 release notes。
 4. 保留上一版本产物，不要覆盖同名文件。
-5. 当前 `release.yml` **仍不上传 AppImage**（只出 tar.gz/.deb/`xtervo-stripped`/
-   `SHA256SUMS`/可选 `.asc`）。AppImage 本地已可固定工具/runtime 复现构建并在
-   干净容器验证，但尚未接入 release 产物与 `SHA256SUMS`/签名顺序；本地验证命令
-   见 `packaging/README.md` 的「本地发布验证状态」。
+5. `release.yml` 的 Build 步骤使用 `BUILD_APPIMAGE=1` 构建
+   `xtervo-<version>-x86_64.AppImage`，将其纳入 `SHA256SUMS`/可选 `.asc` 签名，
+   package-gate 会校验 AppImage 校验和、可执行性与 `--appimage-extract-and-run`
+   的 `--version`/`--help`，publish 步骤上传到 GitHub Release。AppImage 固定
+   `appimagetool 1.9.1` + type2 runtime `20251108`（SHA-256 固定），仅支持
+   x86_64；本地单独构建命令见 `packaging/README.md` 的 AppImage 章节。
 6. Flatpak **不在 release workflow 中，也未发布到 Flathub**。本地可复现构建/运行
    用 `scripts/test_flatpak_build.sh`（Docker Fedora 41 容器，不修改宿主），
    `scripts/build_flatpak_bundle.sh` 可导出 `dist/xtervo-<version>-x86_64.flatpak`；

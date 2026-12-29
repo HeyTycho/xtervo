@@ -4,6 +4,38 @@ xtervo 的版本与 tag 规则见 `docs/RELEASING.md`。
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
+0.7.3 之后的功能与可靠性版本；GitHub Release 资产首次包含 x86_64 AppImage，
+并纳入 `SHA256SUMS`/可选 GPG 签名。
+
+### Added
+
+- GPU-native 非不透明默认背景合成；分数 HiDPI target 对齐与 Sixel/IIP 缩放；
+  无效/非显示 GPU 选择回退 CPU/Skia 不 panic。
+- SVG `<image>` 受限内嵌 data URL 位图、COLR v1 负半径径向渐变、受限纯文本
+  SVG `<text>/<tspan>`；GPU 字形光栅评估（当前不重写）。
+- 原生 Wayland `wl_data_device` 文本剪贴板/PRIMARY 与外部 `text/uri-list` 文件拖放；
+  GlobalShortcuts portal 探测与可用时 Quake 注册生命周期。
+- 会话可选周期 scrollback autosave 与恢复远端 Profile 可选 fail-closed 重连。
+- 显式离线安全更新 CLI（`--check-update`/`--update`）与本地脱敏崩溃报告；
+  Snap manifest/脚本、APT 仓库生成脚本；Flatpak 本地 manifest/宿主 shell/app_id/bundle；
+  AppImage 纳入 release workflow 与校验和/签名。
+- 标签拖拽即时预览/插入线/跨窗口移动；配置页/Profiles 操作精简；帮助页启动参数；
+  Quake 默认热键 Super+T，运行时启停/换键与退出恢复几何。
+
+### Fixed
+
+- vendored `alacritty_terminal` 鼠标跟踪复位对齐 xterm/kitty 语义（复位任意
+  1000/1002/1003 关闭整组跟踪）；应用退出回到 shell 时复位残留鼠标/焦点模式。
+- OSC 遇到 CAN/SUB 立即中止（对齐 xterm.js），不再上报半截通知。
+- 粘贴 CRLF/空行/UTF-8 归一化、hotkey backquote/tilde、Profile 大分组稳定性测试补齐。
+
+### Tests / Gates
+
+- Release workflow 构建 tar.gz/.deb/AppImage，校验 `SHA256SUMS`（可选签名），
+  对打包二进制复跑 GPU e2e、合成器透明与 30m GPU soak 后再发布资产。
+
 ## [0.7.3] - 2026-12-17
 
 基于 0.7.2 的显示/GPU 修复，补齐设置图标去重与完整发布门禁；v0.7.2 资产保留不变。

@@ -36,6 +36,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.8.0" date="2026-12-29" type="stable">
+      <description>
+        <p>Feature and reliability release: native Wayland clipboard/file drop and tab drag, GPU-native translucency and fractional HiDPI, SVG embedded images and COLR v1 fixes, session autosave/reconnect, explicit update CLI and local crash reports, mouse/OSC xterm compatibility fixes. Release assets include an AppImage.</p>
+      </description>
+    </release>
     <release version="0.7.3" date="2026-12-23" type="stable">
       <description>
         <p>Current release with Flatpak packaging fixes: native host shell via flatpak-spawn, Flatpak app id integration, and runtime Quake hotkey improvements.</p>

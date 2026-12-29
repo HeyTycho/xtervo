@@ -7,6 +7,7 @@
 #   XTERVO_DIST=/tmp/dist ./scripts/package.sh
 #   SKIP_BUILD=1 ./scripts/package.sh        # 复用已有 release 二进制
 #   SKIP_DEB=1 ./scripts/package.sh          # 只出 tar.gz / 二进制
+#   BUILD_APPIMAGE=1 ./scripts/package.sh    # 额外生成 AppImage 并纳入 SHA256SUMS/签名
 #
 # 可复现：同 commit、同工具链、clean worktree 下重复执行，产物字节一致。
 # 默认用 HEAD 的提交时间作为 SOURCE_DATE_EPOCH（二进制里的 built 时间、
@@ -19,6 +20,7 @@
 #   SKIP_SMOKE      1 = 跳过 strip 后的 --help/--version 冒烟（交叉编译时用）
 #   SKIP_TAR        1 = 不生成 tar.gz
 #   SKIP_DEB        1 = 不生成 .deb
+#   BUILD_APPIMAGE  1 = 额外构建 x86_64 AppImage 并纳入 SHA256SUMS/可选签名
 #   ALLOW_DIRTY     1 = 允许未提交修改（默认拒绝，避免产物 commit 与内容不符）
 #   SOURCE_DATE_EPOCH                 固定时间戳（默认 HEAD 提交时间）
 #   DEB_VERSION     覆盖 .deb 版本（默认 <cargo version>-1）
@@ -68,6 +70,7 @@ usage() {
   SKIP_SMOKE=1    跳过 strip 后的 --help/--version 冒烟（交叉编译时用）
   SKIP_TAR=1      不生成 tar.gz
   SKIP_DEB=1      不生成 .deb
+  BUILD_APPIMAGE=1 额外构建 AppImage 并纳入 SHA256SUMS（需要 tar.gz 与网络/缓存工具）
   ALLOW_DIRTY=1   允许未提交修改
   SOURCE_DATE_EPOCH               固定时间戳（默认 HEAD 提交时间）
   DEB_VERSION     覆盖 .deb 版本（默认 <cargo version>-1）
@@ -360,6 +363,18 @@ EOF
     DEB_TMP=""
 fi
 
+# ---- AppImage（可选，发布 workflow 用 BUILD_APPIMAGE=1） -------------------
+APPIMAGE_NAME=""
+if [[ "${BUILD_APPIMAGE:-0}" == 1 ]]; then
+    [[ "$ARCH" == "x86_64" ]] || die "BUILD_APPIMAGE=1 只支持 x86_64（当前 $ARCH）"
+    [[ -n "$TARBALL_NAME" ]] || die "BUILD_APPIMAGE=1 需要生成 tar.gz（不能设置 SKIP_TAR=1）"
+    APPIMAGE_NAME="xtervo-$VERSION-x86_64.AppImage"
+    echo "== 生成 $APPIMAGE_NAME =="
+    XTERVO_TARBALL="$DIST/$TARBALL_NAME" "$ROOT/packaging/appimage/build-appimage.sh" "$DIST" ||
+        die "AppImage 构建失败"
+    [[ -x "$DIST/$APPIMAGE_NAME" ]] || die "AppImage 未生成：$DIST/$APPIMAGE_NAME"
+fi
+
 # ---- 校验和 --------------------------------------------------------------
 echo "== 校验和 =="
 (
@@ -369,6 +384,7 @@ echo "== 校验和 =="
     sha256sum xtervo-stripped >>SHA256SUMS
     [[ -z "$TARBALL_NAME" ]] || sha256sum "$TARBALL_NAME" >>SHA256SUMS
     [[ -z "$DEB_NAME" ]] || sha256sum "$DEB_NAME" >>SHA256SUMS
+    [[ -z "$APPIMAGE_NAME" ]] || sha256sum "$APPIMAGE_NAME" >>SHA256SUMS
     sort -k2 SHA256SUMS -o SHA256SUMS
 )
 
@@ -415,6 +431,7 @@ printf '  开发二进制  %s（%s，保留符号）\n' "$BIN" "$(human "$BEFORE
 awk -v a="$BEFORE" -v b="$AFTER" 'BEGIN { if (a > 0) printf "  缩减        %.1f%%\n", 100 * (a - b) / a }'
 [[ -z "$TARBALL_NAME" ]] || printf '  tar.gz      %s\n' "$DIST/$TARBALL_NAME"
 [[ -z "$DEB_NAME" ]] || printf '  deb         %s\n' "$DIST/$DEB_NAME"
+[[ -z "$APPIMAGE_NAME" ]] || printf '  AppImage    %s\n' "$DIST/$APPIMAGE_NAME"
 printf '  校验和      %s\n' "$DIST/SHA256SUMS"
 if [[ -n "$SIGNATURE_NAME" ]]; then
     printf '  签名        %s\n' "$DIST/$SIGNATURE_NAME"

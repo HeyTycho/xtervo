@@ -172,6 +172,7 @@ GNOME Terminal/VTE 内存基本持平，启动同量级。GNOME Terminal 有一�
 |---|---|
 | `xtervo-<version>-linux-x86_64.tar.gz` | 解压后运行 `install.sh`；默认装到 `~/.local`，`--prefix` 可改 |
 | `xtervo_<version>-1_amd64.deb` | Debian / Ubuntu 安装包；`apt install ./...deb` 会自动处理依赖 |
+| `xtervo-<version>-x86_64.AppImage` | 单文件 AppImage（x86_64）；`chmod +x` 后直接运行，无 FUSE 可加 `--appimage-extract-and-run` |
 | `SHA256SUMS` | 下载产物的 SHA-256 校验和 |
 | `SHA256SUMS.asc` | 可选：`SHA256SUMS` 的 GPG detached 签名（release 启用签名时才有） |
 
@@ -196,6 +197,10 @@ tar xzf xtervo-<version>-linux-x86_64.tar.gz
 
 # 方式二：.deb
 sudo apt install ./xtervo_<version>-1_amd64.deb
+
+# 方式三：AppImage（x86_64；无 FUSE 时加 --appimage-extract-and-run）
+chmod +x xtervo-<version>-x86_64.AppImage
+./xtervo-<version>-x86_64.AppImage
 ```
 
 Release 产物按构建机架构命名：x86_64 对应 `.deb` 的 `amd64`，aarch64 对应 `arm64`。

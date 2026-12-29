@@ -298,13 +298,15 @@ jobs:
           XTERVO_GPG_PASSPHRASE: ${{ secrets.XTERVO_GPG_PASSPHRASE }}
         run: |
           export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
-          CARGO_HOME="$HOME/.cargo" MAX_MB=70 ./scripts/package.sh dist
+          CARGO_HOME="$HOME/.cargo" MAX_MB=70 BUILD_APPIMAGE=1 ./scripts/package.sh dist
 
       - name: Verify artifacts and checksums
         run: |
           set -euo pipefail
           test -f dist/SHA256SUMS
           ls -lh dist
+          test -f dist/xtervo-*-x86_64.AppImage
+          grep -q 'xtervo-.*-x86_64.AppImage' dist/SHA256SUMS
           (cd dist && sha256sum -c SHA256SUMS)
           if [ "${{ steps.signing.outputs.enabled }}" = "1" ]; then
             test -f dist/SHA256SUMS.asc
@@ -386,6 +388,14 @@ jobs:
           # restore it so package-gate can actually launch the stripped binary.
           chmod +x dist/xtervo-stripped
           test -x dist/xtervo-stripped
+          APPIMAGE=$(ls dist/xtervo-*-x86_64.AppImage)
+          test -n "$APPIMAGE"
+          chmod +x "$APPIMAGE"
+          test -x "$APPIMAGE"
+          grep -q "$(basename "$APPIMAGE")" dist/SHA256SUMS
+          version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          "$APPIMAGE" --appimage-extract-and-run --version | grep -qxF "xtervo $version"
+          "$APPIMAGE" --appimage-extract-and-run --help >/dev/null
 
       - name: Resolve Vulkan ICD
         run: |
@@ -480,7 +490,7 @@ jobs:
         id: assets
         run: |
           set -euo pipefail
-          files=(dist/*.tar.gz dist/*.deb dist/xtervo-stripped dist/SHA256SUMS)
+          files=(dist/*.tar.gz dist/*.deb dist/*.AppImage dist/xtervo-stripped dist/SHA256SUMS)
           if [ -f dist/SHA256SUMS.asc ]; then
             files+=(dist/SHA256SUMS.asc)
           fi

@@ -26,8 +26,9 @@ Flatpak 本地 Docker 构建/运行冒烟另见 `scripts/test_flatpak_build.sh`�
 strip 复制出来的一份；`dist/`、`*.stripped` 已在 `.gitignore`。
 
 `packaging/appimage/build-appimage.sh` 另外生成
-`dist/xtervo-<version>-x86_64.AppImage`（不属于 `package.sh` 产物，也**不在**
-`package.sh` 生成的 `SHA256SUMS` 中；见下文 AppImage）。
+`dist/xtervo-<version>-x86_64.AppImage`（默认不属于 `package.sh` 产物；使用
+`BUILD_APPIMAGE=1 ./scripts/package.sh` 或 release workflow 时会构建并纳入
+`SHA256SUMS`/可选签名；见下文 AppImage）。
 
 ### 可复现
 
@@ -402,17 +403,15 @@ tarball + 同工具/runtime 下重复构建逐字节一致（2026-12-14 实测�
 appimagetool 仍会打印缺少 AppImage 内 `usr/share/metainfo/xtervo.appdata.xml`
 的非致命警告：AppImage 的 desktop id 是 `xtervo`，与 Flatpak 的
 `io.github.HeyTycho.Xtervo` 尚未统一，当前没有放入 id 不匹配的 metainfo。
-**release 尚未上传 AppImage**，它也不在 `package.sh` 生成的 `SHA256SUMS` /
-可选签名里。仍缺的外部步骤（未执行、需要 tag/Release 写权限）：
-
-1. 把 AppImage 构建加到 release workflow 的 `SHA256SUMS` 生成/签名之前，或单独
-   生成并上传 `xtervo-<ver>-x86_64.AppImage.sha256`；
-2. 把 `.AppImage` 与对应校验和上传到 GitHub Release（需要维护者 tag push /
-   Actions `contents: write`；当前本分支不 push、不发布）；
-3. 若要去掉 appimagetool 的 metainfo 警告，先统一 desktop id（`xtervo` 与
-   `io.github.HeyTycho.Xtervo`）并放入匹配 id 的 metainfo；现有 AppImage desktop
-   与通用 `packaging/xtervo.desktop` 的差异是未写 `TryExec`，`Exec`/`Icon` 等已由
-   `desktop-file-validate` 校验；本分支未改 AppImage 代码/未上传。
+**release workflow 已接入 AppImage**（v0.8.0 起）：Build 步骤使用
+`BUILD_APPIMAGE=1` 生成 `.AppImage`，纳入 `SHA256SUMS`/可选 `.asc` 签名，
+package-gate 校验其校验和/可执行性/`--version`/`--help`，publish 步骤上传到
+GitHub Release。也可本地单独运行
+`BUILD_APPIMAGE=1 ./scripts/package.sh` 或
+`XTERVO_TARBALL=dist/xtervo-<ver>-linux-x86_64.tar.gz ./packaging/appimage/build-appimage.sh`。
+仍需注意：AppImage desktop id 为 `xtervo`（与 Flatpak 的
+`io.github.HeyTycho.Xtervo` 不同），appimagetool 会打印缺少匹配 metainfo 的
+非致命警告；若统一 id 可再消除该警告。
 
 ### AUR（`xtervo-bin`，未发布）
 
@@ -619,8 +618,8 @@ XTERVO_APT_GPG_KEY=<指纹> XTERVO_APT_GPG_FINGERPRINT=<40位指纹> \
 
 **未验证 / 阻塞（需要维护者账号、真实密钥、公开发布或额外工具）**：
 
-- 真实 GitHub Release 上传/下载链路与 AppImage 上传（本次未推送、未 tag、未发
-  release）；AppImage 尚未进入 `SHA256SUMS`/签名/release workflow；
+- 真实 GitHub Release 上传/下载链路与签名在线验收（由 tag 触发的 Release
+  workflow 执行；v0.8.0 起 AppImage 已纳入 release 资产、`SHA256SUMS`/签名）；
 - 真实发布签名 key、`XTERVO_GPG_PRIVATE_KEY` secret、公布公钥/指纹，以及
   release workflow 的签名实际运行（临时 key 已验证安装器验签逻辑）；
 - AUR/Homebrew 实际发布（需要账号，未在 Arch/macOS 上构建）；
